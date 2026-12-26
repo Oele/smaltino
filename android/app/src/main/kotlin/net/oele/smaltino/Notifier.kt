@@ -675,6 +675,8 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             NotSent.NO_CONNECTION -> t("Your answer was not sent: no connection to the server.")
             NotSent.ROOM_GONE -> t("Your answer was not sent: the conversation is gone or was replaced.")
             NotSent.SUSPENDED -> t("Your answer was not sent: your account is suspended.")
+            NotSent.IDENTITY_CHANGED ->
+                t("Your answer was not sent: someone's identity has changed since you verified them. Open the conversation to settle that.")
             NotSent.UNREADABLE, NotSent.OTHER -> t("Your answer was not sent.")
         }
         // After it, what the server said; where it said nothing, what the core or the app did,

@@ -8,7 +8,7 @@ import XCTest
 /// Apple is stood in for, as in PushTests: the app announces the room itself when it leaves
 /// the screen (`--announce`), as a notification from Apple worded by the extension would be,
 /// with the two actions.
-final class NotificationActionTests: AppTest {
+final class NotificationActionTests: RoomTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     /// Something of a notification on the simulator's screen, outside the app, that says `words`.
@@ -176,6 +176,65 @@ final class NotificationActionTests: AppTest {
         shot("answer-not-sent")
         let sent = try await tom.events(in: roomId).contains { ($0["content"] as? [String: Any])?["body"] as? String == "Still there?" }
         XCTAssertFalse(sent, "an answer from someone who is no longer in the room")
+    }
+
+    /// An answer from the notification of somebody the user had verified, whose identity changed
+    /// since, does not go out: a notification says so, and why; the conversation has it nowhere.
+    func testAnAnswerToSomeoneVerifiedWithANewIdentityIsRefused() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let ida = try await lab.register(me, "ida-secret-1", signedIn: true)
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("Jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        let talk = try await jan.client.startDirectChat(userId: ida.userId)
+        let heard = Written()
+        let looking = try await jan.client.openTimeline(roomId: talk, listener: heard)
+
+        signInToBeNotified(lab, me, "ida-secret-1", announcing: talk)
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        touch(accept, until: element("composer"), "the conversation")
+
+        // The two verify each other, from the conversation's info.
+        touch(app.buttons["room-title"], until: element("verify-direct"), "the conversation's info")
+        element("verify-direct").tap()
+        try await eventually("the request at Jan", seconds: 60) {
+            if case .requested = jan.verification { return true }
+            return false
+        }
+        try await jan.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+        try await eventually("the emoji at Jan") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        XCTAssertTrue(element("mark-verified").waitForExistence(timeout: 60), "Jan, verified")
+        back()
+
+        // Jan starts over with a new identity, and writes.
+        if case .password = try await jan.client.resetIdentity() {
+            try await jan.client.confirmIdentityReset(password: "jan-secret-1")
+        }
+        XCTAssertTrue(app.buttons["identity-verify"].waitForExistence(timeout: 60), "the notice in the box's place")
+        try await looking.sendText(text: "are you coming?")
+        XCTAssertTrue(message("are you coming?").waitForExistence(timeout: 60), "Jan's message")
+
+        try await eventually("Jan sees what is written there") { heard.holds("are you coming?") }
+
+        replyOnTheNotification("On my way.")
+        XCTAssertTrue(notified("Your answer was not sent: someone's identity has changed").waitForExistence(timeout: 60), "that it was not sent, and why")
+        shot("notification-answer-held")
+        XCTAssertFalse(heard.holds("On my way."), "it went to Jan all the same")
+        app.activate()
+        XCTAssertTrue(app.buttons["identity-verify"].waitForExistence(timeout: 60), "the notice still there")
+        XCTAssertFalse(message("On my way.").exists, "it is in the conversation")
     }
 
     /// The server has accepted the reply, but its response is still on the way when a
@@ -416,4 +475,12 @@ private extension Someone {
         let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
         _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(room)/kick", ["user_id": userId], token: token)
     }
+}
+
+/// What a peer in a test sees in a conversation (on the core's threads, hence the lock).
+private final class Written: TimelineListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest = ""
+    func holds(_ words: String) -> Bool { lock.withLock { latest.contains(words) } }
+    func onUpdate(items: [TimelineItem]) { lock.withLock { latest = String(describing: items) } }
 }

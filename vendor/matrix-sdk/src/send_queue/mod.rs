@@ -14,7 +14,8 @@
 //
 // Changed for smaltino on 2026-12-04: the event the send queue puts into the event cache once
 // the server has taken it carries the transaction ID it was sent under, as the server's own
-// copy of it does for this device, so that a timeline never shows it beside its local echo.
+// copy of it does for this device, so that a timeline never shows it beside its local echo; and
+// on 2026-12-26: what cannot be sent because of a verified member's changed identity waits.
 // See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! A send queue facility to serializing queuing and sending of messages.
@@ -1140,6 +1141,20 @@ impl RoomSendQueue {
                         // we'll get the actual underlying error.
                         crate::Error::ConcurrentRequestFailed => true,
 
+                        // (smaltino) Somebody the user had verified has another identity: that
+                        // is settled by the user, and this waits for it, in its place.
+                        #[cfg(feature = "e2e-encryption")]
+                        crate::Error::OlmError(ref error)
+                            if matches!(
+                                **error,
+                                OlmError::SessionRecipientCollectionError(
+                                    SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)
+                                )
+                            ) =>
+                        {
+                            true
+                        }
+
                         // As of 2024-06-27, all other error types are
                         // considered unrecoverable.
                         _ => false,
@@ -1215,6 +1230,22 @@ impl RoomSendQueue {
         cancel_upload_rx: Option<oneshot::Receiver<()>>,
         progress: Option<SharedObservable<TransmissionProgress>>,
     ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>), crate::Error> {
+        // (smaltino) What waited here, for a connection mostly, does not go to somebody whose
+        // identity changed in that time without this device having heard of it. (An event is
+        // refused as it is encrypted, a file before it is sent up.)
+        #[cfg(feature = "e2e-encryption")]
+        if !matches!(request.kind, QueuedRequestKind::Redaction { .. })
+            && room.latest_encryption_state().await?.is_encrypted()
+        {
+            let (now, then) = (MilliSecondsSinceUnixEpoch::now(), request.created_at);
+            if u64::from(now.get()).saturating_sub(then.get().into()) >= ASK_AGAIN_AFTER_MS {
+                room.ask_for_the_keys_of_verified_members().await?;
+            }
+            if matches!(request.kind, QueuedRequestKind::MediaUpload { .. }) {
+                room.refuse_for_changed_identities().await?;
+            }
+        }
+
         match request.kind {
             QueuedRequestKind::Event {
                 content,
@@ -1489,6 +1520,11 @@ impl From<&crate::Error> for QueueWedgeError {
         }
     }
 }
+
+/// (smaltino) After how long in the queue, in milliseconds, the keys of the members whom the user
+/// has verified are asked for again before something is sent to them.
+#[cfg(feature = "e2e-encryption")]
+const ASK_AGAIN_AFTER_MS: u64 = 30_000;
 
 struct RoomSendQueueInner {
     /// The room which this send queue relates to.

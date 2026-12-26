@@ -56,7 +56,7 @@ struct MessageActions: View {
     /// What the user may add to the room, by its power levels (`Conversation.posting`):
     /// answering and correcting go with writing, and reacting is offered only where the
     /// user may.
-    var posting = Posting(mayPost: true, mayReact: true)
+    var posting = Posting(mayPost: true, mayReact: true, heldBack: false)
 
     @Environment(\.dismiss) private var dismiss
     /// Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is

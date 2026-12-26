@@ -432,7 +432,6 @@ impl Steps {
     }
 
     async fn send_all(self, room: &Room, heard: &mut Vec<Heard>) -> Result<()> {
-        let said = |e: matrix_sdk::Error| Error::Call(e.to_string());
         let sent = now_ms();
         match self.send {
             Some(Wanted::Emoji(emoji)) => {
@@ -440,7 +439,10 @@ impl Steps {
                     "emoji": emoji, "name": name_of(&emoji),
                     "m.relates_to": { "rel_type": "m.reference", "event_id": self.membership },
                 });
-                let answer = room.send_raw(EMOJI_EVENT, content).await.map_err(said)?;
+                let answer = match room.send_raw(EMOJI_EVENT, content).await {
+                    Ok(answer) => answer,
+                    Err(e) => return Err(refused(room, e).await),
+                };
                 heard.push(Heard::Emoji {
                     event_id: answer.response.event_id.to_string(),
                     by: self.by,
@@ -453,7 +455,10 @@ impl Steps {
                 let content = json!({
                     "m.relates_to": { "rel_type": "m.annotation", "event_id": self.membership, "key": HAND },
                 });
-                let answer = room.send_raw("m.reaction", content).await.map_err(said)?;
+                let answer = match room.send_raw("m.reaction", content).await {
+                    Ok(answer) => answer,
+                    Err(e) => return Err(refused(room, e).await),
+                };
                 heard.push(Heard::Hand {
                     event_id: answer.response.event_id.to_string(),
                     by: self.by,
@@ -469,10 +474,19 @@ impl Steps {
             };
             room.redact(&id, None, None)
                 .await
-                .map_err(|e| said(e.into()))?;
+                .map_err(|e| Error::Call(e.to_string()))?;
             heard.push(Heard::Redacted { event_id });
         }
         Ok(())
+    }
+}
+
+/// Why it was not said in `room`: whose changed identity holds it back, where that is why
+/// (`held.rs`).
+async fn refused(room: &Room, error: matrix_sdk::Error) -> Error {
+    match crate::held::told(room, error).await {
+        Error::Sdk(e) => Error::Call(e.to_string()),
+        held => held,
     }
 }
 

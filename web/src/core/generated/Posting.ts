@@ -12,4 +12,10 @@ may_post: boolean,
 /**
  * Whether the user may react to messages here.
  */
-may_react: boolean, };
+may_react: boolean, 
+/**
+ * Whether it is somebody's changed identity that holds back what is sent (`held.rs`), and
+ * neither is possible for that: in the box's place is what happened, and the ways to settle
+ * it ([`crate::IdentityChange::holds_back`]).
+ */
+held_back: boolean, };

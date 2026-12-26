@@ -153,7 +153,7 @@ final class Conversation {
     /// where they may not write, a line stands in the box's place, and answering and
     /// correcting are not offered; where they may not react, reacting is not. Anything until
     /// the core says otherwise.
-    private(set) var posting = Posting(mayPost: true, mayReact: true)
+    private(set) var posting = Posting(mayPost: true, mayReact: true, heldBack: false)
     private(set) var timeline: Timeline?
     /// All that the core told of the timeline, in its order, what is not shown too: `whole`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
@@ -1532,6 +1532,10 @@ struct RoomView: View {
             } else if suspended {
                 // Nor while the account is suspended: the box's place says so (Restricted.swift).
                 SuspendedBanner(placement: .foot)
+            } else if conversation.posting.heldBack {
+                // Nor while somebody's changed identity holds back what is sent: what happened,
+                // and the ways to settle it, stand here (`IdentityBar`).
+                EmptyView()
             } else if !conversation.posting.mayPost {
                 // Nor where only some members write (an announcement room, or one where the
                 // user was muted): a line, until the room's power levels let them.
@@ -2002,6 +2006,8 @@ private struct ConversationRows: View {
                          react: { message, key in
                              if suspended {
                                  conversation.tell(suspendedWords())
+                             } else if conversation.posting.heldBack {
+                                 conversation.tell(t("Until you verify them again or withdraw the verification, nothing is sent here."))
                              } else if !conversation.posting.mayReact {
                                  conversation.tell(t("Only some members can react in this conversation."))
                              } else {

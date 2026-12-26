@@ -153,6 +153,7 @@ internal fun lostVerification(client: Client, roomId: String, userId: String): I
  * Someone in the room whose identity changed, as Element X tells it above the box: the
  * first of them, and what to do about it. For someone the user had verified it is a
  * verification that no longer holds, which is withdrawn; anyone else is taken note of.
+ * While it holds back what is sent (`holdsBack`, in the core), it stands in the box's place.
  */
 @Composable
 fun IdentityNotice(client: Client, roomId: String) {
@@ -187,6 +188,7 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
     Banner(
         if (serious) Tone.Error else Tone.Info,
         when {
+            first.holdsBack -> t("Until you verify them again or withdraw the verification, nothing is sent here.")
             serious -> t("Their messages carry a warning until you withdraw the verification or verify them again.")
             first.ownIsNew -> t("Verify them again to be sure that it is them.")
             else -> t("If you are not sure it was them, ask them some other way.")
@@ -198,6 +200,7 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
             else -> t("{name}'s identity has changed.", "name" to name)
         },
         icon = Drawing.Unverified,
+        placement = if (first.holdsBack) Placement.Foot else Placement.Top,
         actions = listOfNotNull(
             BannerAction(
                 if (serious) t("Withdraw verification") else t("OK"),

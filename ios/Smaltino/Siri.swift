@@ -394,7 +394,13 @@ enum Siri {
                 try await session.client.answer(roomId: roomId, text: words)
                 return session.userId
             } catch {
-                NSLog("smaltino: Siri's message did not go out: \(said(error))")
+                let problem = said(error)
+                NSLog("smaltino: Siri's message did not go out: \(problem)")
+                // (Siri says that it failed, not why: that somebody's identity is to be settled
+                // first is for a notification, as after an answer from one.)
+                if notSentOf(said: problem).why == .identityChanged {
+                    await NotificationActions.answerFailed(roomId, as: session.userId, problem: problem)
+                }
                 return nil
             }
         }

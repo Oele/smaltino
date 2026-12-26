@@ -333,12 +333,13 @@ final class RoomHeadTests: RoomTest {
         XCTAssertEqual(XCTWaiter().wait(for: [checked], timeout: 30), .completed, "a check in the bar: \(title.label)")
         shot("verified-in-the-bar")
 
-        // He starts over with a new identity: what is said of that above the box offers to verify
-        // him again, and goes with it.
+        // He starts over with a new identity: what is said of that in the box's place offers to
+        // verify him again, and goes with it.
         if case .password = try await jan.client.resetIdentity() {
             try await jan.client.confirmIdentityReset(password: "jan-secret-1")
         }
-        XCTAssertTrue(element("identity-notice").waitForExistence(timeout: 60), "the notice above the box")
+        XCTAssertTrue(element("identity-notice").waitForExistence(timeout: 60), "the notice in the box's place")
+        XCTAssertTrue(element("composer").waitForNonExistence(timeout: 30), "no box to write in until then")
         // Said in the info too, whose row asks to verify him again, and on the page about him.
         touch(title, until: element("people-row"), "the info")
         XCTAssertTrue(element("mark-lost").waitForExistence(timeout: 30), "the changed identity, under the name")
@@ -371,6 +372,7 @@ final class RoomHeadTests: RoomTest {
         XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome, again")
         element("verification-continue").tap()
         XCTAssertTrue(element("identity-notice").waitForNonExistence(timeout: 60), "the notice gone")
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the box again")
         _ = looking
     }
 

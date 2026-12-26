@@ -83,6 +83,9 @@ pub enum NotSent {
     RoomGone,
     /// The account is suspended: it can read, but not send (`M_USER_SUSPENDED`).
     Suspended,
+    /// Somebody there whom the user had verified has another identity since: nothing is sent there
+    /// until the user has settled that, in the conversation (`held.rs`).
+    IdentityChanged,
     /// What was to be sent could not be read, a file another app shared: what the apps say
     /// of their own, before the core has it.
     Unreadable,
@@ -180,6 +183,7 @@ impl NotSent {
             Error::Http(e) => Self::of_http(e),
             Error::Timeline(e) => Self::of_words(&e.to_string()),
             Error::NotInRoom => Self::NotAllowed,
+            Error::IdentityChanged(_) => Self::IdentityChanged,
             Error::UnknownRoom(_) => Self::RoomGone,
             _ => Self::Other,
         };
@@ -193,6 +197,7 @@ impl NotSent {
             matrix_sdk::Error::Http(e) => Self::of_http(e),
             matrix_sdk::Error::Media(MediaError::MediaTooLargeToUpload { .. }) => Self::TooLarge,
             matrix_sdk::Error::SendQueueWedgeError(e) => Self::of_wedge(e),
+            e if crate::held::held_back(e) => Self::IdentityChanged,
             // (Among them a refusal of the server's that is only text by then: fetching the
             // largest upload it takes, say.)
             e => Self::of_words(&e.to_string()),
@@ -233,6 +238,7 @@ impl NotSent {
     fn of_wedge(error: &QueueWedgeError) -> Self {
         match error {
             QueueWedgeError::GenericApiError { msg } => Self::of_words(msg),
+            QueueWedgeError::IdentityViolations { .. } => Self::IdentityChanged,
             _ => Self::Other,
         }
     }
@@ -241,6 +247,10 @@ impl NotSent {
     /// for a file too large or a server not reached. Kept so, a refusal says
     /// `[403 / M_FORBIDDEN] …`, and one without a Matrix error `[413] …`.
     fn of_words(said: &str) -> Self {
+        // (In the app's language, whose identity it is first.)
+        if said.contains(&crate::error::nothing_is_sent()) {
+            return Self::IdentityChanged;
+        }
         Self::of_words_where(said, &crate::words::t("you are not in this room"))
     }
 
@@ -368,6 +378,7 @@ impl App {
         let _turn = self.take_turn(room.room_id()).await;
         settle(room).await;
         joined(room)?;
+        crate::held::refuse_where_held(room).await?;
         let text = what
             .text
             .as_deref()
@@ -529,8 +540,11 @@ async fn outcome(
             RoomSendQueueUpdate::SendError {
                 transaction_id,
                 error,
-                is_recoverable: false,
-            } if pending.contains(&transaction_id) => {
+                is_recoverable,
+            } if pending.contains(&transaction_id)
+                // (That one waits for the user, not for the server.)
+                && (!is_recoverable || crate::held::held_back(&error)) =>
+            {
                 let why = NotSent::of_sdk(&error).in_room(Some(room));
                 return SentTo::failed(room_id, why, error.to_string(), &pending);
             }

@@ -1094,7 +1094,7 @@ impl App {
 impl TimelineHandle {
     /// Sends a picture of a pack as a sticker.
     pub async fn send_sticker(&self, image: PackImage) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let mut info = ImageInfo::new();
         info.mimetype = image.mime;
         info.width = image.width.map(UInt::from);

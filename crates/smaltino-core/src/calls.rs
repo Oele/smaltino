@@ -386,7 +386,9 @@ impl App {
 
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
-    /// the keys and the SFU it is told of.
+    /// the keys and the SFU it is told of. Refused where somebody's changed identity holds back
+    /// what is sent ([`Error::IdentityChanged`], `held.rs`); a call that is going on when that
+    /// happens goes on.
     pub async fn join_call(
         &self,
         room_id: &str,
@@ -427,6 +429,8 @@ impl App {
         let room = self.room(room_id)?;
         // Parental control: only in a room it allows, while it holds.
         self.parental.check_room(&room)?;
+        // Nor where somebody's changed identity holds back what is sent (`held.rs`).
+        crate::held::refuse_where_held(&room).await?;
         let own = (
             self.client.user_id().map(ToString::to_string),
             self.client.device_id().map(ToString::to_string),
@@ -444,11 +448,19 @@ impl App {
         // web/e2e/chat.spec.ts.) Asked here, so that one on plain HTTP elsewhere, where the app
         // takes HTTPS only, is refused before anything is asked of it, or our membership names
         // it (`transport.rs`).
-        let offered = vermiculatum_matrix_sdk::SdkClient::new(room.client())
-            .ok_or(Error::NotSignedIn)?
-            .rtc_transports()
-            .await
-            .map_err(crate::transport::call_error)?;
+        //
+        // Meanwhile the homeserver is asked for the identities of those the user has verified: a
+        // call taken from the lock screen can be the first this device does after a long time.
+        let sfus =
+            vermiculatum_matrix_sdk::SdkClient::new(room.client()).ok_or(Error::NotSignedIn)?;
+        let (offered, ()) = futures_util::try_join!(
+            async {
+                sfus.rtc_transports()
+                    .await
+                    .map_err(crate::transport::call_error)
+            },
+            crate::held::ask_and_refuse_where_held(&room),
+        )?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
         if let Some((person, video)) = person {

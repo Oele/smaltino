@@ -139,7 +139,8 @@ struct LostMark: View {
 /// Someone in the room whose identity changed, told above the box: the first of them, and
 /// what to do about it. For someone the user had verified it is a verification that no
 /// longer holds, which is withdrawn; anyone else is taken note of. Nothing while there is
-/// no one. As on Android (`IdentityNotice`).
+/// no one. While it holds back what is sent (`holdsBack`, in the core), it stands in the box's
+/// place. As on Android (`IdentityNotice`).
 struct IdentityBar: View {
     let session: Session
     let roomId: String
@@ -175,13 +176,15 @@ struct IdentityBar: View {
         // (A banner: in the error tone for someone verified, else the info tone; what went
         // wrong under its words. Banner.swift.)
         return Banner(tone: tone,
-                      text: serious ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
+                      text: first.holdsBack ? t("Until you verify them again or withdraw the verification, nothing is sent here.")
+                          : serious ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
                           : first.ownIsNew ? t("Verify them again to be sure that it is them.")
                           : t("If you are not sure it was them, ask them some other way."),
                       title: serious ? t("{name}'s identity has changed since you verified them.", ["name": name])
                           : first.ownIsNew ? t("You have a new identity, so {name} is no longer verified.", ["name": name])
                           : t("{name}'s identity has changed.", ["name": name]),
-                      symbol: "exclamationmark.shield", busy: busy, problem: problem, id: "identity-notice", wordsId: "identity-words",
+                      symbol: "exclamationmark.shield", busy: busy, problem: problem, placement: first.holdsBack ? .foot : .top,
+                      id: "identity-notice", wordsId: "identity-words",
                       actions: actions(first, serious: serious))
             // (Its ground reaches down to the box's, with no strip of the conversation between them.)
             .background(tone.ground, ignoresSafeAreaEdges: .bottom)

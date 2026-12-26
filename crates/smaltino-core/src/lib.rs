@@ -40,6 +40,7 @@ mod full_rooms;
 mod gestures;
 mod gifs;
 mod hearing;
+mod held;
 mod hide_selected;
 #[cfg(not(target_family = "wasm"))]
 mod http;

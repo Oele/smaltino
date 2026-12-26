@@ -3,4 +3,4 @@
 /**
  * Why something was not sent to a room, in plain words: the kinds the apps tell apart.
  */
-export type NotSent = "not_allowed" | "too_large" | "too_many" | "no_connection" | "room_gone" | "suspended" | "unreadable" | "other";
+export type NotSent = "not_allowed" | "too_large" | "too_many" | "no_connection" | "room_gone" | "suspended" | "identity_changed" | "unreadable" | "other";

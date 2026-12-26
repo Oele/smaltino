@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    Room,
+    BeaconError, Room,
     deserialized_responses::SyncOrStrippedState,
     ruma::{
         OwnedEventId, UserId,
@@ -53,6 +53,7 @@ impl App {
         if lasting.is_zero() {
             return Err(Error::NotLongEnough);
         }
+        crate::held::refuse_where_held(&room).await?;
         let started = room
             .start_live_location_share(u64::try_from(lasting.as_millis()).unwrap_or(u64::MAX), None)
             .await?;
@@ -73,7 +74,8 @@ impl App {
     }
 
     /// Tells the room where the user is now (`uncertainty` in metres, where known), in a
-    /// share going on there.
+    /// share going on there. Where somebody's changed identity holds that back, the latest place
+    /// goes once that is settled (`held.rs`).
     pub async fn share_location_now(
         &self,
         room_id: &str,
@@ -83,18 +85,23 @@ impl App {
     ) -> Result<()> {
         let place = Place::new(latitude, longitude, uncertainty)?;
         let room = self.room(room_id)?;
-        room.send_location_beacon(place.geo_uri())
-            .await
-            .map_err(|e| Error::NotSharingLocation(e.to_string()))?;
-        Ok(())
+        match room.send_location_beacon(place.geo_uri()).await {
+            Ok(_) => Ok(()),
+            Err(BeaconError::Other(e)) if crate::held::held_back(&e) => {
+                self.held.hold_place(room.room_id(), place);
+                Ok(())
+            }
+            Err(e) => Err(Error::NotSharingLocation(e.to_string())),
+        }
     }
 
     /// Stops sharing the user's place in the room. Nothing happens where it was not shared
     /// any more.
     pub async fn stop_sharing_location(&self, room_id: &str) -> Result<()> {
         let room = self.room(room_id)?;
+        self.held.forget_place(room.room_id());
         match room.stop_live_location_share().await {
-            Ok(_) | Err(matrix_sdk::BeaconError::NotLive | matrix_sdk::BeaconError::NotFound) => {}
+            Ok(_) | Err(BeaconError::NotLive | BeaconError::NotFound) => {}
             Err(e) => return Err(Error::NotSharingLocation(e.to_string())),
         }
         // Over as the device knows it too, once sync has brought that back: so that what

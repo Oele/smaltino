@@ -112,6 +112,8 @@ export function notSentWords(why: NotSent | null): string {
       return t("Not sent: the conversation is gone or was replaced.");
     case "suspended":
       return t("Not sent: your account is suspended.");
+    case "identity_changed":
+      return t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.");
     case "unreadable":
       return t("What was shared could not be read.");
     default:
@@ -163,7 +165,7 @@ export function SentSummary({
                 <ListRow
                   headline={name}
                   supporting={notSentWords(outcome.why)}
-                  supportingLines={2}
+                  wrap
                   leading={leading}
                   trailing={{
                     control: (

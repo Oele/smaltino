@@ -243,11 +243,14 @@ impl App {
     /// notification), written as in the box, and waits until the server has them; then the
     /// room is read up to there. A room the user is no longer in (put out of it meanwhile) is
     /// refused as such, `Error::NotInRoom`, which the apps tell as "you may not write in this
-    /// conversation" (`NotSent::of_message`).
+    /// conversation" (`NotSent::of_message`). So is one where somebody's changed identity holds
+    /// back what is sent (`Error::IdentityChanged`, `held.rs`): the server is asked for that
+    /// first, as this can be the first the app does after a long time.
     pub async fn answer(&self, room_id: &str, text: &str) -> Result<()> {
         let room = self.room(room_id)?;
         crate::several::joined(&room)?;
         self.parental.check_room(&room)?;
+        crate::held::ask_and_refuse_where_held(&room).await?;
         let emoticons = crate::timeline::emoticons_for(text, &room).await;
         let people = crate::timeline::nameable_for(text, &room).await;
         let content = crate::timeline::compose(text.trim(), &[], &emoticons, &people)?;
@@ -260,7 +263,10 @@ impl App {
             .cloned()
             .chain(read.latest_active.map(|r| r.event_id))
             .collect();
-        let sent = room.send(RoomMessageEventContent::from(content)).await?;
+        let sent = match room.send(RoomMessageEventContent::from(content)).await {
+            Ok(sent) => sent,
+            Err(e) => return Err(crate::held::told(&room, e).await),
+        };
         self.mark_read_through(&room, sent.response.event_id, &before)
             .await
     }

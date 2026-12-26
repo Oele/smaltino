@@ -13,7 +13,8 @@
 // limitations under the License.
 //
 // Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and whose changed identity holds
+// back what is sent (`refuse_for_changed_identities`). See vendor/README.md and
 // vendor/matrix-sdk.patch.
 
 //! High-level room API
@@ -40,7 +41,8 @@ pub use identity_status_changes::IdentityStatusChanges;
 use matrix_sdk_base::crypto::types::events::room::encrypted::EncryptedEvent;
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::crypto::{
-    IdentityStatusChange, RoomIdentityProvider, UserIdentity, types::events::CryptoContextInfo,
+    IdentityStatusChange, OlmError, RoomIdentityProvider, SessionRecipientCollectionError,
+    UserIdentity, types::events::CryptoContextInfo,
 };
 pub use matrix_sdk_base::store::StoredThreadSubscription;
 use matrix_sdk_base::{
@@ -2783,6 +2785,111 @@ impl Room {
             self.client.keys_query(&req_id, request.device_keys).await?;
         }
 
+        Ok(())
+    }
+
+    /// (smaltino) The identities of the members of this room, as this device holds them: all but
+    /// the user's own.
+    #[cfg(feature = "e2e-encryption")]
+    async fn identities_of_others(&self) -> Result<Vec<UserIdentity>> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
+        let members =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+
+        let mut identities = Vec::new();
+        // (Some at a time: a large room has thousands of them.)
+        for some in members.chunks(32) {
+            for identity in join_all(some.iter().map(|user| olm.get_identity(user, None))).await {
+                identities.extend(identity?.filter(|i| matches!(i, UserIdentity::Other(_))));
+            }
+        }
+        Ok(identities)
+    }
+
+    /// (smaltino) The members of this room, where it is encrypted, whom the user had verified and
+    /// who have another identity since, as far as this device knows: neither verified again, nor
+    /// taken for it by the user, who withdraws the verification for that
+    /// ([`UserIdentity::withdraw_verification`]). Not where theirs is the identity that was
+    /// verified, and it is the user who has another one, which never vouched for them.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn members_with_changed_identities(&self) -> Result<Vec<OwnedUserId>> {
+        if !self.encryption_state().is_encrypted() {
+            return Ok(Vec::new());
+        }
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
+        let members =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+
+        let mut changed = Vec::new();
+        // (Some at a time: a large room has thousands of them, and this is asked for each message.
+        // So what the store has of each is read first, and the rest only of those few whom the
+        // user ever verified.)
+        for some in members.chunks(32) {
+            let kept = join_all(some.iter().map(|user| olm.store().get_user_identity(user))).await;
+            for (user, kept) in some.iter().zip(kept) {
+                let kept = kept.map_err(|e| Error::CryptoStoreError(Box::new(e)))?;
+                if !kept.is_some_and(|identity| identity.was_previously_verified()) {
+                    continue;
+                }
+                if let Some(identity) = olm.get_identity(user, None).await?
+                    && identity.has_verification_violation()
+                    && matches!(&identity, UserIdentity::Other(i) if i.identity_needs_user_approval())
+                {
+                    changed.push(user.to_owned());
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// (smaltino) Refuses to go on where there are such members
+    /// ([`Self::members_with_changed_identities`]), with the error that sharing a room key gives
+    /// for them under `CollectStrategy::ErrorOnVerifiedUserProblem`.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn refuse_for_changed_identities(&self) -> Result<()> {
+        let changed = self.members_with_changed_identities().await?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        Err(OlmError::SessionRecipientCollectionError(
+            SessionRecipientCollectionError::VerifiedUserChangedIdentity(changed),
+        )
+        .into())
+    }
+
+    /// (smaltino) Asks the server for the keys of the members whom the user has verified, where
+    /// this room is encrypted: for whatever is sent after a while in which this device heard
+    /// nothing, and may not know yet that the identity of one of them is another. For a few
+    /// seconds at most; without an answer it stays with what is known.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn ask_for_the_keys_of_verified_members(&self) -> Result<()> {
+        if !self.encryption_state().is_encrypted() {
+            return Ok(());
+        }
+        let verified: Vec<_> = self
+            .identities_of_others()
+            .await?
+            .into_iter()
+            .filter(|identity| identity.is_verified())
+            .map(|identity| identity.user_id().to_owned())
+            .collect();
+        if verified.is_empty() {
+            return Ok(());
+        }
+        let asked = {
+            let olm = self.client.olm_machine().await;
+            let Some(olm) = olm.as_ref() else { return Ok(()) };
+            olm.query_keys_for_users(verified.iter().map(Deref::deref))
+        };
+        let (request_id, request) = asked;
+        let answer = self.client.keys_query(&request_id, request.device_keys);
+        match timeout(answer, Duration::from_secs(5)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => warn!("the keys of the verified members could not be asked for: {e}"),
+            Err(_) => warn!("no answer in time about the keys of the verified members"),
+        }
         Ok(())
     }
 

@@ -296,6 +296,39 @@ async function openRow(page: Page, name: string | RegExp) {
   }).toPass();
 }
 
+/**
+ * `a` verifies the one of the conversation of two both have open, `him`, by emoji, asked from its
+ * info; `b` is him, whom `her` asks.
+ */
+async function verifiedByEmoji(a: Page, him: User, b: Page, her: User) {
+  const info = await roomInfo(a);
+  await info.getByRole("button", { name: `Verify ${him.name}` }).click({ timeout: 30_000 });
+  await b.getByRole("button", { name: "Respond" }).click();
+  const [atHer, atHim] = [a.getByRole("dialog", { name: `Verify ${him.name}` }), b.getByRole("dialog", { name: `Verify ${her.name}` })];
+  await atHim.getByRole("button", { name: "Accept" }).click();
+  for (const page of [a, b]) {
+    await expect(page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem")).toHaveCount(7);
+  }
+  await a.getByRole("button", { name: "They match" }).click();
+  await b.getByRole("button", { name: "They match" }).click();
+  await expect(atHer).toContainText(`you and ${him.name} have verified each other`);
+  await atHer.getByRole("button", { name: "Continue" }).click();
+  await atHim.getByRole("button", { name: "Continue" }).click();
+  await info.getByRole("button", { name: "Close", exact: true }).click();
+}
+
+/** Signs `user` in on another device, which starts over with a new identity; its account's window stays open. */
+async function startsOver(page: Page, user: User) {
+  await signInWithoutConfirming(page, user);
+  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await page.getByRole("button", { name: "Start over with a new identity" }).click();
+  await page.getByRole("alertdialog", { name: "Start over with a new identity?" }).getByRole("button", { name: "Start over" }).click();
+  const confirming = page.getByRole("dialog", { name: "Start over with a new identity" });
+  await confirming.getByLabel("Password").fill(user.password);
+  await confirming.getByRole("button", { name: "Continue" }).click();
+  await expect(confirming).toHaveCount(0);
+}
+
 async function say(page: Page, text: string) {
   await composer(page).fill(text);
   await composer(page).press("Enter");
@@ -2341,6 +2374,110 @@ test("shields and an identity that changed", async ({ browser }) => {
   await expect(notice).toContainText(`${wout.name}'s identity has changed.`, { timeout: 30_000 });
   await notice.getByRole("button", { name: "OK" }).click();
   await expect(notice).toHaveCount(0);
+});
+
+// Nothing leaves for somebody the user had verified and whose identity is another since, until the
+// user has said what it is: in the box's place what happened and both ways out, what was being
+// written kept behind it, and every other way of sending refused with the reason, also after a new
+// start (the core's `held.rs`, which its own tests go through way by way: tests/held_back.rs).
+test("nothing is sent to someone verified whose identity changed, until that is settled", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ines = await register(`heldines${run}`);
+  const otto = await register(`heldotto${run}`);
+  const inesToken = await apiToken(ines);
+  const notes = await createPlainRoom(inesToken, `Notes ${run}`);
+  const i = await openPage(browser);
+  const o = await openPage(browser);
+  await signIn(i, ines);
+  await signIn(o, otto);
+  await startNew(i, "Chat with someone");
+  await i.getByLabel("Who do you want to talk to?").fill(otto.userId);
+  await i.getByRole("button", { name: otto.userId }).click();
+  await expandSection(o, "Invites");
+  await row(o, /Invitation from/).click();
+  await o.getByRole("button", { name: "Accept", exact: true }).click();
+  await seeChange(i, `${otto.name} joined`);
+  await verifiedByEmoji(i, otto, o, ines);
+  await say(o, "the clay is wedged");
+  const his = messages(i).getByRole("listitem").filter({ has: i.locator(".text", { hasText: "the clay is wedged" }) });
+  await his.locator(".text").first().hover();
+  await his.getByRole("button", { name: "React", exact: true }).click();
+  await his.getByRole("button", { name: "React with 👍" }).click();
+  await expect(messages(o).getByRole("button", { name: "👍, 1" })).toBeVisible();
+  await say(i, "a first pot");
+  await expect(messages(o).getByText("a first pot")).toBeVisible();
+  await composer(i).fill("half a thought");
+
+  const o2 = await openPage(browser);
+  await startsOver(o2, otto);
+  const notice = i.locator(".banner.identity-notice");
+  const why = `${otto.name}'s identity has changed since you verified them.`;
+  const until = "Until you verify them again or withdraw the verification, nothing is sent here.";
+  await expect(notice.locator(".banner-title")).toHaveText(why, { timeout: 30_000 });
+  await expect(notice.locator(".banner-text")).toHaveText(until);
+  await expect(notice.getByRole("button")).toHaveText(["Withdraw verification", "Verify again"]);
+  await expect(composer(i)).toHaveCount(0);
+  await expect(i.getByText("Only some members can write in this conversation.")).toHaveCount(0);
+  await themedShots(i, "identity-held");
+  // All of the words, also on a device's width and in the language that takes the most room.
+  const cut = () => notice.locator(".banner-text").evaluate((e) => e.scrollHeight - e.clientHeight);
+  await i.setViewportSize({ width: 360, height: 740 });
+  expect(await cut(), "words cut off").toBeLessThanOrEqual(1);
+  await themedShots(i, "identity-held-narrow");
+  await i.setViewportSize({ width: 1280, height: 800 });
+
+  // A reaction taken away again: refused, with the reason; it stays as it was.
+  await his.getByRole("button", { name: "👍, 1" }).click();
+  await expect(i.locator(".toast")).toContainText(until);
+  await expect(his.getByRole("button", { name: "👍, 1" })).toHaveAttribute("aria-pressed", "true");
+  // Neither do a message's own ways of sending something stand at it.
+  const own = messages(i).getByRole("listitem").filter({ has: i.locator(".text", { hasText: "a first pot" }) });
+  await own.locator(".text").first().hover();
+  await expect(own.getByRole("button", { name: "Edit" })).toHaveCount(0);
+  await expect(own.getByRole("button", { name: "React", exact: true })).toHaveCount(0);
+
+  // A call is not begun, and says why.
+  await i.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  const call = i.locator(".call-bar");
+  await expect(call).toContainText(`The call ended: ${why} ${until}`);
+  await designShot(i, "identity-held-call");
+  await call.getByRole("button", { name: "Close" }).click();
+  await expect(call).toHaveCount(0);
+
+  // Forwarded to there from another conversation: not sent, and said why.
+  await sendRaw(inesToken, notes, { msgtype: "m.text", body: "a note to pass on" });
+  await openRow(i, `Notes ${run}`);
+  const note = messages(i).getByRole("listitem").filter({ has: i.locator(".text", { hasText: "a note to pass on" }) });
+  await note.locator(".text").first().hover();
+  await note.getByRole("button", { name: "More", exact: true }).click();
+  await i.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+  const choosing = i.getByRole("dialog", { name: "Forward to" });
+  await choosing.getByRole("checkbox", { name: otto.name }).check();
+  await choosing.getByRole("button", { name: "Forward to 1 conversation" }).click();
+  const notSent = i.getByRole("dialog", { name: "Not sent" });
+  const reason = notSent.getByText("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.");
+  await expect(reason).toBeVisible();
+  expect(await reason.evaluate((el) => el.scrollHeight - el.clientHeight), "all its words, with what to do about it").toBeLessThanOrEqual(1);
+  await themedShots(i, "identity-held-forward");
+  await i.keyboard.press("Escape");
+  await expect(notSent).toHaveCount(0);
+
+  // After a new start it is so at once, and what was being written is still there behind it.
+  await i.reload();
+  await openRow(i, otto.name);
+  await expect(notice.locator(".banner-title")).toHaveText(why, { timeout: 30_000 });
+  await expect(composer(i)).toHaveCount(0);
+
+  // The verification withdrawn: the box is back with those words, and they go.
+  await notice.getByRole("button", { name: "Withdraw verification" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(composer(i)).toHaveValue("half a thought");
+  await composer(i).press("Enter");
+  await o2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await openRow(o2, ines.name);
+  await expect(messages(o2).getByText("half a thought")).toBeVisible({ timeout: 30_000 });
+  await expect(messages(o2).getByText("a note to pass on")).toHaveCount(0);
 });
 
 test("a fresh device keeps rooms closed until an explicit choice and remembers that choice for this session", async ({ browser }) => {
@@ -21728,6 +21865,7 @@ test("banners are one band in three tones", async ({ browser }) => {
 
   // Vic starts over with a new identity on another device: for Una, who had verified him,
   // that is wrong now. Its name is the title; its action under the words on a device's width.
+  await composer(u).fill("half a thought");
   const v2 = await openPage(browser);
   await signInWithoutConfirming(v2, vic);
   await v2.getByRole("button", { name: "Verify", exact: true }).click();
@@ -21739,6 +21877,9 @@ test("banners are one band in three tones", async ({ browser }) => {
   await expect(confirming).toHaveCount(0);
   const changed = u.locator(".banner.identity-notice");
   await expect(changed.locator(".banner-title")).toHaveText(`${vic.name}'s identity has changed since you verified them.`, { timeout: 30_000 });
+  // (In the box's place, as nothing goes out until that is settled: the test further on.)
+  await expect(composer(u)).toHaveCount(0);
+  await expect(changed).toHaveClass(/\bfoot\b/);
   await band(changed, "the changed identity");
   await acting(changed, ["Withdraw verification", "Verify again"], "the changed identity");
   expect((await box(changed.locator(".banner-actions"))).y, "the changed identity: its action under its words").toBeGreaterThanOrEqual(bottom(await box(changed.locator(".banner-words"))) - 1);
@@ -21770,6 +21911,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   await expect(mine).toContainText(`you and ${vic.name} have verified each other`);
   await mine.getByRole("button", { name: "Continue" }).click();
   await expect(changed).toHaveCount(0);
+  await expect(composer(u)).toHaveValue("half a thought");
 });
 
 // What has not come waits in placeholder rows in the shape of the rows that replace them, at

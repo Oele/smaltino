@@ -2277,3 +2277,37 @@ every function that holds a guard too long: the next one would be forgotten.
 `crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
 
 When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.
+
+## matrix-sdk 0.21.0 + nothing is sent to someone verified whose identity changed
+
+Ours, added on 2026-12-26, in `src/room/futures.rs`, `src/room/mod.rs` and
+`src/send_queue/mod.rs` of `matrix-sdk/` (each says so at its top): `SendRawMessageLikeEvent`,
+which every message, reaction, edit, poll, place and custom event goes through, is refused in an
+encrypted room where somebody the user had verified has another identity since
+(`Room::refuse_for_changed_identities`), until the user has verified them again or withdrawn the
+verification. The error is the SDK's own for it
+(`SessionRecipientCollectionError::VerifiedUserChangedIdentity`). The send queue takes it for one
+that passes: the request keeps its place and the room's queue stops, until the core sets it going
+again (`crates/smaltino-core/src/held.rs`). What waited there for thirty seconds or more has the
+keys of the verified members asked for first, and a file is refused before it is sent up. About a
+hundred and fifty lines, in `matrix-sdk.patch`.
+
+What goes out all the same: what verifies them again (`m.key.verification.*` and its request, which
+are messages in that very room), what says who is in a call and that a ring is declined
+(`goes_all_the_same`), a redaction, a receipt, and the room's state.
+
+What the SDK does by itself, and why that was not enough. By default (`CollectStrategy::AllDevices`)
+nothing: it shares the room's keys with the new identity's devices. Told to use
+`CollectStrategy::ErrorOnVerifiedUserProblem`, sharing a room key fails with that error, but (1) a verified person's new device that is not signed yet fails it too,
+which happens at every sign-in of theirs; (2) it stands only where a room key is about to be
+shared, so that what is not encrypted (a reaction) goes, as does what is sent with a key that was
+shared just before; (3) it keeps back the very messages that verify them again; (4) it counts as
+changed also those whose identity is the one that was verified, where the user has another one of
+their own; and (5) the send queue gives such a request up for good.
+
+`crates/smaltino-core/tests/held_back.rs` fails without the change:
+`what_waited_without_a_connection_waits_on_and_goes_when_verified_again` for the queue alone, the
+core refusing the rest before it gets here.
+
+When it can go: when the SDK has a strategy that refuses only for a changed identity, for all that
+goes to the room, lets verification through, and has the send queue wait for it.

@@ -1142,7 +1142,7 @@ private fun Conversation(
 }
 
 /** What stands in the box's place while nothing is written from there. */
-private enum class Foot { Older, Replaced, Choosing, Suspended, MayNotPost }
+private enum class Foot { Older, Replaced, Choosing, Suspended, HeldBack, MayNotPost }
 
 /** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
 @Stable
@@ -1456,12 +1456,20 @@ private fun ConversationAt(
         // (Suspended, or where only some members react: who gave which can still be looked
         // at; giving is said not to work.)
         if (suspendedNow) return refuse(suspendedWords())
+        if (mayAdd.heldBack) return refuse(t("Until you verify them again or withdraw the verification, nothing is sent here."))
         if (!mayAdd.mayReact) return refuse(t("Only some members can react in this conversation."))
         if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
         ask {
             if (shortcode == null) it.toggleReaction(item.id, key)
             else it.toggleCustomReaction(item.id, key, shortcode)
         }
+    }
+    // The words of a correction that is being written, as they are now: where somebody's changed
+    // identity takes the box away, they are in it again after that, as those of a new message are.
+    val correcting = remember(client, roomId, thread) { MutableStateFlow<String?>(null) }
+    LaunchedEffect(mayAdd.heldBack) {
+        val words = correcting.value ?: return@LaunchedEffect
+        if (mayAdd.heldBack) (draft as? Draft.Edit)?.let { draft = it.copy(words = words) }
     }
     val typing = typists(client, roomId)
     // The picture or video that is looked at by itself, and keeping a message's file.
@@ -1597,6 +1605,9 @@ private fun ConversationAt(
                 chosen != null -> Foot.Choosing
                 // Suspended by the server's admin: the composer's place says so (Restricted.kt).
                 suspended -> Foot.Suspended
+                // While somebody's changed identity holds back what is sent: what happened, and
+                // the ways to settle it, stand here ([IdentityNotice]).
+                mayAdd.heldBack -> Foot.HeldBack
                 // Where only some members write (an announcement room, or one where the user
                 // was muted): a line, until the room's power levels let them.
                 !mayAdd.mayPost -> Foot.MayNotPost
@@ -1612,6 +1623,7 @@ private fun ConversationAt(
                     )
                     Foot.Replaced -> Replaced(client, roomId, onOpenRoom)
                     Foot.Suspended -> SuspendedBanner(Placement.Foot)
+                    Foot.HeldBack -> Unit
                     Foot.MayNotPost -> Banner(
                         Tone.Info,
                         t("Only some members can write in this conversation."),
@@ -1643,6 +1655,7 @@ private fun ConversationAt(
                     draft,
                     onDone = { draft = Draft.New },
                     onAgain = { draft = it },
+                    correcting = correcting,
                     onCommanded = onCommanded,
                     toLatest = {
                         if (at == null) {
@@ -4150,6 +4163,8 @@ private fun Composer(
     onDone: () -> Unit,
     /** Called with a correction that could not be sent, to go on with it: the box is free. */
     onAgain: (Draft.Edit) -> Unit,
+    /** Where the box leaves the words of a message that is being corrected, as they are now. */
+    correcting: MutableStateFlow<String?>,
     /** Called when what was written was a command such as "/part" or "/join", and is done. */
     onCommanded: (Commanded) -> Unit,
     /** Brings the conversation to its latest message: asked for when a message is sent, as Element does it. */
@@ -4202,6 +4217,7 @@ private fun Composer(
             writing()
             notice.tell(it.isNotBlank())
             if (drafting !is Draft.Edit) drafts[kept] = it
+            correcting.value = it.takeIf { drafting is Draft.Edit }
         }
     }
     // A message to correct comes into the box as it reads now, the cursor at its end. Answering
