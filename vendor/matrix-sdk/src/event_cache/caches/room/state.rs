@@ -18,10 +18,11 @@
 // the cache holds is taken as one that is not, so that the conversation on screen is not let
 // go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
 // open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
-// away is shared with threads (`forget_gaps_right_before` in persistence.rs). See
+// away is shared with threads (`forget_gaps_right_before` in persistence.rs); and on
+// 2026-12-26: `lies_before_a_gap`. See
 // vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
-use std::iter::empty;
+use std::{collections::HashMap, iter::empty};
 
 use eyeball::SharedObservable;
 use eyeball_im::VectorDiff;
@@ -265,6 +266,44 @@ impl<'a> StateLockReadGuard<'a, RoomEventCacheState> {
     ) -> Result<Vec<Event>, EventCacheError> {
         find_event_relations(event_id, &self.room_id, filters, &self.room_linked_chunk, &self.store)
             .await
+    }
+
+    /// (smaltino) Whether a gap in what the sync brought lies between an event
+    /// that is held here and the newest one, or it is not known where it
+    /// stands: it may have been deleted or corrected since without this cache
+    /// knowing.
+    pub async fn lies_before_a_gap(&self, event_id: &EventId) -> Result<bool, EventCacheError> {
+        for chunk in self.room_linked_chunk.rchunks() {
+            match chunk.content() {
+                ChunkContent::Gap(_) => return Ok(true),
+                ChunkContent::Items(events) => {
+                    if events.iter().any(|event| event.event_id() == Some(event_id)) {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+
+        // It is in a part that is not loaded.
+        let linked_chunk_id = LinkedChunkId::Room(&self.room_id);
+        let placed =
+            self.store.filter_duplicated_events(linked_chunk_id, vec![event_id.to_owned()]).await?;
+        let Some((_, position)) = placed.first() else { return Ok(true) };
+
+        let chunks = self.store.load_all_chunks_metadata(linked_chunk_id).await?;
+        let chunks: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.identifier, chunk)).collect();
+        let mut chunk = chunks.get(&position.chunk_identifier());
+        // (Each chunk once at most, whatever the store says.)
+        for _ in 0..chunks.len() {
+            chunk = chunk.and_then(|chunk| chunks.get(&chunk.next?));
+            match chunk {
+                None => return Ok(false),
+                // A gap has no items, by convention.
+                Some(chunk) if chunk.num_items == 0 => return Ok(true),
+                Some(_) => {}
+            }
+        }
+        Ok(true)
     }
 
     //// Find a single event in this room, starting from the most recent event.

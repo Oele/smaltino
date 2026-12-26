@@ -2043,3 +2043,35 @@ none on the server either (an invitation accepted right after starting a convers
 one whose sync is held.
 
 When it can go: when a release of matrix-sdk applies its own change of `m.direct`.
+
+## matrix-sdk and matrix-sdk-ui 0.21.0 + an answer quotes the message as it is now
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`Room::load_or_fetch_event_as_it_is` in
+`src/room/mod.rs`, `find_event_as_it_is` and `lies_before_a_gap` in
+`src/event_cache/caches/room/`) and `matrix-sdk-ui.patch` (`src/timeline/event_item/content/reply.rs`,
+`event_handler.rs`, `traits.rs`, `controller/`). Not reported upstream.
+
+Why it is needed: an answer whose message is not in the timeline quotes what
+`fetch_details_for_event` loads of it, and that was the event as it was first written:
+
+- A correction of it was not looked at, neither one this device holds nor one the server bundles
+  in its answer. The quote had the old words until somebody scrolled up to the message.
+- A message that this device holds from before a gap in what the sync brought is as it was then.
+  One deleted in the gap was still quoted, with its words.
+- A correction that came while the conversation was open changed the quote only where the message
+  itself was in the timeline.
+
+What it does: the event is loaded with the corrections that the event cache holds, and the latest
+valid one counts (`check_validity_of_replacement_events`, by when it was made, as the
+specification says). Where a gap lies between the event and the newest one, or its place is not
+known, the server is asked for it, once and for three seconds at most; without an answer it is as
+the device has it. The latest answer under a thread is shown with its corrections too, those this
+device holds: the timeline waits for that one, so the server is not asked. And a correction that
+comes at the end of a timeline without the message in it is taken over by the answers that quote it,
+where its sender is the message's, and it is encrypted if the room is.
+
+`crates/smaltino-core/tests/faults.rs` has it: `an_answer_quotes_what_the_message_says_now` and
+`an_answer_quotes_a_corrected_message_that_this_device_holds_without_asking`.
+
+When it can go: when a release of matrix-sdk-ui applies corrections to an embedded event and
+does not take an event from before a gap for what it is now (the tests pass without the change).

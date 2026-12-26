@@ -2602,7 +2602,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod.rs
 --- a/src/event_cache/caches/room/mod.rs
 +++ b/src/event_cache/caches/room/mod.rs
-@@ -11,12 +11,26 @@
+@@ -11,12 +11,27 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -2611,8 +2611,9 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
 +// stays where the sync put it, the send queue's events are told from the sync's, and one sent
 +// while the room's cache was empty is kept in mind all the same; and a sync's update says
 +// whether its limited timeline went on from what the cache holds; and on 2026-12-03: the hole a
-+// limited answer leaves in what the cache of an open room holds is filled. See vendor/README.md
-+// and vendor/matrix-sdk.patch in the smaltino repository.
++// limited answer leaves in what the cache of an open room holds is filled; and on 2026-12-26:
++// `find_event_as_it_is`. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino
++// repository.
  
  pub mod pagination;
  mod state;
@@ -2630,7 +2631,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
  use eyeball::SharedObservable;
  use matrix_sdk_base::{
-@@ -30,7 +44,12 @@
+@@ -30,7 +45,12 @@
      serde::Raw,
  };
  use tokio::sync::{Notify, mpsc};
@@ -2644,7 +2645,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
  use self::pagination::RoomPagination;
  pub use self::{
-@@ -104,6 +123,7 @@
+@@ -104,6 +124,7 @@
                  pagination_batch_token_notifier: Notify::new(),
                  auto_shrink_sender,
                  shared_pagination_status,
@@ -2652,7 +2653,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              }),
          }
      }
-@@ -141,6 +161,9 @@
+@@ -141,6 +162,9 @@
      /// free, as it triggers side-effects.
      pub async fn subscribe(&self) -> Result<(Vec<Event>, Subscriber<RoomEventCacheUpdate>)> {
          let state = self.inner.state.read().await?;
@@ -2662,7 +2663,32 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          let events =
              state.room_linked_chunk().events().map(|(_position, item)| item.clone()).collect();
  
-@@ -271,6 +294,10 @@
+@@ -245,6 +269,24 @@
+             .flatten())
+     }
+ 
++    /// (smaltino) An event of this room with the corrections of it that are held
++    /// here, and whether it may have been deleted or corrected since without
++    /// this cache knowing (`lies_before_a_gap`).
++    pub(crate) async fn find_event_as_it_is(
++        &self,
++        event_id: &EventId,
++    ) -> Result<Option<(Event, Vec<Event>, bool)>> {
++        let state = self.inner.state.read().await?;
++        let corrections = Some(vec![RelationType::Replacement]);
++        let Some((event, corrections)) =
++            state.find_event_with_relations(event_id, corrections).await?
++        else {
++            return Ok(None);
++        };
++        let before_a_gap = state.lies_before_a_gap(event_id).await?;
++        Ok(Some((event, corrections, before_a_gap)))
++    }
++
+     /// Try to find the related events for an event by ID in this room.
+     ///
+     /// You can filter which types of related events to retrieve using `filter`.
+@@ -271,6 +313,10 @@
      }
  
      /// Handle an update from a joined room.
@@ -2673,7 +2699,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      #[instrument(skip_all, fields(room_id = %self.room_id()))]
      pub(super) async fn handle_joined_room_update(
          &self,
-@@ -279,27 +306,57 @@
+@@ -279,27 +325,57 @@
          account_data: Vec<Raw<AnyRoomAccountDataEvent>>,
          ambiguity_changes: BTreeMap<OwnedEventId, AmbiguityChange>,
          avatar_changes: Option<BTreeMap<OwnedUserId, Option<OwnedMxcUri>>>,
@@ -2737,7 +2763,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      }
  
      pub(in super::super) fn update_thread_summary(
-@@ -371,6 +428,9 @@
+@@ -371,6 +447,9 @@
  
      /// Update sender for this room.
      update_sender: RoomEventCacheUpdateSender,
@@ -2747,7 +2773,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  }
  
  impl RoomEventCacheInner {
-@@ -416,19 +476,24 @@
+@@ -416,19 +495,24 @@
      }
  
      /// Handle a [`Timeline`], i.e. new events received by a sync for this room.
@@ -2773,7 +2799,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          )
          .await
      }
-@@ -437,13 +502,21 @@
+@@ -437,13 +521,21 @@
      ///
      /// The event is inserted if and only if the cache is not empty.
      async fn insert_sent_event_from_send_queue(&self, event: Event) -> Result<()> {
@@ -2796,7 +2822,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              return self
                  .handle_timeline_inner(
                      state,
-@@ -451,8 +524,16 @@
+@@ -451,8 +543,16 @@
                      MaybeReceiptEventContent::none(),
                      BTreeMap::new(),
                      None,
@@ -2814,7 +2840,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          }
  
          Ok(())
-@@ -465,20 +546,21 @@
+@@ -465,20 +565,21 @@
          read_receipts: MaybeReceiptEventContent,
          ambiguity_changes: BTreeMap<OwnedEventId, AmbiguityChange>,
          avatar_changes: Option<BTreeMap<OwnedUserId, Option<OwnedMxcUri>>>,
@@ -2840,7 +2866,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
          // Now that all events have been added, we can trigger the
          // `pagination_token_notifier`.
-@@ -510,7 +592,101 @@
+@@ -510,7 +611,101 @@
              );
          }
  
@@ -2943,7 +2969,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      }
  }
  
-@@ -1821,7 +1997,7 @@
+@@ -1821,7 +2016,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(0), 0),
@@ -2952,7 +2978,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                      Update::NewItemsChunk {
                          previous: Some(ChunkIdentifier::new(0)),
-@@ -1830,7 +2006,7 @@
+@@ -1830,7 +2025,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(1), 0),
@@ -2961,7 +2987,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                  ],
              )
-@@ -1902,13 +2078,17 @@
+@@ -1902,13 +2097,17 @@
          // deduplication kicks in), so that the linked chunk is shrunk to the
          // last chunk, and that the linked chunk only contains the last two
          // events.
@@ -2980,7 +3006,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                  },
                  MaybeReceiptEventContent::none(),
                  Default::default(),
-@@ -1922,11 +2102,11 @@
+@@ -1922,11 +2121,11 @@
              let state = room_event_cache.inner.state.read().await.unwrap();
              let room_linked_chunk = state.room_linked_chunk();
  
@@ -2994,7 +3020,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              assert_eq!(room_linked_chunk.event_order(pos), Some(2));
  
              let (pos, ev) = events.next().unwrap();
-@@ -1936,20 +2116,20 @@
+@@ -1936,20 +2135,20 @@
              // No other loaded events.
              assert!(events.next().is_none());
  
@@ -3137,7 +3163,7 @@ diff -ruN a/src/event_cache/caches/room/pagination.rs b/src/event_cache/caches/r
 diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/state.rs
 --- a/src/event_cache/caches/room/state.rs
 +++ b/src/event_cache/caches/room/state.rs
-@@ -11,6 +11,15 @@
+@@ -11,8 +11,18 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -3148,12 +3174,16 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +// the cache holds is taken as one that is not, so that the conversation on screen is not let
 +// go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
 +// open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
-+// away is shared with threads (`forget_gaps_right_before` in persistence.rs). See
++// away is shared with threads (`forget_gaps_right_before` in persistence.rs); and on
++// 2026-12-26: `lies_before_a_gap`. See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
- use std::iter::empty;
+-use std::iter::empty;
++use std::{collections::HashMap, iter::empty};
  
-@@ -20,8 +29,8 @@
+ use eyeball::SharedObservable;
+ use eyeball_im::VectorDiff;
+@@ -20,8 +30,8 @@
      RoomInfoNotableUpdateReasons, apply_redaction,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
      linked_chunk::{
@@ -3164,7 +3194,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -47,7 +56,7 @@
+@@ -47,7 +57,7 @@
              deduplicator::{DeduplicationOutcome, filter_duplicate_events},
              persistence::{
                  find_event, find_event_relations, find_event_with_relations,
@@ -3173,7 +3203,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              },
              states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
          },
-@@ -108,8 +117,17 @@
+@@ -108,8 +118,17 @@
  
      /// A handle to the shared back-pagination queue.
      back_pagination_queue: Option<BackPaginationQueue>,
@@ -3191,7 +3221,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  impl RoomEventCacheState {
      /// Create a new state, or reload it from storage if it's been enabled.
      ///
-@@ -199,6 +217,7 @@
+@@ -199,6 +218,7 @@
              waited_for_initial_prev_token: false,
              subscribers_handle: Default::default(),
              back_pagination_queue,
@@ -3199,7 +3229,52 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          })
      }
  
-@@ -362,6 +381,7 @@
+@@ -248,6 +268,44 @@
+             .await
+     }
+ 
++    /// (smaltino) Whether a gap in what the sync brought lies between an event
++    /// that is held here and the newest one, or it is not known where it
++    /// stands: it may have been deleted or corrected since without this cache
++    /// knowing.
++    pub async fn lies_before_a_gap(&self, event_id: &EventId) -> Result<bool, EventCacheError> {
++        for chunk in self.room_linked_chunk.rchunks() {
++            match chunk.content() {
++                ChunkContent::Gap(_) => return Ok(true),
++                ChunkContent::Items(events) => {
++                    if events.iter().any(|event| event.event_id() == Some(event_id)) {
++                        return Ok(false);
++                    }
++                }
++            }
++        }
++
++        // It is in a part that is not loaded.
++        let linked_chunk_id = LinkedChunkId::Room(&self.room_id);
++        let placed =
++            self.store.filter_duplicated_events(linked_chunk_id, vec![event_id.to_owned()]).await?;
++        let Some((_, position)) = placed.first() else { return Ok(true) };
++
++        let chunks = self.store.load_all_chunks_metadata(linked_chunk_id).await?;
++        let chunks: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.identifier, chunk)).collect();
++        let mut chunk = chunks.get(&position.chunk_identifier());
++        // (Each chunk once at most, whatever the store says.)
++        for _ in 0..chunks.len() {
++            chunk = chunk.and_then(|chunk| chunks.get(&chunk.next?));
++            match chunk {
++                None => return Ok(false),
++                // A gap has no items, by convention.
++                Some(chunk) if chunk.num_items == 0 => return Ok(true),
++                Some(_) => {}
++            }
++        }
++        Ok(true)
++    }
++
+     //// Find a single event in this room, starting from the most recent event.
+     /// The `predicate` receives the current event as its single argument.
+     ///
+@@ -362,6 +420,7 @@
                  // store.
                  self.room_linked_chunk_mut().reset();
                  self.propagate_changes().await?;
@@ -3207,7 +3282,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  
                  // Reset the pagination state too: pretend we never waited for
                  // the initial prev-batch token, and indicate that we're not at
-@@ -575,6 +595,147 @@
+@@ -575,6 +634,147 @@
          .await
      }
  
@@ -3355,7 +3430,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      /// Handle the result of a sync.
      ///
      /// It may send room event cache updates to the given sender, if it
-@@ -582,12 +743,45 @@
+@@ -582,12 +782,45 @@
      ///
      /// Returns `true` for the first part of the tuple if a new gap
      /// (previous-batch token) has been inserted, `false` otherwise.
@@ -3402,7 +3477,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let mut prev_batch_token = timeline.prev_batch.take();
  
          let DeduplicationOutcome {
-@@ -623,6 +817,9 @@
+@@ -623,6 +856,9 @@
          }
  
          if all_duplicates {
@@ -3412,7 +3487,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              // No new events and no gap (per the previous check), thus no need
              // to change the room state. We're done!
              //
-@@ -632,9 +829,34 @@
+@@ -632,9 +868,34 @@
              // Post-process the ephemeral events.
              self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
  
@@ -3448,7 +3523,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let has_new_gap = prev_batch_token.is_some();
  
          // If we've never waited for an initial previous-batch token, and we've
-@@ -654,26 +876,91 @@
+@@ -654,26 +915,91 @@
              prev_batch_token.map(|prev_token| Gap { token: prev_token }),
              &events,
          );
@@ -4571,17 +4646,69 @@ diff -ruN a/src/media.rs b/src/media.rs
 diff -ruN a/src/room/mod.rs b/src/room/mod.rs
 --- a/src/room/mod.rs
 +++ b/src/room/mod.rs
-@@ -11,6 +11,9 @@
+@@ -11,6 +11,10 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-+// says so. See vendor/README.md and vendor/matrix-sdk.patch.
++// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
++// vendor/matrix-sdk.patch.
  
  //! High-level room API
  
-@@ -1940,6 +1943,7 @@
+@@ -911,6 +915,50 @@
+         // comment pointing to this comment to avoid duplicated explanations.
+     }
+ 
++    /// (smaltino) As [`Self::load_or_fetch_event`], for an event that is shown:
++    /// as it is now, with the corrections of it that count. Those the server
++    /// knows of are bundled in the event it gives.
++    ///
++    /// What the event cache holds of an event from before a gap in what the
++    /// sync brought is as it was then, and the event may have been deleted or
++    /// corrected in there. With `ask_after_a_gap` the server is asked for such
++    /// a one; where it does not answer soon, it is as this device knows it.
++    pub async fn load_or_fetch_event_as_it_is(
++        &self,
++        event_id: &EventId,
++        ask_after_a_gap: bool,
++    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
++        const WITHIN: Duration = Duration::from_secs(3);
++
++        let mut held = None;
++        if let Some(event_cache) = self.client.event_cache() {
++            match event_cache.room(self.room_id()).await {
++                Ok((room_event_cache, _drop_handles)) => {
++                    if let Some((event, corrections, before_a_gap)) =
++                        room_event_cache.find_event_as_it_is(event_id).await?
++                    {
++                        if !(before_a_gap && ask_after_a_gap) {
++                            return Ok((event, corrections));
++                        }
++                        held = Some((event, corrections));
++                    }
++                }
++                Err(err) => {
++                    debug!("error when getting the event cache: {err}");
++                }
++            }
++        }
++
++        let Some(held) = held else {
++            return Ok((Box::pin(self.event(event_id, None)).await?, Vec::new()));
++        };
++        let once = RequestConfig::new().timeout(WITHIN).disable_retry();
++        match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
++            Ok(Ok(event)) => Ok((event, Vec::new())),
++            _ => Ok(held),
++        }
++    }
++
+     /// Try to load the event and its relations from the
+     /// [`EventCache`][crate::event_cache], if it's enabled, or fetch it from
+     /// the homeserver.
+@@ -1940,6 +1988,7 @@
          let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
  
          self.client.send(request).await?;

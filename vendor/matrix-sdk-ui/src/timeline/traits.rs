@@ -165,6 +165,17 @@ pub(super) trait RoomDataProvider:
         event_id: &'a EventId,
     ) -> impl Future<Output = Result<TimelineEvent>> + SendOutsideWasm + 'a;
 
+    /// smaltino: load an event, with the corrections of it that count besides one that is
+    /// bundled in it, from cache or network. The timeline waits for it: the network is asked
+    /// for no more than an event that the cache has not.
+    fn load_event_corrected<'a>(
+        &'a self,
+        event_id: &'a EventId,
+    ) -> impl Future<Output = Result<(TimelineEvent, Vec<TimelineEvent>)>> + SendOutsideWasm + 'a
+    {
+        async move { Ok((RoomDataProvider::load_event(self, event_id).await?, Vec::new())) }
+    }
+
     /// Load an event and its relations from cache or network.
     fn load_or_fetch_event_with_relations<'a>(
         &'a self,
@@ -284,6 +295,13 @@ impl RoomDataProvider for Room {
 
     async fn load_event<'a>(&'a self, event_id: &'a EventId) -> Result<TimelineEvent> {
         self.load_or_fetch_event(event_id, None).await
+    }
+
+    async fn load_event_corrected<'a>(
+        &'a self,
+        event_id: &'a EventId,
+    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
+        Box::pin(self.load_or_fetch_event_as_it_is(event_id, false)).await
     }
 
     async fn load_or_fetch_event_with_relations<'a>(

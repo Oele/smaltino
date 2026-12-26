@@ -915,7 +915,22 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
      /// Update the profiles of the given senders, even if they are ready.
      pub(super) async fn force_update_sender_profiles(&self, sender_ids: &BTreeSet<&UserId>) {
          trace!("Forcing update of sender profiles: {sender_ids:?}");
-@@ -1822,6 +1879,16 @@
+@@ -1515,7 +1572,13 @@
+         event: TimelineEvent,
+     ) -> Result<Option<EmbeddedEvent>, Error> {
+         let state = self.state.read().await;
+-        EmbeddedEvent::try_from_timeline_event(event, &self.room_data_provider, &state.meta).await
++        EmbeddedEvent::try_from_timeline_event(
++            event,
++            Vec::new(),
++            &self.room_data_provider,
++            &state.meta,
++        )
++        .await
+     }
+ }
+ 
+@@ -1822,6 +1885,16 @@
          // the user's own events for read receipts.
          let target_event_id = match receipt_type {
              SendReceiptType::Read | SendReceiptType::ReadPrivate => {
@@ -932,7 +947,7 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
                  let is_own_event = all_remote_events
                      .get_by_event_id(event_id)
                      .and_then(|event_meta| event_meta.sender.as_deref())
-@@ -1844,6 +1911,7 @@
+@@ -1844,6 +1917,7 @@
                          .skip(1)
                          // Never point a read receipt at one of the user's own events.
                          .filter(|event_meta| event_meta.sender.as_deref() != Some(own_user_id))
@@ -940,6 +955,29 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
                          .find_map(|event_meta| {
                              if !filter_out_thread_events {
                                  Some(event_meta.event_id.clone())
+@@ -2088,12 +2162,19 @@
+     drop(state_guard);
+ 
+     trace!("Fetching replied-to event");
+-    let res = match room.load_or_fetch_event(in_reply_to, None).await {
+-        Ok(timeline_event) => {
++    // (smaltino: as it is now.)
++    let res = match Box::pin(room.load_or_fetch_event_as_it_is(in_reply_to, true)).await {
++        Ok((timeline_event, corrections)) => {
+             let state = state_lock.read().await;
+ 
+             let replied_to_item =
+-                EmbeddedEvent::try_from_timeline_event(timeline_event, room, &state.meta).await?;
++                EmbeddedEvent::try_from_timeline_event(
++                    timeline_event,
++                    corrections,
++                    room,
++                    &state.meta,
++                )
++                .await?;
+ 
+             if let Some(item) = replied_to_item {
+                 TimelineDetails::Ready(Box::new(item))
 diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
 --- a/src/timeline/controller/state_transaction.rs
 +++ b/src/timeline/controller/state_transaction.rs
@@ -959,7 +997,25 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
  
  use std::collections::{HashMap, HashSet};
  
-@@ -809,20 +818,35 @@
+@@ -757,14 +766,15 @@
+         event_id: &EventId,
+         room_data_provider: &P,
+     ) -> Option<Box<EmbeddedEvent>> {
+-        let event = RoomDataProvider::load_event(room_data_provider, event_id)
++        // (smaltino: with its corrections.)
++        let (event, corrections) = RoomDataProvider::load_event_corrected(room_data_provider, event_id)
+             .await
+             .inspect_err(|err| {
+                 warn!("Failed to load thread latest event: {err}");
+             })
+             .ok()?;
+ 
+-        EmbeddedEvent::try_from_timeline_event(event, room_data_provider, &self.meta)
++        EmbeddedEvent::try_from_timeline_event(event, corrections, room_data_provider, &self.meta)
+             .await
+             .inspect_err(|err| {
+                 warn!("Failed to extract thread latest event into a timeline item content: {err}");
+@@ -809,20 +819,35 @@
              // Read the thread summary data from the `ThreadInfo` if it exists
              // in the Event Cache, because they are the most
              // up-to-date.
@@ -1004,7 +1060,7 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
              }
          } else {
              None
-@@ -866,8 +890,9 @@
+@@ -866,8 +891,9 @@
              thread_root,
              should_add,
              can_show_read_receipts,
@@ -1067,7 +1123,7 @@ diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
 diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
 --- a/src/timeline/event_handler.rs
 +++ b/src/timeline/event_handler.rs
-@@ -11,6 +11,12 @@
+@@ -11,6 +11,13 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -1075,12 +1131,13 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
 +// Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
 +// does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
 +// invitation back is none (`rtc_invitation`). On 2026-12-25: whether who ends a poll may redact
-+// the events of others is looked at. See vendor/README.md and vendor/matrix-sdk-ui.patch in the
-+// smaltino repository.
++// the events of others is looked at. On 2026-12-26: a correction of a message that is not in the
++// timeline is taken over by the answers that quote it. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
  
  use std::{borrow::Cow, sync::Arc};
  
-@@ -159,7 +165,11 @@
+@@ -159,7 +166,11 @@
      PollEdit { replacement: Replacement<NewUnstablePollStartEventContentWithoutRelation> },
  
      /// Ending a related poll.
@@ -1093,7 +1150,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
  
      /// A location update for a live location sharing session (MSC3489).
      BeaconUpdate { location: BeaconInfo },
-@@ -184,7 +194,7 @@
+@@ -184,7 +195,7 @@
              HandleAggregationKind::Edit { .. } => "an edit",
              HandleAggregationKind::PollResponse { .. } => "a poll response",
              HandleAggregationKind::PollEdit { .. } => "a poll edit",
@@ -1102,7 +1159,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              HandleAggregationKind::BeaconUpdate { .. } => "a beacon location update",
              HandleAggregationKind::BeaconStop { .. } => "a beacon stop",
              HandleAggregationKind::CallDeclined => "a call decline",
-@@ -219,6 +229,19 @@
+@@ -219,6 +230,19 @@
      },
  }
  
@@ -1122,7 +1179,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
  impl TimelineAction {
      /// Create a new [`TimelineEventKind::AddItem`].
      fn add_item(content: TimelineItemContent) -> Self {
-@@ -265,6 +288,23 @@
+@@ -265,6 +289,23 @@
                  }
              }
  
@@ -1146,7 +1203,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              AnySyncTimelineEvent::MessageLike(ev) => match ev.original_content() {
                  Some(AnyMessageLikeEventContent::RoomEncrypted(content)) => {
                      // An event which is still encrypted.
-@@ -310,6 +350,18 @@
+@@ -310,6 +351,18 @@
                      }
                  }
  
@@ -1165,7 +1222,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
                  Some(content) => {
                      vec![Self::from_content(content, in_reply_to, thread_root, thread_summary)]
                  }
-@@ -454,7 +506,7 @@
+@@ -454,7 +507,7 @@
  
              AnyMessageLikeEventContent::UnstablePollEnd(c) => Self::HandleAggregation {
                  related_event: c.relates_to.event_id,
@@ -1174,7 +1231,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              },
  
              AnyMessageLikeEventContent::CallInvite(_) => {
-@@ -706,8 +758,8 @@
+@@ -706,8 +759,8 @@
              HandleAggregationKind::PollEdit { replacement } => {
                  self.handle_edit(replacement.event_id.clone(), PendingEditKind::Poll(replacement));
              }
@@ -1185,7 +1242,52 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              }
              HandleAggregationKind::BeaconUpdate { mut location } => {
                  // Propagate the encryption info from the event context into the
-@@ -815,10 +867,13 @@
+@@ -747,6 +800,15 @@
+ 
+         let encryption_info =
+             as_variant!(&self.ctx.flow, Flow::Remote { encryption_info, .. } => encryption_info.clone()).flatten();
++        // smaltino: whether this is news for answers that quote the message without its being in
++        // the timeline: the latest that came, encrypted where the room is, and by its sender
++        // (looked at below).
++        let news = matches!(
++            &self.ctx.flow,
++            Flow::Remote { position: TimelineItemPosition::End { .. }, .. }
++        ) && self.items.get_remote_event_by_event_id(&edited_event_id).is_none()
++            && (encryption_info.is_some() || !self.meta.is_room_encrypted);
++        let news = news.then(|| edit_kind.clone());
+         let aggregation = self.new_aggregation(AggregationKind::Edit(PendingEdit {
+             kind: edit_kind,
+             edit_json: self.ctx.flow.raw_event().cloned(),
+@@ -771,9 +833,28 @@
+                 &edited_event_id,
+                 EmbeddedEvent::from_timeline_item(&new_item),
+             );
++        } else if let Some(corrected) = news.and_then(|correction| {
++            self.quoted(&edited_event_id)
++                .filter(|quoted| quoted.sender == self.ctx.sender)?
++                .corrected(correction)
++        }) {
++            Self::maybe_update_responses(self.meta, self.items, &edited_event_id, corrected);
+         }
+     }
+ 
++    /// smaltino: an event as an answer in the timeline quotes it, where that is
++    /// loaded.
++    fn quoted(&self, event_id: &EventId) -> Option<&EmbeddedEvent> {
++        self.meta.replies.get(event_id)?.iter().find_map(|reply_id| {
++            let index = self.items.get_remote_event_by_event_id(reply_id)?.timeline_item_index?;
++            let item = self.items.get(index)?.as_event()?;
++            match &item.content.as_msglike()?.in_reply_to.as_ref()?.event {
++                TimelineDetails::Ready(embedded) => Some(&**embedded),
++                _ => None,
++            }
++        })
++    }
++
+     /// Apply a reaction to a _remote_ event.
+     ///
+     /// Reactions to local events are applied in
+@@ -815,10 +896,13 @@
          );
      }
  
@@ -1226,6 +1328,145 @@ diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/con
  
          let actions = TimelineAction::from_event(
              deserialized_event,
+diff -ruN a/src/timeline/event_item/content/reply.rs b/src/timeline/event_item/content/reply.rs
+--- a/src/timeline/event_item/content/reply.rs
++++ b/src/timeline/event_item/content/reply.rs
+@@ -12,18 +12,30 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-26: an embedded event has the words of its latest correction.
++// See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
++
+ use std::sync::Arc;
+ 
+ use imbl::Vector;
+-use matrix_sdk::deserialized_responses::TimelineEvent;
+-use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId};
++use matrix_sdk::deserialized_responses::{EncryptionInfo, TimelineEvent, UnsignedEventLocation};
++use matrix_sdk_base::check_validity_of_replacement_events;
++use ruma::{
++    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId,
++    events::{
++        AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
++        poll::unstable_start::UnstablePollStartEventContent,
++        room::message::Relation,
++    },
++    serde::Raw,
++};
+ use tracing::{debug, instrument, warn};
+ 
+-use super::TimelineItemContent;
++use super::{TimelineItemContent, message::extract_bundled_edit_event_json};
+ use crate::timeline::{
+     Error as TimelineError, MsgLikeContent, MsgLikeKind, PollState, TimelineEventItemId,
+     TimelineItem,
+-    controller::TimelineMetadata,
++    controller::{TimelineMetadata, aggregations::PendingEditKind},
+     event_handler::{HandleAggregationKind, TimelineAction},
+     event_item::{EventTimelineItem, Profile, TimelineDetails},
+     traits::RoomDataProvider,
+@@ -93,9 +105,13 @@
+     #[instrument(skip_all)]
+     pub(in crate::timeline) async fn try_from_timeline_event<P: RoomDataProvider>(
+         timeline_event: TimelineEvent,
++        corrections: Vec<TimelineEvent>,
+         room_data_provider: &P,
+         meta: &TimelineMetadata,
+     ) -> Result<Option<Self>, TimelineError> {
++        // smaltino: a correction is no item of its own here.
++        let correction = latest_correction(&timeline_event, &corrections);
++
+         let (raw_event, unable_to_decrypt_info) = match timeline_event.kind {
+             matrix_sdk::deserialized_responses::TimelineEventKind::UnableToDecrypt {
+                 utd_info,
+@@ -139,7 +155,11 @@
+                 let sender_profile = TimelineDetails::from_initial_value(
+                     room_data_provider.profile_from_user_id(&sender).await,
+                 );
+-                Ok(Some(Self { content, sender, sender_profile, timestamp, identifier }))
++                let event = Self { content, sender, sender_profile, timestamp, identifier };
++                Ok(Some(match correction.and_then(|correction| event.corrected(correction)) {
++                    Some(corrected) => corrected,
++                    None => event,
++                }))
+             }
+             [TimelineAction::HandleAggregation { kind, .. }] => {
+                 // As an exception, edits are allowed to be embedded events.
+@@ -206,3 +226,73 @@
+         }
+     }
+ }
++
++impl EmbeddedEvent {
++    /// smaltino: with the words of a correction of it, where that is one of what
++    /// it is.
++    pub(in crate::timeline) fn corrected(&self, correction: PendingEditKind) -> Option<Self> {
++        let TimelineItemContent::MsgLike(content) = &self.content else { return None };
++        let kind = match (correction, &content.kind) {
++            (PendingEditKind::RoomMessage(replacement), MsgLikeKind::Message(message)) => {
++                let mut message = message.clone();
++                message.apply_edit(replacement.new_content);
++                MsgLikeKind::Message(message)
++            }
++            (PendingEditKind::Poll(replacement), MsgLikeKind::Poll(poll)) => {
++                MsgLikeKind::Poll(poll.edit(replacement.new_content)?)
++            }
++            _ => return None,
++        };
++        let content = TimelineItemContent::MsgLike(content.with_kind(kind));
++        Some(Self { content, ..self.clone() })
++    }
++}
++
++/// smaltino: the latest valid correction of an event, among `corrections` and the one its server
++/// bundled in it: by when each was made, as the specification has it.
++fn latest_correction(
++    event: &TimelineEvent,
++    corrections: &[TimelineEvent],
++) -> Option<PendingEditKind> {
++    let bundled = extract_bundled_edit_event_json(event.raw());
++    let bundled_encryption_info = event.kind.unsigned_encryption_map().and_then(|map| {
++        map.get(&UnsignedEventLocation::RelationsReplace)?.encryption_info().map(|info| &**info)
++    });
++    let bundled = bundled.as_ref().map(|raw| (raw, bundled_encryption_info));
++    let held = corrections
++        .iter()
++        .map(|correction| (correction.raw(), correction.encryption_info().map(|info| &**info)));
++
++    held.chain(bundled)
++        .filter_map(|(raw, encryption_info): (&Raw<_>, Option<&EncryptionInfo>)| {
++            check_validity_of_replacement_events(
++                event.raw(),
++                event.encryption_info().map(|info| &**info),
++                raw,
++                encryption_info,
++            )
++            .ok()?;
++            let AnySyncTimelineEvent::MessageLike(correction) = raw.deserialize().ok()? else {
++                return None;
++            };
++            let made = (correction.origin_server_ts(), correction.event_id().to_owned());
++            let kind = match correction {
++                AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(ev)) => {
++                    let Some(Relation::Replacement(replacement)) = ev.content.relates_to else {
++                        return None;
++                    };
++                    PendingEditKind::RoomMessage(replacement)
++                }
++                AnySyncMessageLikeEvent::UnstablePollStart(SyncMessageLikeEvent::Original(ev)) => {
++                    let UnstablePollStartEventContent::Replacement(content) = ev.content else {
++                        return None;
++                    };
++                    PendingEditKind::Poll(content.relates_to)
++                }
++                _ => return None,
++            };
++            Some((made, kind))
++        })
++        .max_by(|(one, _), (other, _)| one.cmp(other))
++        .map(|(_, kind)| kind)
++}
 diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
 --- a/src/timeline/mod.rs
 +++ b/src/timeline/mod.rs
@@ -1344,7 +1585,25 @@ diff -ruN a/src/timeline/traits.rs b/src/timeline/traits.rs
      /// Loads a user receipt from the storage backend.
      fn load_user_receipt<'a>(
          &'a self,
-@@ -182,6 +194,10 @@
+@@ -153,6 +165,17 @@
+         event_id: &'a EventId,
+     ) -> impl Future<Output = Result<TimelineEvent>> + SendOutsideWasm + 'a;
+ 
++    /// smaltino: load an event, with the corrections of it that count besides one that is
++    /// bundled in it, from cache or network. The timeline waits for it: the network is asked
++    /// for no more than an event that the cache has not.
++    fn load_event_corrected<'a>(
++        &'a self,
++        event_id: &'a EventId,
++    ) -> impl Future<Output = Result<(TimelineEvent, Vec<TimelineEvent>)>> + SendOutsideWasm + 'a
++    {
++        async move { Ok((RoomDataProvider::load_event(self, event_id).await?, Vec::new())) }
++    }
++
+     /// Load an event and its relations from cache or network.
+     fn load_or_fetch_event_with_relations<'a>(
+         &'a self,
+@@ -182,6 +205,10 @@
          Profile::load(self, user_id).await
      }
  
@@ -1355,3 +1614,17 @@ diff -ruN a/src/timeline/traits.rs b/src/timeline/traits.rs
      async fn load_user_receipt<'a>(
          &'a self,
          receipt_type: ReceiptType,
+@@ -270,6 +297,13 @@
+         self.load_or_fetch_event(event_id, None).await
+     }
+ 
++    async fn load_event_corrected<'a>(
++        &'a self,
++        event_id: &'a EventId,
++    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
++        Box::pin(self.load_or_fetch_event_as_it_is(event_id, false)).await
++    }
++
+     async fn load_or_fetch_event_with_relations<'a>(
+         &'a self,
+         event_id: &'a EventId,

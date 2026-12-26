@@ -7155,6 +7155,207 @@ async fn a_pin_deleted_or_corrected_in_a_gap_of_the_sync_is_listed_as_it_is() {
     assert_eq!(proxy.log(&events).await.len(), asked);
 }
 
+/// Sends `text` to a room as an answer to a message, without the app's own way of sending, and
+/// what its quote says in the conversation is told by [`quoted`].
+async fn answer(lab: &str, access: &str, room: &str, to: &str, text: &str) {
+    let path = format!(
+        "rooms/{room}/send/m.room.message/{}",
+        text.replace(' ', "-")
+    );
+    let body = json!({
+        "msgtype": "m.text", "body": text,
+        "m.relates_to": { "m.in_reply_to": { "event_id": to } },
+    });
+    api(lab, access, reqwest::Method::PUT, &path, body).await;
+}
+
+/// Corrects a message of the user's own, without the app: what the app does with it is seen.
+async fn correct(lab: &str, access: &str, room: &str, id: &str, text: &str) {
+    let path = format!(
+        "rooms/{room}/send/m.room.message/{}",
+        text.replace(' ', "-")
+    );
+    let body = json!({
+        "msgtype": "m.text", "body": format!("* {text}"),
+        "m.new_content": { "msgtype": "m.text", "body": text },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": id },
+    });
+    api(lab, access, reqwest::Method::PUT, &path, body).await;
+}
+
+/// The words of the message that the answer `text` quotes; `None` until that is there.
+fn quoted(items: &[TimelineItem], text: &str) -> Option<String> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            reply_to: Some(quoted),
+            ..
+        } if text_of(item) == Some(text) => quoted.text.clone(),
+        _ => None,
+    })
+}
+
+/// An answer quotes the message as it is now, where the conversation does not show that message
+/// itself: with the words of its last correction, and none of one that was deleted, also when
+/// either was done in a gap of what sync brought, which this device knows nothing of. And it
+/// goes along with a correction made while the conversation is open. (It quoted what was first
+/// written, for as long as nobody scrolled up to the message.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_quotes_what_the_message_says_now() {
+    use reqwest::Method;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("quin{}", common::run());
+    register(&lab, &name, "quin-secret-1").await;
+    let proxy = Proxy::start(&lab);
+    let (quin, _quin_sub, mut rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "quin-secret-1").await;
+    let access = token(&quin);
+    let room = quin
+        .create_room(Some("Kiln codes"), &[], false, None)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for text in [
+        "the code is 4711",
+        "firing on Monday",
+        "the lid stays shut",
+        "plain clay",
+    ] {
+        ids.push(say(&quin, &room, text).await);
+        // (Each for itself: the list's sync brings one event of a room at a time.)
+        wait_for(&mut rooms, text, |rooms| latest_is(rooms, &room, text)).await;
+    }
+
+    // The sync waits, and meanwhile more happens than its next answer brings.
+    let nudge = async {
+        say(&quin, &room, "the kiln warms up").await;
+    };
+    let waiting = hold_the_list(&proxy, &quin, nudge).await;
+    let gone = format!("rooms/{room}/redact/{}/gone", ids[0]);
+    api(&lab, &access, Method::PUT, &gone, json!({})).await;
+    correct(&lab, &access, &room, &ids[1], "firing on Tuesday").await;
+    for n in 0..30 {
+        let path = format!("rooms/{room}/send/m.room.message/since{n}");
+        let body = json!({ "msgtype": "m.text", "body": format!("shelf {n}") });
+        api(&lab, &access, Method::PUT, &path, body).await;
+    }
+    let answers = ["to the code", "to the day", "to the lid", "to the clay"];
+    for (id, text) in ids.iter().zip(answers) {
+        answer(&lab, &access, &room, id, text).await;
+    }
+    proxy.remove(waiting).await;
+    wait_for(&mut rooms, "the latest, after the gap", |rooms| {
+        latest_is(rooms, &room, "to the clay")
+    })
+    .await;
+
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = quin.open_timeline(&room, on_items).await.unwrap();
+    let said = wait_for(&mut items, "what each answers", |items| {
+        answers
+            .iter()
+            .map(|text| quoted(items, text))
+            .collect::<Option<Vec<_>>>()
+    })
+    .await;
+    assert_eq!(has_text(&items.borrow(), "plain clay"), None);
+    assert_eq!(
+        said,
+        [
+            "Message deleted",
+            "firing on Tuesday",
+            "the lid stays shut",
+            "plain clay"
+        ]
+    );
+
+    // Changed while the conversation is open, without that message in it.
+    correct(&lab, &access, &room, &ids[3], "porcelain").await;
+    wait_for(&mut items, "the correction, in the quote", |items| {
+        (quoted(items, "to the clay")? == "porcelain").then_some(())
+    })
+    .await;
+    let gone = format!("rooms/{room}/redact/{}/gone-too", ids[2]);
+    api(&lab, &access, Method::PUT, &gone, json!({})).await;
+    wait_for(&mut items, "the deletion, in the quote", |items| {
+        (quoted(items, "to the lid")? == "Message deleted").then_some(())
+    })
+    .await;
+    assert_eq!(has_text(&items.borrow(), "plain clay"), None);
+}
+
+/// Where this device holds all that was said since the message, an answer quotes the message
+/// as it is now without asking the server for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_quotes_a_corrected_message_that_this_device_holds_without_asking() {
+    use reqwest::Method;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("rosa{}", common::run());
+    register(&lab, &name, "rosa-secret-1").await;
+    let proxy = Proxy::start(&lab);
+    let (rosa, _rosa_sub, mut rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "rosa-secret-1").await;
+    let access = token(&rosa);
+    let room = rosa
+        .create_room(Some("Kiln log"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the room", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    // Open, all that is said is brought, a few at a time. More than the SDK keeps in one part.
+    let (on_items, mut items) = collecting::<Vec<TimelineItem>>();
+    let open = rosa.open_timeline(&room, on_items).await.unwrap();
+    let id = say(&rosa, &room, "firing on Monday").await;
+    correct(&lab, &access, &room, &id, "firing on Tuesday").await;
+    for n in 0..150 {
+        let path = format!("rooms/{room}/send/m.room.message/since{n}");
+        let text = format!("shelf {n}");
+        let body = json!({ "msgtype": "m.text", "body": text });
+        api(&lab, &access, Method::PUT, &path, body).await;
+        if n % 10 == 9 {
+            wait_for(&mut items, &text, |all| has_text(&latest(all), &text)).await;
+        }
+    }
+    drop(open);
+    answer(&lab, &access, &room, &id, "to the day").await;
+    wait_for(&mut rooms, "the answer", |rooms| {
+        latest_is(rooms, &room, "to the day")
+    })
+    .await;
+
+    // Opened again, it begins with the last part. (The SDK lets go of the others once nobody
+    // looks at the room any more: a moment later.)
+    let started = std::time::Instant::now();
+    let (_timeline, mut items) = loop {
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = rosa.open_timeline(&room, on_items).await.unwrap();
+        wait_for(&mut items, "the answer", |items| {
+            has_text(items, "to the day")
+        })
+        .await;
+        if has_text(&items.borrow(), "shelf 0").is_none() {
+            break (timeline, items);
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "all of it stays in the conversation"
+        );
+        drop(timeline);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let said = wait_for(&mut items, "what it answers", |items| {
+        quoted(items, "to the day")
+    })
+    .await;
+    assert_eq!(has_text(&items.borrow(), "shelf 0"), None);
+    assert_eq!(said, "firing on Tuesday");
+    let events = json!({ "method": "GET", "path": "/rooms/[^/]+/event/", "token": access });
+    assert_eq!(proxy.log(&events).await.len(), 0, "the server was asked");
+}
+
 /// A new encrypted room of `app`'s, called `name`, with its conversation open.
 async fn open_new_encrypted_room(
     app: &App,

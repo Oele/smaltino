@@ -1572,7 +1572,13 @@ impl<P: RoomDataProvider> TimelineController<P> {
         event: TimelineEvent,
     ) -> Result<Option<EmbeddedEvent>, Error> {
         let state = self.state.read().await;
-        EmbeddedEvent::try_from_timeline_event(event, &self.room_data_provider, &state.meta).await
+        EmbeddedEvent::try_from_timeline_event(
+            event,
+            Vec::new(),
+            &self.room_data_provider,
+            &state.meta,
+        )
+        .await
     }
 }
 
@@ -2156,12 +2162,19 @@ async fn fetch_replied_to_event<P: RoomDataProvider>(
     drop(state_guard);
 
     trace!("Fetching replied-to event");
-    let res = match room.load_or_fetch_event(in_reply_to, None).await {
-        Ok(timeline_event) => {
+    // (smaltino: as it is now.)
+    let res = match Box::pin(room.load_or_fetch_event_as_it_is(in_reply_to, true)).await {
+        Ok((timeline_event, corrections)) => {
             let state = state_lock.read().await;
 
             let replied_to_item =
-                EmbeddedEvent::try_from_timeline_event(timeline_event, room, &state.meta).await?;
+                EmbeddedEvent::try_from_timeline_event(
+                    timeline_event,
+                    corrections,
+                    room,
+                    &state.meta,
+                )
+                .await?;
 
             if let Some(item) = replied_to_item {
                 TimelineDetails::Ready(Box::new(item))

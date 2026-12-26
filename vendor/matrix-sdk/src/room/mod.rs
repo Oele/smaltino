@@ -13,7 +13,8 @@
 // limitations under the License.
 //
 // Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-// says so. See vendor/README.md and vendor/matrix-sdk.patch.
+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
+// vendor/matrix-sdk.patch.
 
 //! High-level room API
 
@@ -912,6 +913,50 @@ impl Room {
         //
         // `load_or_fetch_event_with_relations` has the same problem. It has a
         // comment pointing to this comment to avoid duplicated explanations.
+    }
+
+    /// (smaltino) As [`Self::load_or_fetch_event`], for an event that is shown:
+    /// as it is now, with the corrections of it that count. Those the server
+    /// knows of are bundled in the event it gives.
+    ///
+    /// What the event cache holds of an event from before a gap in what the
+    /// sync brought is as it was then, and the event may have been deleted or
+    /// corrected in there. With `ask_after_a_gap` the server is asked for such
+    /// a one; where it does not answer soon, it is as this device knows it.
+    pub async fn load_or_fetch_event_as_it_is(
+        &self,
+        event_id: &EventId,
+        ask_after_a_gap: bool,
+    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
+        const WITHIN: Duration = Duration::from_secs(3);
+
+        let mut held = None;
+        if let Some(event_cache) = self.client.event_cache() {
+            match event_cache.room(self.room_id()).await {
+                Ok((room_event_cache, _drop_handles)) => {
+                    if let Some((event, corrections, before_a_gap)) =
+                        room_event_cache.find_event_as_it_is(event_id).await?
+                    {
+                        if !(before_a_gap && ask_after_a_gap) {
+                            return Ok((event, corrections));
+                        }
+                        held = Some((event, corrections));
+                    }
+                }
+                Err(err) => {
+                    debug!("error when getting the event cache: {err}");
+                }
+            }
+        }
+
+        let Some(held) = held else {
+            return Ok((Box::pin(self.event(event_id, None)).await?, Vec::new()));
+        };
+        let once = RequestConfig::new().timeout(WITHIN).disable_retry();
+        match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
+            Ok(Ok(event)) => Ok((event, Vec::new())),
+            _ => Ok(held),
+        }
     }
 
     /// Try to load the event and its relations from the
