@@ -356,8 +356,12 @@ export function settingsPage(page: Page, subject?: SettingsPage): Locator {
  */
 export async function openSettings(page: Page, subject?: SettingsPage): Promise<Locator> {
   const settings = settingsDialog(page);
-  if (!(await settings.isVisible())) await page.locator("button.me").click();
-  await expect(settings).toBeVisible();
+  // (Again where they were just opening by themselves, over the button: as after a new start, with
+  // their place in the page's address.)
+  await expect(async () => {
+    if (!(await settings.isVisible())) await page.locator("button.me").click({ timeout: 2000 });
+    await expect(settings).toBeVisible({ timeout: 2000 });
+  }).toPass();
   const list = settings.locator(".settings-list");
   await expect(list.or(settings.locator(".settings-page")).first()).toBeVisible();
   // (On a narrow window the page that is open stands over the list.)

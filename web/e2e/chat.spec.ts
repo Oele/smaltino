@@ -16861,7 +16861,7 @@ test("a list of kept sessions that cannot be read is made anew from the service 
   expect(await devices()).toEqual(before);
   expect(await own()).toEqual(databases);
   await openSettings(page, "account");
-  await page.getByRole("button", { name: `Switch to ${ann.name}` }).click();
+  await page.getByRole("button", { name: new RegExp(`^Switch to @?${ann.name}`) }).click();
   await expect(row(page, "Wedging table")).toBeVisible({ timeout: 30_000 });
   expect((await keptSession(page)).device_id).toBe(before[ann.userId]!.device_id);
   expect(await devices()).toEqual(before);
@@ -23304,7 +23304,7 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   await a.reload();
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ben.name, { timeout: 30_000 });
   await openSettings(a, "account");
-  await a.getByRole("button", { name: `Switch to ${ann.name}` }).click();
+  await a.getByRole("button", { name: new RegExp(`^Switch to @?${ann.name}`) }).click();
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
   await expect(row(a, /Kiln/)).toBeVisible();
 
@@ -23423,7 +23423,7 @@ test("each account in one browser has its own emoji picked, and takes them along
 
   // Ann signed out: her list goes with her; Ben is on screen, and his stays as it was.
   await openSettings(a, "account");
-  await a.getByRole("button", { name: `Switch to ${ann.name}` }).click();
+  await a.getByRole("button", { name: new RegExp(`^Switch to @?${ann.name}`) }).click();
   await shown(ann);
   expect(await ownList(ann.userId)).not.toBeNull();
   await signOut(a);
@@ -25574,7 +25574,8 @@ test("switching accounts while opening a call from a profile cancels the call", 
   await expect(a.locator(".in-call-bar")).toHaveCount(0);
   const account = a.getByTitle("Account", { exact: true });
   await openSettings(a, "account");
-  const change = a.getByRole("button", { name: `Switch to ${other.name}` });
+  // (By their ID where this browser has not heard their name yet.)
+  const change = a.getByRole("button", { name: new RegExp(`^Switch to @?${other.name}`) });
   await expect(change).toBeEnabled();
   // Deliver before push finishes disconnecting and pagehide can cancel the lookup.
   const joins = await change.evaluate((button, pending) => {
