@@ -8,6 +8,7 @@ import { inflateSync } from "node:zlib";
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { deviceName } from "../src/deviceName";
 import { withoutMetadata } from "../src/metadata";
+import { SETTINGS_PAGES } from "../src/settingsPlace";
 import { ACCENTS, THEMES } from "../src/themes";
 import {
   accountData,
@@ -29,6 +30,7 @@ import {
   LAB,
   mailTo,
   OAUTH_LAB,
+  openSettings,
   registerOnOauthLab,
   listsPublicRoom,
   rawEvents,
@@ -44,8 +46,11 @@ import {
   setAccountData,
   setRoomAddress,
   setTyping,
+  settingsDialog,
+  settingsPage,
   signOut,
   startNew,
+  SUBJECTS,
   unbanFromRoom,
   type User,
 } from "./lab";
@@ -1207,8 +1212,7 @@ test("a dialog to type in takes the keys at once", async ({ browser }) => {
   await closedByEscape(forwarding);
 
   // One's own name, from the account.
-  await p.getByTitle("Account", { exact: true }).click();
-  await p.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(p, "account");
   await p.getByRole("button", { name: "Change name" }).click();
   const naming = p.getByRole("dialog", { name: "Your name" });
   await expect(naming.getByLabel("Name", { exact: true })).toBeFocused();
@@ -1217,7 +1221,7 @@ test("a dialog to type in takes the keys at once", async ({ browser }) => {
   await expect(naming.getByLabel("Name", { exact: true })).toHaveValue("Tia Studio");
   await closedByEscape(naming);
   // (Only that dialog: the account's stays.)
-  await expect(p.getByRole("dialog", { name: "Account" })).toBeVisible();
+  await expect(settingsDialog(p)).toBeVisible();
 });
 
 test("reporting a room from the list asks first and reports the chosen room", async ({ browser }) => {
@@ -1497,8 +1501,7 @@ test("the web app does not ask for the community rules, and About still links th
   await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
   await expect(a.getByRole("region", { name: "Community rules" })).toHaveCount(0);
   expect(await accountData(await apiToken(ann), ann.userId, "net.oele.smaltino.rules")).toBeUndefined();
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "about");
   const rules = a.locator(".about").getByRole("link", { name: /^Community rules\s*smaltino\.org\/terms$/ });
   await expect(rules).toHaveAttribute("href", "https://smaltino.org/terms/");
   await expect(rules).toHaveAttribute("target", "_blank");
@@ -1511,8 +1514,7 @@ test("About says where to write, where help is, and the rules", async ({ browser
   const cas = await register(`cas${run}`);
   const page = await openPage(browser);
   await signIn(page, cas);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "about");
   const about = page.locator(".about");
   const version = about.locator(".list-row").filter({ has: page.getByText("Version", { exact: true }) }).locator(".list-row-supporting");
   const { VITE_SMALTINO_BUILD: build, VITE_SMALTINO_VERSION: revision } = process.env;
@@ -1538,8 +1540,7 @@ test("a problem report previews only the build and sync changes and copies only 
   const page = await openPage(browser);
   await allowClipboard(page);
   await signIn(page, who);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "about");
   const about = page.locator("section.about");
   const version = await about.locator(":scope > div.list-row").filter({ hasText: "Version" }).locator(".list-row-supporting").innerText();
   const title = "Report a problem";
@@ -1649,8 +1650,7 @@ test("a problem report previews only the build and sync changes and copies only 
 test("a problem report discards late account replies and rejects unexpected diagnostic text", async ({ browser }) => {
   const page = await openPage(browser);
   await signIn(page, await register(`late${runId()}`));
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "about");
   const title = "Report a problem";
   const open = page.locator("section.about").getByRole("button", { name: title, exact: true });
   const dialog = page.getByRole("dialog", { name: title, exact: true });
@@ -1701,8 +1701,7 @@ test("the room directory leaves out rooms marked as adult, unless asked", async 
   await expect(listed).toContainText(`Glaze ${run} club`);
   await e.keyboard.press("Escape");
 
-  await e.getByTitle("Account", { exact: true }).click();
-  await e.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(e, "conversations");
   const adult = e.getByRole("switch", { name: "Show rooms marked as adult in the directory" });
   await expect(adult).not.toBeChecked();
   await expect(e.locator(".adult-rooms")).toContainText("left out of the server's room directory");
@@ -1723,8 +1722,7 @@ test("a password is changed, and the account deleted", async ({ browser }) => {
   const olav = await register(`olav${run}`);
   const page = await openPage(browser);
   await signIn(page, olav);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await page.getByRole("button", { name: "Change password" }).click();
   const changing = page.getByRole("dialog", { name: "Change password" });
   await changing.getByLabel("Current password").fill("not the password");
@@ -1735,7 +1733,7 @@ test("a password is changed, and the account deleted", async ({ browser }) => {
   await changing.getByLabel("Current password").fill(olav.password);
   await changing.getByRole("button", { name: "Change password" }).click();
   await expect(changing).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: "Account" }).getByRole("status")).toHaveText("Password changed.");
+  await expect(settingsPage(page).getByRole("status")).toHaveText("Password changed.");
 
   await page.getByRole("button", { name: "Delete account" }).click();
   const deleting = page.getByRole("alertdialog", { name: "Delete your account?" });
@@ -1769,8 +1767,7 @@ test("a password change or account deletion cut off or refused is said plainly, 
   const notRaw = async (where: Locator) => {
     for (const raw of ["error sending request", "os error", "/_matrix/", "http", "M_WEAK_PASSWORD", "[400"]) await expect(where).not.toContainText(raw);
   };
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
 
   await cutOnce(/\/account\/password$/);
   await page.getByRole("button", { name: "Change password" }).click();
@@ -1792,7 +1789,7 @@ test("a password change or account deletion cut off or refused is said plainly, 
   await notRaw(changing);
   await changing.getByRole("button", { name: "Change password" }).click();
   await expect(changing).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: "Account" }).getByRole("status")).toHaveText("Password changed.");
+  await expect(settingsPage(page).getByRole("status")).toHaveText("Password changed.");
 
   await cutOnce(/\/account\/deactivate$/);
   await page.getByRole("button", { name: "Delete account" }).click();
@@ -1817,8 +1814,7 @@ test("a recovery key check cut off or refused is said plainly, and goes through 
   const page = await openPage(browser);
   await signIn(page, rhea);
   await expect(row(page, "Kiln")).toBeVisible();
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page);
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await page.getByRole("alertdialog", { name: "Sign out without recovery?" }).getByRole("button", { name: "Set up recovery" }).click();
   await page.getByRole("button", { name: "Create recovery key" }).click();
@@ -1864,8 +1860,7 @@ test("an email address is added with the code from its mail, and taken off", asy
   const address = `ezra${run}@example.org`;
   const page = await openPage(browser);
   await signIn(page, ezra);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await expect(page.getByText("No email address is on your account yet.")).toBeVisible();
   await page.getByRole("button", { name: "Add an email address" }).click();
   const adding = page.getByRole("dialog", { name: "Add an email address" });
@@ -1879,14 +1874,14 @@ test("an email address is added with the code from its mail, and taken off", asy
   await adding.getByLabel("Password").fill(ezra.password);
   await adding.getByRole("button", { name: "Add", exact: true }).click();
   await expect(adding).toHaveCount(0);
-  await expect(page.getByRole("dialog", { name: "Account" }).getByRole("status")).toHaveText(`${address} is on your account now.`);
+  await expect(settingsPage(page).getByRole("status")).toHaveText(`${address} is on your account now.`);
   await expect(page.getByRole("list", { name: "Email addresses" }).getByText(address)).toBeVisible();
 
   await page.getByRole("button", { name: `Remove ${address}` }).click();
   const removing = page.getByRole("alertdialog", { name: "Remove this email address?" });
   await expect(removing).toContainText(`${address} will no longer be on your account.`);
   await removing.getByRole("button", { name: "Remove" }).click();
-  await expect(page.getByRole("dialog", { name: "Account" }).getByRole("status")).toHaveText(`${address} was removed.`);
+  await expect(settingsPage(page).getByRole("status")).toHaveText(`${address} was removed.`);
   await expect(page.getByText("No email address is on your account yet.")).toBeVisible();
 });
 
@@ -1897,11 +1892,7 @@ test("what is heard of across the account", async ({ browser }) => {
   const hedda = await register(`hedda${run}`);
   const a = await openPage(browser);
   await signIn(a, hedda);
-  const settings = async (page: Page) => {
-    await page.getByTitle("Account", { exact: true }).click();
-    await page.getByRole("tab", { name: "Settings" }).click();
-    return page.getByRole("tabpanel", { name: "Settings" });
-  };
+  const settings = (page: Page) => openSettings(page, "notifications");
   let shown = await settings(a);
   const groups = shown.getByRole("radiogroup", { name: "Groups" });
   await expect(groups.getByRole("radio", { name: "All messages" })).toHaveAttribute("aria-checked", "true");
@@ -2017,7 +2008,7 @@ test("a confirmed device says that the account's identity was replaced, and is c
 
   // "Yes": what happened, once more in full, over the ways to confirm this device.
   await banner.getByRole("button", { name: "Yes" }).click();
-  const security = first.getByRole("tabpanel", { name: "Security" });
+  const security = settingsPage(first, "security");
   await expect(security).toContainText("Your account's identity was replaced on another device, probably “Smaltino web (Chrome, Windows)”.");
   await expect(security).toContainText("Noticed on this device: ");
   await themedShots(first, "identity-replaced-yes");
@@ -2034,7 +2025,7 @@ test("where the account's identity was replaced by somebody else: their device s
   const banner = first.locator(".security-advice");
   await expect(banner).toContainText("Was that you, on “Smaltino web (Chrome, Windows)”?", { timeout: 30_000 });
   await banner.getByRole("button", { name: "No" }).click();
-  const devices = first.getByRole("tabpanel", { name: "Devices" });
+  const devices = settingsPage(first, "devices");
   await expect(devices).toContainText("someone else may be signed in to your account");
   await expect(devices.locator(".steps li")).toHaveText([
     "Select “Smaltino web (Chrome, Windows)” below and sign it out, with every other device that is not yours.",
@@ -2052,7 +2043,7 @@ test("where the account's identity was replaced by somebody else: their device s
   await expect(box).not.toBeChecked();
   await themedShots(first, "identity-replaced-no");
   // Reached from the security page too.
-  await first.getByRole("tab", { name: "Security" }).click();
+  await openSettings(first, "security");
   await first.getByRole("button", { name: "That was not me" }).click();
   await box.check();
   await devices.getByRole("button", { name: "Sign out 1 device" }).click();
@@ -2075,11 +2066,11 @@ test("where the account's identity was replaced by somebody else: their device s
   await devices.getByRole("button", { name: "Start over with a new identity" }).click();
   const again = first.getByRole("alertdialog", { name: "Start over with a new identity?" });
   await expect(again).toContainText("Do this once nobody else is signed in to your account.");
-  await expect(first.getByRole("tab", { name: "Security" })).toHaveAttribute("aria-selected", "true");
+  await expect(settingsPage(first, "security")).toBeVisible();
   await themedShots(first, "identity-replaced-start-over");
   await again.getByRole("button", { name: "Cancel" }).click();
   await expect(again).toHaveCount(0);
-  await expect(first.getByRole("tabpanel", { name: "Security" })).toContainText("Your account's identity was replaced on another device");
+  await expect(settingsPage(first, "security")).toContainText("Your account's identity was replaced on another device");
   // The question stands until this device is confirmed: nothing was settled by itself.
   await first.getByRole("button", { name: "Close" }).click();
   await expect(banner).toContainText("Your account's identity was replaced");
@@ -2152,8 +2143,7 @@ signOutTest("signing out warns when encrypted messages would be lost", async ({ 
   await signIn(a, tove);
   await expect(row(a, "Kiln")).toBeVisible();
   const askToSignOut = async (page: Page) => {
-    await page.getByTitle("Account", { exact: true }).click();
-    await page.getByRole("tab", { name: "Profile" }).click();
+    await openSettings(page);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
   };
 
@@ -2465,8 +2455,7 @@ test("a trusted device can offer verification during sign-in and cancelling stay
   const user = await register(`offer${runId()}`);
   const first = await openPage(browser);
   await signIn(first, user);
-  await first.getByTitle("Account", { exact: true }).click();
-  await first.getByRole("tab", { name: "Devices" }).click();
+  await openSettings(first, "devices");
   const next = await openPage(browser);
   await signInToConfirm(next, user);
   await first.getByRole("button", { name: "Verify: Smaltino web" }).click();
@@ -2505,7 +2494,7 @@ test("where no recovery key and no other device is left, the step says so and st
   await expect(alone).toBeVisible();
   await expect(first.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
   await first.getByRole("button", { name: "Start over", exact: true }).click();
-  await expect(first.getByRole("dialog", { name: "Account" }).getByText("This account has no recovery key, and no other device that can confirm this one.")).toBeVisible();
+  await expect(settingsPage(first, "security").getByText("This account has no recovery key, and no other device that can confirm this one.")).toBeVisible();
   await expect(first.getByRole("button", { name: "Start over with a new identity" })).toBeVisible();
   await expect(first.getByLabel("Recovery key")).toHaveCount(0);
   await expect(other).toHaveCount(0);
@@ -2555,7 +2544,7 @@ test("the recovery key verifies a new device and brings back the history", async
   await expect(a2.getByRole("alert")).toContainText("not this account's recovery key");
   await a2.getByLabel("Recovery key").fill(key);
   await a2.getByRole("button", { name: "Verify this device" }).click();
-  await expect(a2.getByRole("dialog", { name: "Account" }).getByRole("status")).toContainText("This device is verified");
+  await expect(settingsPage(a2).getByRole("status")).toContainText("This device is verified");
   await a2.getByRole("button", { name: "Close" }).click();
   await expect(a2.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
   await expect(messages(a2).getByText("kept safe")).toBeVisible();
@@ -3337,8 +3326,7 @@ test("names, pictures and files", async ({ browser }) => {
   await signIn(b, bob);
 
   // Alice gives herself a name and a picture.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   // As on Android: the name is changed in a dialog of its own.
   await a.getByRole("button", { name: "Change name" }).click();
   const naming = a.getByRole("dialog", { name: "Your name" });
@@ -6396,8 +6384,7 @@ test("with notifications on, the homeserver wakes the browser with no tab open (
     const b = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(b, gateway.address);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     // The homeserver keeps the subscription, to pass on with each knock at the gateway.
@@ -6599,8 +6586,7 @@ test("with notifications on, the homeserver wakes the browser with no tab open (
     // the gateway's key), which used to put the pusher back once it got there.
     const letGo = gateway.holdKey();
     await b.reload();
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).uncheck();
     letGo();
     await expect.poll(() => pushersOf(token)).toEqual([]);
@@ -6665,8 +6651,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     await standInPushService(b, gateway.address);
     await signIn(a, ann);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     const benToken = await apiToken(ben);
@@ -6733,8 +6718,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
 
 /** Chooses, in the settings of the account on `page`, what a notification shows, and closes them again. */
 async function chooseNotificationShows(page: Page, name: "Everything" | "Name only" | "Nothing", means: string) {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "notifications");
   const choice = page.getByRole("radiogroup", { name: "Show in notifications" });
   await choice.getByRole("radio", { name }).click();
   await expect(choice.getByRole("radio", { name })).toHaveAttribute("aria-checked", "true");
@@ -6762,8 +6746,7 @@ test("what a notification shows is chosen for this browser: everything, name onl
   const since = async (count: number) => (await shownNotifications(b)).slice(count);
 
   // As it comes, until chosen otherwise: who, where and what.
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(b, "notifications");
   await expect(b.getByRole("radiogroup", { name: "Show in notifications" }).getByRole("radio", { name: "Everything" })).toHaveAttribute(
     "aria-checked",
     "true",
@@ -6857,8 +6840,7 @@ async function notificationSounds(
   after: [boolean, boolean],
   shot?: string,
 ) {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "notifications");
   const panel = page.getByRole("group", { name: "Sounds", exact: true });
   for (const [at, name] of ["Message sound", "Call ringtone"].entries()) {
     const group = panel.getByRole("radiogroup", { name, exact: true });
@@ -6948,8 +6930,7 @@ test("with no tab open, the service worker's notifications show as much as is ch
     const b = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(b, gateway.address);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.getByRole("button", { name: "Close" }).click();
@@ -7057,8 +7038,7 @@ test("with no tab open, a session whose token ran out is renewed by the service 
     await standInPushService(b, gateway.address);
     await signInAtMas(a, annName, `${annName}-pw`);
     await signInAtMas(b, benName, `${benName}-pw`);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     const signedIn = await keptSession(b);
@@ -7125,8 +7105,7 @@ test("the settings say whether push works, and a test notification comes back th
     const page = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(page, gateway.address);
     await signIn(page, cy);
-    await page.getByTitle("Account", { exact: true }).click();
-    await page.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(page, "notifications");
     const push = page.getByRole("group", { name: "Push" });
     const testButton = push.getByRole("button", { name: "Send a test notification" });
     const result = push.getByRole("status");
@@ -7260,8 +7239,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   await expect(messages(a).getByRole("listitem").filter({ hasText: "one" }).getByRole("button", { name: `Read by ${ben.name}` })).toBeVisible();
 
   // He asks for notifications and turns to something else.
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(b, "notifications");
   await b.getByRole("switch", { name: "Notifications", exact: true }).check();
   await expect(b.getByText("This browser notifies you of new messages")).toBeVisible();
   // Unless he chooses otherwise conversations are set in Inter, as Element sets it (a size
@@ -7279,6 +7257,7 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   expect(await measures(b)).toEqual(["15px", "22px", "-0.132px"]);
   // A typeface of his choice for conversations, and another for the interface: put to
   // use at once, each where it belongs. Another typeface is set in Material's measures.
+  await openSettings(b, "appearance");
   await b.getByLabel("Typeface of conversations").selectOption({ label: "Fixedsys Excelsior" });
   await b.getByLabel("Typeface of the interface").selectOption({ label: "Inter" });
   expect(await family(b, ".messages")).toContain("Fixedsys Excelsior");
@@ -7481,8 +7460,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   const light = { conversation: "rgb(255, 255, 255)", rest: "rgb(249, 249, 249)" };
   const dark = { conversation: "rgb(0, 0, 0)", rest: "rgb(19, 19, 19)" };
   const settings = async () => {
-    await page.getByTitle("Account", { exact: true }).click();
-    await page.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(page, "appearance");
   };
   const appearance = page.getByRole("radiogroup", { name: "Appearance" });
   const choose = async (name: string) => {
@@ -7552,8 +7530,7 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   const root = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
   expect(await root()).toBe(24);
   await expect(page.locator("html")).toHaveAttribute("data-large-text", "");
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "appearance");
   const textSize = page.getByRole("radiogroup", { name: "Text size" });
   await expect(textSize.getByRole("radio", { name: "Normal" })).toHaveAttribute("aria-checked", "true");
   await textSize.getByRole("radio", { name: "Larger" }).click();
@@ -7574,8 +7551,7 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   await expect(composer(page)).toBeVisible();
   await expect(list).toBeVisible();
   await expect(back).toBeHidden();
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "appearance");
   await textSize.getByRole("radio", { name: "Largest" }).click();
   expect(await root()).toBe(30);
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
@@ -7584,8 +7560,7 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   await expect(back).toBeVisible();
   // And back: the list beside the conversation again.
   await back.click();
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "appearance");
   await textSize.getByRole("radio", { name: "Normal" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
   await row(page, "Tile sizes").click();
@@ -7640,9 +7615,7 @@ test("at an accessibility size a setting's switch stands under its words, and th
   await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
   await expect(more).toBeHidden();
   await page.getByRole("button", { name: "Back to rooms" }).click();
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
-  const settings = page.getByRole("tabpanel", { name: "Settings" });
+  const settings = await openSettings(page, "conversations");
   const effects = settings.getByRole("switch", { name: "Effects", exact: true });
   await effects.scrollIntoViewIfNeeded();
   const [usualWords, usualSwitch] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
@@ -7670,6 +7643,7 @@ test("at an accessibility size a setting's switch stands under its words, and th
       }),
     );
   const turned = await switches(settings);
+  for (const subject of ["notifications", "privacy"] as const) turned.push(...(await switches(await openSettings(page, subject))));
   expect(turned.map((one) => one.name)).toEqual(expect.arrayContaining(["Effects", "Show unread counts", "Read receipts", "Online status", "Link previews in encrypted rooms"]));
   for (const one of turned) {
     expect(one.under, `${one.name}: the switch under its words`).toBe(true);
@@ -7757,8 +7731,7 @@ test("themes: each in its own ground and accent, and the same on another device 
       conversation: getComputedStyle(document.querySelector(".messages")!).backgroundColor,
       accent: getComputedStyle(document.querySelector(".theme-choice .section-header") ?? document.body).color,
     }));
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(page, "appearance");
   const themes = page.getByRole("radiogroup", { name: "Theme" });
   await expect(themes.getByRole("radio")).toHaveCount(THEMES.length);
   // smaltino's own as it comes: the gold on grey, the conversation white.
@@ -8634,7 +8607,7 @@ test("as on Android: a message's ground at a device's width, the list's badges, 
 });
 
 // A box a pixel too small for what is in it shows a scroll bar of its own: under the
-// account's tabs once, beside the box to write in before that. The screens are walked
+// settings' pages once, beside the box to write in before that. The screens are walked
 // through, wide and narrow, and nothing on them may scroll by a few pixels.
 test("nothing shows a scroll bar that was not meant", async ({ browser }) => {
   const run = runId();
@@ -8707,11 +8680,9 @@ test("nothing shows a scroll bar that was not meant", async ({ browser }) => {
   await look("the room's people");
   await page.getByRole("complementary", { name: "People" }).getByRole("button", { name: "Close" }).click();
 
-  await page.getByTitle("Account", { exact: true }).click();
-  for (const tab of ["Profile", "Settings", "Security", "Devices"]) {
-    await page.getByRole("tab", { name: tab }).click();
-    await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-    await look(`the account, under ${tab}`);
+  for (const subject of SETTINGS_PAGES) {
+    await openSettings(page, subject);
+    await look(`the settings, at ${subject}`);
   }
 });
 
@@ -9177,8 +9148,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   // A change to this kind of room's default on another device reaches both open lists.
   const other = await openPage(browser);
   await signInWithoutConfirming(other, ida);
-  await other.getByTitle("Account", { exact: true }).click();
-  await other.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(other, "notifications");
   const two = other.getByRole("radiogroup", { name: "Conversations of two" });
   // The room can see a new default before the device setting it has caught up.
   // Clicking a chip still marked as chosen on that device would send no change.
@@ -9382,11 +9352,10 @@ test("unread counts can become dots on this device while mentions and totals sta
   await hover("@1");
   await width.press("Enter");
 
-  const dialog = page.getByRole("dialog", { name: "Account" });
+  const dialog = settingsDialog(page);
   const choice = dialog.getByRole("switch", { name: "Show unread counts", exact: true });
   const settings = async () => {
-    await page.getByTitle("Account", { exact: true }).click();
-    await dialog.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(page, "conversations");
     await choice.scrollIntoViewIfNeeded();
   };
   const close = () => dialog.getByRole("button", { name: "Close", exact: true }).click();
@@ -10256,8 +10225,7 @@ test("a message plays its effect over the conversation as it arrives", async ({ 
 
   // Switched off in the settings: nothing plays.
   const playing = async (on: boolean) => {
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "conversations");
     await b.getByRole("switch", { name: "Effects" }).setChecked(on);
     await b.getByRole("button", { name: "Close" }).click();
   };
@@ -10849,8 +10817,7 @@ test("a place is sent, and shown on a map where that is allowed", async ({ brows
   const pin = messages(a).locator("figure.place-card", { hasText: /^Place/ });
   await expect(pin).toContainText(`${north.toFixed(5)}° N, 4.89520° E`);
 
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "privacy");
   await a.getByRole("switch", { name: "Maps in encrypted rooms" }).check();
   await a.getByRole("button", { name: "Close" }).click();
   await expect(kiln.getByRole("img", { name: "Map of The kiln" })).toBeVisible();
@@ -11375,8 +11342,7 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await a.getByRole("button", { name: "Accept", exact: true }).click();
   await conversationOpen(a);
 
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "conversations");
   const choice = a.getByRole("radiogroup", { name: "Show pictures and videos" });
   // As an account comes: in private rooms only.
   await expect(choice.getByRole("radio", { name: "In private rooms" })).toHaveAttribute("aria-checked", "true");
@@ -11454,8 +11420,7 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await expect(messages(a).getByRole("button", { name: /Show the (picture|video)/ })).toHaveCount(0);
 
   // In private rooms only: this one is private, so the next shows by itself.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "conversations");
   await choice.getByRole("radio", { name: "In private rooms" }).click();
   await expect(choice.getByRole("radio", { name: "In private rooms" })).toHaveAttribute("aria-checked", "true");
   // And invitations show initials.
@@ -11521,8 +11486,8 @@ test("the choice of when pictures show is offered once, by the latest that waits
 
   // "More choices": the setting, its choice in focus. Nothing is chosen by looking.
   await offer.getByRole("button", { name: "More choices" }).click();
-  const account = a.getByRole("dialog", { name: "Account" });
-  await expect(account.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+  const account = settingsDialog(a);
+  await expect(settingsPage(a, "conversations")).toBeVisible();
   const choice = account.getByRole("radiogroup", { name: "Show pictures and videos" });
   await expect(choice).toBeInViewport();
   await expect(choice.getByRole("radio", { name: "In private rooms" })).toBeFocused();
@@ -11569,7 +11534,7 @@ test("the default chosen again in the settings is kept, and once a choice is kep
   await expect(offer).toHaveCount(1);
   // Through "More choices": the default, shown chosen, chosen again is kept as a choice.
   await offer.getByRole("button", { name: "More choices" }).click();
-  const account = f.getByRole("dialog", { name: "Account" });
+  const account = settingsDialog(f);
   const choice = account.getByRole("radiogroup", { name: "Show pictures and videos" });
   const privateRooms = choice.getByRole("radio", { name: "In private rooms" });
   await expect(privateRooms).toHaveAttribute("aria-checked", "true");
@@ -11586,9 +11551,7 @@ test("the default chosen again in the settings is kept, and once a choice is kep
   // Once a choice is kept, the one chosen chosen again writes nothing: what another client
   // kept beside it stays.
   await setAccountData(token, fay.userId, "m.media_preview_config", { media_previews: "private", "net.oele.test": "kept" });
-  await f.getByTitle("Account", { exact: true }).click();
-  const again = f.getByRole("dialog", { name: "Account" });
-  await again.getByRole("tab", { name: "Settings" }).click();
+  const again = await openSettings(f, "conversations");
   await again.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "In private rooms" }).click();
   await f.waitForTimeout(2000);
   expect(await accountData(token, fay.userId, "m.media_preview_config")).toEqual({ media_previews: "private", "net.oele.test": "kept" });
@@ -11729,8 +11692,7 @@ test("read receipts and online status are kept to oneself when switched off", as
   await showBo();
   await expect(about).toContainText("Online");
 
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(b, "privacy");
   await b.getByRole("switch", { name: "Read receipts" }).uncheck();
   await b.getByRole("switch", { name: "Online status" }).uncheck();
   await expect(b.getByText("Off: you appear offline to others.")).toBeVisible();
@@ -11753,8 +11715,7 @@ test("read receipts and online status are kept to oneself when switched off", as
   // As left, after a reload.
   await b.reload();
   await conversationOpen(b);
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(b, "privacy");
   await expect(b.getByRole("switch", { name: "Read receipts" })).not.toBeChecked();
   await expect(b.getByRole("switch", { name: "Online status" })).not.toBeChecked();
 });
@@ -11775,8 +11736,7 @@ test("a status of one's own is set, seen by others and cleared", async ({ browse
   await b.getByRole("button", { name: "Accept", exact: true }).click();
   await conversationOpen(b);
 
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: "Set a status" }).click();
   const setting = a.getByRole("dialog", { name: "Your status" });
   await expect(setting).toContainText("It is not encrypted.");
@@ -11858,11 +11818,10 @@ test("a session asks once for account data and statuses that are not there", asy
   await b.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^People/ }).click();
   await b.getByRole("list", { name: "People" }).getByRole("listitem").filter({ hasText: ada.userId }).click();
   await expect(b.getByRole("complementary", { name: `About ${ada.name}` })).toBeVisible();
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(b, "account");
   await expect(b.locator(".own-status")).toContainText("No status");
-  await b.getByRole("tab", { name: "Settings" }).click();
-  await b.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(b, "notifications");
+  await openSettings(b, "account");
   await b.keyboard.press("Escape");
   // A minute and more: the screens ask again.
   await b.waitForTimeout(65_000);
@@ -12097,8 +12056,7 @@ test("a new browser signs in by a QR code that a signed-in one scans", async ({ 
   // that, is tested in the core: tests/qr.rs).
   expect(String.fromCharCode(...code.split(",").slice(0, 18).map(Number))).toBe("IO_ELEMENT_MSC4388");
 
-  await signedIn.getByTitle("Account", { exact: true }).click();
-  await signedIn.getByRole("tab", { name: "Devices" }).click();
+  await openSettings(signedIn, "devices");
   await expect(signedIn.getByRole("button", { name: "Show a code" })).toBeVisible();
   await signedIn.evaluate((c) => (window as unknown as { smaltinoScanQr(code: number[]): void }).smaltinoScanQr(c.split(",").map(Number)), code);
   const linking = signedIn.getByRole("dialog", { name: "Link a new device" });
@@ -12533,8 +12491,7 @@ test("photos are sent smaller, unless switched off", async ({ browser }) => {
   await composer(a).press("Enter");
   await shownAs("field.jpeg", [2048, 1365]);
 
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "conversations");
   const smaller = a.getByRole("switch", { name: "Send pictures smaller" });
   await expect(smaller).toBeChecked();
   await smaller.click();
@@ -12660,8 +12617,7 @@ test("videos larger than 720p are sent as 720p, unless switched off", async ({ b
   if (can.h264) expect(await a.evaluate(() => (window as unknown as { gettingReady?: boolean }).gettingReady)).toBe(true);
 
   // Switched off, the video goes as it is, but for its metadata (metadata.spec.ts).
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "conversations");
   const smaller = a.getByRole("switch", { name: "Send pictures smaller" });
   await expect(smaller).toBeChecked();
   if (can.h264) await expect(a.locator(".send-smaller")).toContainText("Videos larger than 720p go as 720p.");
@@ -12986,8 +12942,7 @@ test("developer mode shows what a message and a room are made of", async ({ brow
   await expect(info.getByRole("button", { name: "Developer tools" })).toHaveCount(0);
   await info.getByRole("button", { name: "Close" }).click();
 
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "about");
   const developer = a.getByRole("switch", { name: "Developer mode" });
   await expect(developer).not.toBeChecked();
   await developer.scrollIntoViewIfNeeded();
@@ -14110,10 +14065,8 @@ test("a link from outside opens its room, message or person, also through the si
 
   // The settings say what opens here, and ask the browser for `matrix:` links: the HTML
   // standard lets a site ask for that scheme, at its own address with the link in the fragment.
-  await v.getByTitle("Account", { exact: true }).click();
-  await v.getByRole("tab", { name: "Settings" }).click();
-  const settings = v.getByRole("tabpanel", { name: "Settings" });
-  await expect(settings.getByText("Link previews in encrypted rooms").first()).toBeVisible();
+  const settings = await openSettings(v, "conversations");
+  await expect(settings.getByText("Send pictures smaller").first()).toBeVisible();
   const links = settings.getByRole("group", { name: "Matrix links" });
   if (!(await v.evaluate(() => typeof navigator.registerProtocolHandler === "function"))) {
     // A browser that cannot be asked (Safari): nothing to set there.
@@ -16517,8 +16470,7 @@ test("a list of kept sessions that cannot be read is made anew from the service 
   const page = await openPage(browser);
   await signIn(page, ann);
   await expect(row(page, "Wedging table")).toBeVisible();
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await page.getByRole("button", { name: "Add account" }).click();
   await expect(page.getByRole("button", { name: `Back to ${ann.name}` })).toBeVisible({ timeout: 30_000 });
   await page.getByLabel("Server").fill(LAB);
@@ -16571,8 +16523,7 @@ test("a list of kept sessions that cannot be read is made anew from the service 
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(await devices()).toEqual(before);
   expect(await own()).toEqual(databases);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await page.getByRole("button", { name: `Switch to ${ann.name}` }).click();
   await expect(row(page, "Wedging table")).toBeVisible({ timeout: 30_000 });
   expect((await keptSession(page)).device_id).toBe(before[ann.userId]!.device_id);
@@ -16684,8 +16635,7 @@ test("a server out of reach, or answering 5xx and 429, signs nobody out", async 
  * device, or on a further one, which is not confirmed.
  */
 async function addAccount(page: Page, user: User, device: "first" | "alone" = "first") {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await page.getByRole("button", { name: "Add account" }).click();
   await page.getByLabel("Server").fill(LAB);
   await page.getByLabel("Username").fill(user.name);
@@ -16765,8 +16715,7 @@ test("one account's session ending leaves the browser's other accounts as they a
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
   await expect(row(page, "Ann's kiln")).toBeVisible();
   expect((await keptSession(page)).access_token === annSession.access_token).toBe(true);
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await expect(page.getByRole("list", { name: "Other accounts" })).toHaveCount(0);
   await page.getByRole("button", { name: "Close" }).click();
   await noMoreRequests(page, benStale);
@@ -16789,8 +16738,7 @@ test("one account's session ending leaves the browser's other accounts as they a
   // name, or by his user ID: the app asks for his name as he comes on screen, and the test
   // takes him away a moment later. Against a quick server the answer is not in by then, and
   // never comes, as his session has ended: 9 December, every time when run alone.)
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(page, "account");
   await page.getByRole("button", { name: new RegExp(`^Switch to @?${ben.name}`) }).click();
   await expect(page.getByLabel("Username")).toHaveValue(ben.userId);
   await expect(page.getByRole("alert")).toContainText("Sign in again to go on");
@@ -16811,9 +16759,7 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
 
   // The account's devices: so far only this one, which the account vouches for (green), and
   // which cannot be chosen to be signed out.
-  await first.getByTitle("Account", { exact: true }).click();
-  await first.getByRole("tab", { name: "Devices" }).click();
-  const panel = first.getByRole("tabpanel", { name: "Devices" });
+  const panel = await openSettings(first, "devices");
   const here = panel.getByRole("list", { name: "This device" });
   const vouched = panel.getByRole("list", { name: "Verified devices" });
   const others = panel.getByRole("list", { name: "Devices not verified" });
@@ -18531,8 +18477,7 @@ test("a link gets a preview, in an encrypted room only once that is switched on"
   await expect(messages(a).getByRole("link", { name: /^Preview:/ })).toHaveCount(0);
 
   // Switched on, the message gets its preview, which leads to the page.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "privacy");
   await a.getByRole("switch", { name: "Link previews in encrypted rooms" }).check();
   await a.getByRole("button", { name: "Close" }).click();
   const card = messages(a).getByRole("link", { name: "Preview: Smaltino, the pigment" });
@@ -18663,8 +18608,7 @@ test("a preview sent along names the link's host, is only of a link in the messa
     return route.fulfill({ json: { "og:title": "Asked of the server" } });
   });
   await signIn(a, ann);
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "conversations");
   await a.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "Never" }).click();
   await a.getByRole("button", { name: "Close" }).click();
   await openRow(a, `False cards ${run}`);
@@ -18783,8 +18727,7 @@ test("an edit keeps a link's preview or gets the new link's, a failed one is tri
   await signIn(a, ann);
   await signIn(b, bo);
   // Bo's account hides pictures: the picture of Ann's preview waits for him.
-  await b.getByTitle("Account", { exact: true }).click();
-  await b.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(b, "conversations");
   await b.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "Never" }).click();
   await b.getByRole("button", { name: "Close" }).click();
   await row(a, `Edits along ${run}`).click();
@@ -19974,15 +19917,6 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   await showsOwnHover(a.getByRole("group", { name: "Filters", exact: true }).getByRole("button", { name: "From anyone" }), chip);
   await a.keyboard.press("Escape");
 
-  // The account's tabs.
-  await a.getByTitle("Account", { exact: true }).click();
-  const account = a.getByRole("dialog", { name: "Account" });
-  const accountTabs = account.getByRole("tablist", { name: "Account" });
-  await accountTabs.getByRole("tab", { name: "Settings" }).click();
-  await keepsIndicator(accountTabs.getByRole("tab", { name: "Settings" }), accountTabs.getByRole("tab", { name: "Devices" }));
-  await account.getByRole("button", { name: "Close" }).click();
-  await expect(account).toHaveCount(0);
-
   // A room that is not there: said in the dialog in the error colour.
   await startNew(a, "Join a room");
   await a.getByLabel("Room name or address").fill(`#nowhere-${run}:${server}`);
@@ -20123,11 +20057,11 @@ test("on a touch screen, small things take a touch 48 px each way and are drawn 
   expect((await touched(lock, 0, 11)).missed).toEqual([]);
 });
 
-// On a device's narrow screen (390 px, and 320), nothing on any tab of the account's dialog is
+// On a device's narrow screen (390 px, and 320), nothing on any page of the settings is
 // wider than the dialog, so that it never scrolls sideways (under the settings it did, by 16 px,
 // and the close button's touch area by 4 more); nor does any part of it that scrolls (the tabs
 // did, the last one half out of sight).
-test("the account's dialog fits a narrow touch screen on every tab", async ({ browser }) => {
+test("the settings fit a narrow touch screen on every page", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`);
   // Two devices of one account, so that each lists the other too.
@@ -20138,24 +20072,20 @@ test("the account's dialog fits a narrow touch screen on every tab", async ({ br
     await (device === 0 ? signIn : signInWithoutConfirming)(page, ada);
     pages.push(page);
   }
-  // Each tab, once what it shows has come.
-  const shown: Record<string, (panel: Locator) => Promise<void>> = {
-    Profile: (panel) => expect(panel.getByRole("button", { name: "Change name" })).toBeEnabled(),
-    Settings: (panel) => expect(panel.getByRole("radiogroup", { name: "Groups" })).toBeVisible(),
+  // Each page, once what it shows has come.
+  const shown: Partial<Record<(typeof SETTINGS_PAGES)[number], (panel: Locator) => Promise<void>>> = {
+    account: (panel) => expect(panel.getByRole("button", { name: "Change name" })).toBeEnabled(),
+    notifications: (panel) => expect(panel.getByRole("radiogroup", { name: "Groups" })).toBeVisible(),
     // (Until the device is checked: a loader, its words after a moment.)
-    Security: (panel) => expect(panel.locator(".loading")).toHaveCount(0),
-    Devices: (panel) => expect(panel.locator(".device")).toHaveCount(2),
+    security: (panel) => expect(panel.locator(".loading")).toHaveCount(0),
+    devices: (panel) => expect(panel.locator(".device")).toHaveCount(2),
   };
   for (const [index, page] of pages.entries()) {
-    await page.getByTitle("Account", { exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Account" });
+    const dialog = await openSettings(page);
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 800 });
-      for (const [name, loaded] of Object.entries(shown)) {
-        await dialog.getByRole("tab", { name }).click();
-        const panel = dialog.getByRole("tabpanel", { name });
-        await expect(panel).toBeVisible();
-        await loaded(panel);
+      for (const name of SETTINGS_PAGES) {
+        await shown[name]?.(await openSettings(page, name));
         // What scrolls sideways (the dialog itself, and anything in it that scrolls), and what
         // lies past the dialog's sides outside those (what is cut off where it stands aside).
         const wide = await dialog.evaluate((d) => {
@@ -21047,15 +20977,36 @@ test("settings are rows: a switch the whole row turns, what does something red w
     near(words.x, at + 40, `${name}: its words`);
   };
 
-  // The settings: one card of rows. Each setting a row that is one switch, named by what it
+  // The settings: cards of rows. Each setting a row that is one switch, named by what it
   // is and described by what that means, said in full; its words where the card's begin.
-  await a.getByTitle("Account", { exact: true }).click();
-  const dialog = a.getByRole("dialog", { name: "Account" });
-  await dialog.getByRole("tab", { name: "Settings" }).click();
-  const settings = dialog.getByRole("tabpanel", { name: "Settings" });
+  const dialog = settingsDialog(a);
+  let settings = await openSettings(a, "notifications");
   await expect(settings.getByRole("switch", { name: "Messages to everyone (@room)" })).toBeVisible();
   const inCard = (await box(settings)).x + 16;
-  for (const name of ["Notifications", "Messages to everyone (@room)", "Invitations", "Read receipts", "Online status", "Link previews in encrypted rooms", "Maps in encrypted rooms", "Pictures in invitations", "Send pictures smaller", "Show unread counts", "Effects", "Developer mode"]) {
+  // Out of reach (the browser blocks notifications from the page): faded, and not turned.
+  const notifications = settings.getByRole("switch", { name: "Notifications", exact: true });
+  await expect(notifications).toBeDisabled();
+  await expect(notifications).toHaveCSS("opacity", "0.38");
+  // What is known (push) is a row too, and the headers over the choices are the primary's, in line.
+  near((await box(settings.getByRole("group", { name: "Push" }).locator(".list-row-headline"))).x, inCard, "push");
+  for (const [subject, titles] of [
+    ["notifications", ["Conversations of two", "Groups", "Keywords"]],
+    ["conversations", ["Show pictures and videos"]],
+    ["appearance", ["Theme", "Appearance", "Text size", "Typeface of the interface"]],
+  ] as const) {
+    settings = await openSettings(a, subject);
+    for (const title of titles) await header(settings, title, inCard);
+  }
+  settings = await openSettings(a, "about");
+  await action(settings.getByRole("button", { name: "Keyboard shortcuts" }), inCard);
+  const SWITCHES = [
+    ["notifications", ["Notifications", "Messages to everyone (@room)", "Invitations"]],
+    ["privacy", ["Read receipts", "Online status", "Link previews in encrypted rooms", "Maps in encrypted rooms"]],
+    ["about", ["Developer mode"]],
+    ["conversations", ["Pictures in invitations", "Send pictures smaller", "Show unread counts", "Effects"]],
+  ] as const;
+  for (const [subject, name] of SWITCHES.flatMap(([subject, names]) => names.map((name) => [subject, name] as const))) {
+    settings = await openSettings(a, subject);
     const setting = settings.getByRole("switch", { name, exact: true });
     await expect(setting, name).toHaveClass(/list-row/);
     await expect(setting, name).toHaveAttribute("aria-checked", /^(true|false)$/);
@@ -21083,22 +21034,11 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await expect(effects).toHaveCSS("outline-style", "solid");
   await effects.click();
   await expect(effects).toHaveAttribute("aria-checked", was!);
-  // Out of reach (the browser blocks notifications from the page): faded, and not turned.
-  const notifications = settings.getByRole("switch", { name: "Notifications", exact: true });
-  await expect(notifications).toBeDisabled();
-  await expect(notifications).toHaveCSS("opacity", "0.38");
-  // What is known (push) is a row too, and the headers over the choices are the primary's, in line.
-  near((await box(settings.getByRole("group", { name: "Push" }).locator(".list-row-headline"))).x, inCard, "push");
-  for (const title of ["Conversations of two", "Groups", "Keywords", "Show pictures and videos", "Language", "Appearance", "Text size", "Typeface of the interface"]) {
-    await header(settings, title, inCard);
-  }
-  await action(settings.getByRole("button", { name: "Keyboard shortcuts" }), inCard);
 
   // Who one is: each part's header in line with its card's words; the facts rows of what each
   // is and its value, which can be selected; adding an account, changing the password and
   // deleting the account rows that do something, the last red.
-  await dialog.getByRole("tab", { name: "Profile" }).click();
-  const profile = dialog.getByRole("tabpanel", { name: "Profile" });
+  const profile = await openSettings(a, "account");
   await expect(profile.getByRole("button", { name: "Delete account" })).toBeVisible();
   const cardEdge = (await box(profile.locator("section.group").first())).x + 16;
   // (Each card on surface-container, as Android's.)
@@ -21111,11 +21051,11 @@ test("settings are rows: a switch the whole row turns, what does something red w
     probe.remove();
     return ground;
   }));
-  for (const title of ["Accounts", "About", "Account"]) await header(profile, title, cardEdge);
+  for (const title of ["Accounts", "Account"]) await header(profile, title, cardEdge);
   await action(profile.getByRole("button", { name: "Add account" }), cardEdge);
   await action(profile.getByRole("button", { name: "Change password" }), cardEdge);
   await action(profile.getByRole("button", { name: "Delete account" }), cardEdge, true);
-  const about = profile.locator("section.about");
+  const about = (await openSettings(a, "about")).locator("section.about");
   // The facts, the links out of the app, and the two pages that open here.
   const facts = about.locator(":scope > div.list-row");
   await expect(facts.locator(".list-row-headline")).toHaveText(["Account", "This device", "Version"]);
@@ -21143,7 +21083,7 @@ test("settings are rows: a switch the whole row turns, what does something red w
 
   // Deleting the account asks once more: forgetting what was sent is a box the whole row ticks,
   // in line with the dialog's title.
-  await profile.getByRole("button", { name: "Delete account" }).click();
+  await (await openSettings(a, "account")).getByRole("button", { name: "Delete account" }).click();
   const deleting = a.getByRole("alertdialog", { name: "Delete your account?" });
   const forget = deleting.locator(".list-row");
   await choice(forget, (await box(deleting.getByRole("heading", { name: "Delete your account?" }))).x, 48);
@@ -21157,16 +21097,14 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await a.getByRole("button", { name: "Create recovery key" }).click();
   const key = (await a.getByLabel("Recovery key").innerText()).trim();
   await a.getByRole("button", { name: "I have saved it" }).click();
-  await a.getByTitle("Account", { exact: true }).click();
-  await dialog.getByRole("tab", { name: "Security" }).click();
-  const security = dialog.getByRole("tabpanel", { name: "Security" });
+  const security = await openSettings(a, "security");
   await action(security.getByRole("button", { name: "Create a new recovery key" }), (await box(security)).x + 16);
 
   // A second sign-in, not verified: the other ways to verify it are rows, starting over red.
   const b = await openPage(browser);
   await signInWithoutConfirming(b, kai);
   await b.getByRole("button", { name: "Verify", exact: true }).click();
-  const bSecurity = b.getByRole("tabpanel", { name: "Security" });
+  const bSecurity = settingsPage(b, "security");
   const bEdge = (await box(bSecurity)).x + 16;
   await action(bSecurity.getByRole("button", { name: "Verify with another device" }), bEdge);
   await action(bSecurity.getByRole("button", { name: "Start over with a new identity" }), bEdge, true);
@@ -21175,8 +21113,7 @@ test("settings are rows: a switch the whole row turns, what does something red w
   // test's own calls made), a row with its box, its trust a mark under its name in the error
   // colour, and "Verify" at its end, a button of its own; a click on the row's words ticks its
   // box. "Select all" is a row over them.
-  await dialog.getByRole("tab", { name: "Devices" }).click();
-  const devices = dialog.getByRole("tabpanel", { name: "Devices" });
+  const devices = await openSettings(a, "devices");
   const others = devices.getByRole("list", { name: "Devices not verified" });
   await expect(others.getByRole("listitem")).toHaveCount(2, { timeout: 30_000 });
   const devicesEdge = (await box(devices.locator("section.group").nth(1))).x + 16;
@@ -21496,9 +21433,7 @@ test("buttons and dialogs: answers last at the end, red ones in words, drawings 
 
   // The account: one's name and status asked in dialogs with text answers; the devices chosen
   // to be signed out, the way to in red words, asked in a dialog with the password.
-  await a.getByTitle("Account", { exact: true }).click();
-  const account = a.getByRole("dialog", { name: "Account" });
-  await account.getByRole("tab", { name: "Profile" }).click();
+  const account = await openSettings(a, "account");
   await account.getByRole("button", { name: "Change name" }).click();
   const naming = a.getByRole("dialog", { name: "Your name" });
   await answered(naming, ["Cancel", "Save"], [], "one's name");
@@ -21508,8 +21443,7 @@ test("buttons and dialogs: answers last at the end, red ones in words, drawings 
   await status.getByLabel("Status").fill("Glazing");
   await answered(status, ["Cancel", "Save"], [], "one's status");
   await status.getByRole("button", { name: "Cancel" }).click();
-  await account.getByRole("tab", { name: "Devices" }).click();
-  const devices = account.getByRole("tabpanel", { name: "Devices" });
+  const devices = await openSettings(a, "devices");
   await expect(devices.getByRole("list", { name: "Devices not verified" }).getByRole("listitem")).toHaveCount(1, { timeout: 30_000 });
   await devices.getByRole("checkbox", { name: "Select all" }).check();
   const signOut = devices.getByRole("group", { name: "Sign out" }).getByRole("button", { name: "Sign out 1 device" });
@@ -21758,7 +21692,7 @@ test("banners are one band in three tones", async ({ browser }) => {
 
   // Verified again from there, on the device that has the new identity: the notice goes. (Its
   // account's window, which lies over the request, put away.)
-  await v2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await settingsDialog(v2).getByRole("button", { name: "Close" }).click();
   await changed.getByRole("button", { name: "Verify again" }).click();
   await expect(mine).toContainText(`Waiting for ${vic.name} to accept`);
   await v2.getByRole("button", { name: "Respond" }).click();
@@ -22055,8 +21989,7 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   await signIn(j, joop);
 
   // ── An error under its field: two new passwords that differ ──────────────────────────────
-  await i.getByTitle("Account", { exact: true }).click();
-  await i.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(i, "account");
   await i.getByRole("button", { name: "Change password" }).click();
   const changing = i.getByRole("dialog", { name: "Change password" });
   const again = changing.getByLabel("New password again");
@@ -22086,7 +22019,7 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   await changing.getByRole("button", { name: "Cancel" }).click();
 
   // ── Help under a field, and the count from 80% of a limit ────────────────────────────────
-  await i.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Set a status" }).click();
+  await settingsDialog(i).getByRole("button", { name: "Set a status" }).click();
   const status = i.getByRole("dialog", { name: "Your status" });
   const words = status.getByLabel("Status");
   const help = status.getByText("Everyone who shares a room with you can see your status. It is not encrypted.");
@@ -22110,7 +22043,7 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   await expect(words).toHaveValue("x".repeat(80));
   await expect(count).toHaveText(/^80\/80/);
   await status.getByRole("button", { name: "Cancel" }).click();
-  await i.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).first().click();
+  await settingsDialog(i).getByRole("button", { name: "Close" }).first().click();
 
   // ── Several lines: a poll's question grows from one line to four, then scrolls ──────────
   await row(i, `Fields ${run}`).click();
@@ -22578,9 +22511,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await search.getByRole("button", { name: "Close" }).first().click();
 
   // ── Input chips: keywords of one's own, the × that takes one out ─────────────────────────
-  await i.getByTitle("Account", { exact: true }).click();
-  await i.getByRole("tab", { name: "Settings" }).click();
-  const shown = i.getByRole("tabpanel", { name: "Settings" });
+  const shown = await openSettings(i, "notifications");
   await shown.getByLabel("New keyword").fill("kiln");
   await shown.getByRole("button", { name: "Add", exact: true }).click();
   const keyword = shown.getByRole("list", { name: "Keywords" }).getByRole("listitem").filter({ hasText: "kiln" }).locator(".chip");
@@ -22835,16 +22766,14 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   });
   expect(over).toEqual([]);
   // Spanish by choice: the page comes back in it, and stays so.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Instellingen" }).click();
+  await openSettings(a, "language");
   await a.getByRole("radiogroup", { name: "Taal" }).getByRole("radio", { name: "Español" }).click();
   await expect(a.getByTitle("Cuenta", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(a.getByRole("navigation", { name: "Salas" })).toBeVisible();
   await a.reload();
   await expect(a.getByRole("button", { name: "Nuevo chat" })).toBeVisible({ timeout: 30_000 });
   // And back to what the browser has.
-  await a.getByTitle("Cuenta", { exact: true }).click();
-  await a.getByRole("tab", { name: "Ajustes" }).click();
+  await openSettings(a, "language");
   await a.getByRole("radiogroup", { name: "Idioma" }).getByRole("radio", { name: "El del navegador" }).click();
   await expect(a.getByTitle("Account", { exact: true })).toBeVisible({ timeout: 30_000 });
 
@@ -23011,8 +22940,7 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
 
   // A further account: the form, with a way back that was not taken.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await expect(a.getByRole("list", { name: "Other accounts" })).toHaveCount(0);
   await a.getByRole("button", { name: "Add account" }).click();
   await expect(a.getByRole("button", { name: `Back to ${ann.name}` })).toBeVisible({ timeout: 30_000 });
@@ -23027,15 +22955,13 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   // It stays Ben over a reload, and Ann is one step away.
   await a.reload();
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ben.name, { timeout: 30_000 });
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: `Switch to ${ann.name}` }).click();
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
   await expect(row(a, /Kiln/)).toBeVisible();
 
   // The way back from the form.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await expect(a.getByRole("list", { name: "Other accounts" }).getByRole("listitem")).toHaveCount(1);
   await a.getByRole("button", { name: "Add account" }).click();
   await a.getByRole("button", { name: `Back to ${ann.name}` }).click();
@@ -23049,8 +22975,7 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   await signOut(a);
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ben.name, { timeout: 30_000 });
   expect(await refused()).toContain(401);
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await expect(a.getByRole("button", { name: "Add account" })).toBeVisible();
   await expect(a.getByRole("list", { name: "Other accounts" })).toHaveCount(0);
   await a.getByRole("button", { name: "Close" }).click();
@@ -23116,8 +23041,7 @@ test("each account in one browser has its own emoji picked, and takes them along
 
   // Ben, added beside her: the usual six, for all that Ann picked here; and among all the
   // emoji, none picked.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: "Add account" }).click();
   await a.getByLabel("Server").fill(LAB);
   await a.getByLabel("Username").fill(ben.name);
@@ -23149,8 +23073,7 @@ test("each account in one browser has its own emoji picked, and takes them along
   await expect(quick).toHaveCount(0);
 
   // Ann signed out: her list goes with her; Ben is on screen, and his stays as it was.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: `Switch to ${ann.name}` }).click();
   await shown(ann);
   expect(await ownList(ann.userId)).not.toBeNull();
@@ -24842,14 +24765,9 @@ for (const [code, locale] of [
     await expect(choices.getByRole("button", { pressed: false })).toHaveCount(filterChips.length);
     await edge.press("Enter");
 
-    // The account: its four tabs, each with what belongs to it.
-    await a.getByTitle(L("Account"), { exact: true }).click();
-    const account = a.getByRole("dialog");
-    await walk(account.getByRole("tab"), "account");
-    for (const [i, name] of ["Profile", "Settings", "Security", "Devices"].entries()) {
-      await account.getByRole("tab").nth(i).click();
-      await expect(account.getByRole("tabpanel", { name: L(name) })).toBeVisible();
-    }
+    // The settings: each subject, named in this language.
+    const account = await openSettings(a);
+    for (const page of SETTINGS_PAGES) await expect(await openSettings(a, page)).toHaveAccessibleName(L(SUBJECTS[page]));
     await account.getByRole("button", { name: L("Close") }).click();
 
     // Emoji, GIFs and stickers: from one to the other and back.
@@ -25304,8 +25222,7 @@ test("switching accounts while opening a call from a profile cancels the call", 
   await expect(video).toBeDisabled();
   await expect(a.locator(".in-call-bar")).toHaveCount(0);
   const account = a.getByTitle("Account", { exact: true });
-  await account.click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   const change = a.getByRole("button", { name: `Switch to ${other.name}` });
   await expect(change).toBeEnabled();
   // Deliver before push finishes disconnecting and pagehide can cancel the lookup.
@@ -27548,8 +27465,7 @@ test("calls missed in a room are counted in the service worker's notification, f
     const b = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(b, gateway.address);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.goto("/");
@@ -27620,8 +27536,7 @@ test("a ring that is given up leaves only its missed call, not a message about i
     const b = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(b, gateway.address);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     await b.goto("/");
@@ -27680,8 +27595,7 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     const b = await openPage(chrome, undefined, { permissions: ["notifications"] });
     await standInPushService(b, gateway.address);
     await signIn(b, ben);
-    await b.getByTitle("Account", { exact: true }).click();
-    await b.getByRole("tab", { name: "Settings" }).click();
+    await openSettings(b, "notifications");
     await b.getByRole("switch", { name: "Notifications", exact: true }).check();
     await expect(b.getByText("also when Smaltino is closed")).toBeVisible();
     // Ann's room, which Ben is in, where either of them may say that they are in its call.
@@ -28260,9 +28174,7 @@ test("a suspended or locked account is told so, and what still works keeps worki
   await sayRaw(bobToken, roomId, "you can still read this");
   await expect(messages(a).getByText("you can still read this")).toBeVisible();
   // The profile cannot be changed, and says why.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
-  const account = a.getByRole("dialog", { name: "Account" });
+  const account = await openSettings(a, "account");
   await expect(account.getByRole("button", { name: "Change name" })).toBeDisabled();
   await expect(account.getByText(words)).toBeVisible();
   await a.keyboard.press("Escape");
@@ -28591,7 +28503,7 @@ test("the other person of a conversation of two is verified from its info", asyn
 
   // Verified again from there, on the device that has the new identity: "Verified" again. (Its
   // account's window, which lies over the request, put away.)
-  await o2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await settingsDialog(o2).getByRole("button", { name: "Close" }).click();
   await about.getByRole("button", { name: "Verify again" }).click();
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
   await o2.getByRole("button", { name: "Respond" }).click();

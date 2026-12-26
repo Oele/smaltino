@@ -170,6 +170,8 @@ const DRAWINGS = {
     </>
   ),
   "speaker-off": <path d="M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6" />,
+  // A painter's palette: how the app looks, in the settings.
+  palette: <path d="M12 3a9 9 0 0 0 0 18c1.4 0 2.2-1 2.2-2.1 0-1.5-1.2-1.8-1.2-3 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.2 17 3 12 3ZM7.5 12h.01M9.5 7.8h.01M14.5 7.5h.01" />,
   // A shield: the account vouches for it, or does not.
   verified: (
     <>

@@ -7,7 +7,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { THEMES } from "../src/themes";
-import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, setRoomAddress, startNew } from "./lab";
+import { SETTINGS_PAGES } from "../src/settingsPlace";
+import { apiToken, createEncryptedRoom, LAB, openSettings, register, roomInfo, runId, setAccountData, setRoomAddress, startNew } from "./lab";
 
 test.skip(!process.env.SHOTS && !process.env.A11Y, "set SHOTS=1 to render screenshots, A11Y=1 to look the screens over");
 
@@ -426,8 +427,7 @@ async function screens(browser: Browser, large: boolean) {
   if (large) await expect(g.locator("html")).toHaveAttribute("data-large-text", "");
 
   // Ada gives herself a name and a picture.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: "Change name" }).click();
   await a.getByRole("dialog", { name: "Your name" }).getByLabel("Name", { exact: true }).fill("Ada Mosaic");
   await a.getByRole("dialog", { name: "Your name" }).getByRole("button", { name: "Save" }).click();
@@ -435,7 +435,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.locator(".profile img.avatar").waitFor();
   await a.screenshot({ path: `${SHOTS}/account.png` });
   // The settings: this browser's, and what is heard of across the account.
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "notifications");
   await a.getByRole("radiogroup", { name: "Groups" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/settings.png`, fullPage: true });
   await a.getByRole("button", { name: "Close" }).click();
@@ -695,28 +695,30 @@ async function screens(browser: Browser, large: boolean) {
     expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
     await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
     await g.getByRole("button", { name: "Back to rooms" }).click();
-    // The account's settings: their segmented choices are chips there, one for each, the chosen
+    // The settings: their segmented choices are chips there, one for each, the chosen
     // one ticked, going whole to the next line; a switch or a button at a row's end that would
     // break the longest of its words stands under them (the switch of "Effects" left them a
     // letter or two to a line, and the appearance's four reached past the dialog's edge). Nothing
-    // reaches past the dialog's edge but in what scrolls sideways (its tabs), no word is broken
+    // reaches past the dialog's edge, no word is broken
     // that would fit between where its words begin and the dialog's edge, nothing is cut short
     // (`largeTextFaults`), and a chip is chosen as a segment was.
-    await g.getByTitle("Account", { exact: true }).click();
-    await g.getByRole("tab", { name: "Settings" }).click();
-    const account = g.getByRole("dialog");
-    await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
-    const appearance = account.getByRole("radiogroup", { name: "Appearance" });
-    await appearance.waitFor();
     // (As each screen of the walk at that size is measured; the dialog's title too.)
-    const laidOut = await g.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: ":not(*)" });
-    expect(laidOut, "no word broken that fits, nothing past the dialog's edge, nothing cut short").toEqual([]);
+    const account = await openSettings(g);
+    const laidOut = async (what: string) => {
+      await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
+      const faults = await g.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: ":not(*)" });
+      expect(faults, `${what}: no word broken that fits, nothing past the dialog's edge, nothing cut short`).toEqual([]);
+    };
+    await laidOut("the list of the settings");
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-list-phone-dark.png` });
+    for (const subject of SETTINGS_PAGES) {
+      await openSettings(g, subject);
+      await laidOut(`the settings, ${subject}`);
+    }
+    await openSettings(g, "appearance");
+    const appearance = account.getByRole("radiogroup", { name: "Appearance" });
     const chips = await appearance.getByRole("radio").all();
     expect(new Set(await Promise.all(chips.map(async (one) => Math.round((await one.boundingBox())!.y)))).size, "the appearance's chips on more lines than one").toBeGreaterThan(1);
-    const effects = account.getByRole("switch", { name: "Effects", exact: true });
-    const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
-    expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
-    expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
     await g.screenshot({ path: `${SHOTS}/large-text-settings-phone-dark.png` });
     // A chip chosen, ticked, alone; and the one before chosen again.
     const dark = appearance.getByRole("radio", { name: "Dark" });
@@ -727,10 +729,15 @@ async function screens(browser: Browser, large: boolean) {
     await expect(system).toHaveAttribute("aria-checked", "false");
     await expect(dark.locator("svg.icon")).toBeVisible();
     await expect(appearance.locator("svg.icon")).toHaveCount(1);
-    await effects.scrollIntoViewIfNeeded();
-    await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
     await system.click();
     await expect(system).toHaveAttribute("aria-checked", "true");
+    await openSettings(g, "conversations");
+    const effects = account.getByRole("switch", { name: "Effects", exact: true });
+    const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
+    expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
+    expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
+    await effects.scrollIntoViewIfNeeded();
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
     await account.getByRole("button", { name: "Close" }).click();
     await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
     await expect(html).not.toHaveAttribute("data-large-text");
@@ -887,7 +894,7 @@ async function screens(browser: Browser, large: boolean) {
     await about.getByRole("button", { name: "Close" }).click();
   });
 
-  // The keys there are, and a new space, on the desktop; the account's tabs on the phone.
+  // The keys there are, and a new space, on the desktop; the settings' pages on the phone.
   await Promise.all([
     (async () => {
       await a.keyboard.press("ControlOrMeta+/");
@@ -902,13 +909,13 @@ async function screens(browser: Browser, large: boolean) {
     })(),
     (async () => {
       await g.getByRole("button", { name: "Back to rooms" }).click();
-      await g.getByTitle("Account", { exact: true }).click();
-      for (const tab of ["Profile", "Settings", "Security", "Devices"]) {
-        await g.getByRole("tab", { name: tab }).click();
-        await expect(g.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-        // (Once what the tab fetches is there.)
+      await openSettings(g);
+      await g.screenshot({ path: `${SHOTS}/settings-phone-dark.png` });
+      for (const subject of SETTINGS_PAGES) {
+        await openSettings(g, subject);
+        // (Once what the page fetches is there.)
         await expect(g.getByRole("dialog").locator(".loading, .loading-rows")).toHaveCount(0);
-        await g.screenshot({ path: `${SHOTS}/account-${tab.toLowerCase()}-phone-dark.png` });
+        await g.screenshot({ path: `${SHOTS}/settings-${subject}-phone-dark.png` });
       }
       await g.getByRole("button", { name: "Close" }).click();
     })(),
@@ -922,8 +929,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByLabel("Recovery key").waitFor();
   await a.screenshot({ path: `${SHOTS}/security-key.png` });
   await a.getByRole("button", { name: "I have saved it" }).click();
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Security" }).click();
+  await openSettings(a, "security");
   // (Not while the device is still being checked, which is a status too.)
   await a.getByRole("dialog").getByRole("status").filter({ hasText: "This device is verified" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/security-ok.png` });
@@ -965,8 +971,7 @@ async function screens(browser: Browser, large: boolean) {
   // The account's devices, both vouched for now, and the question before signing one out. (The
   // dialog, opened to answer the request, went with it.)
   await a.getByRole("dialog").waitFor({ state: "detached" });
-  await a.locator("button.me").click();
-  await a.getByRole("tab", { name: "Devices" }).click({ timeout: 15_000 });
+  await openSettings(a, "devices");
   const vouched = a.getByRole("list", { name: "Verified devices" });
   await vouched.getByRole("listitem").first().waitFor({ timeout: 15_000 });
   await vouched.getByRole("checkbox", { name: "Select: Smaltino web" }).check();

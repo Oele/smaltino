@@ -38,7 +38,8 @@ import { SpaceInfo } from "./SpaceInfo";
 import { SpaceRoom } from "./SpaceRoom";
 import { Toast, useToasts } from "./Toast";
 import { showBadge } from "./badge";
-import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SecurityDialog, VerificationBanner } from "./Security";
+import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SettingsDialog, VerificationBanner } from "./Security";
+import { leaveSettings, useSettings } from "./settingsPlace";
 import { Icon, IconButton } from "./Icon";
 import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
@@ -614,14 +615,15 @@ function Conversations({
     if (result === "copied") dismissInviteCopy.current = overAll.say(t("Link copied."));
     if (result === "failed") setManualLink(from);
   }
-  const [showingSecurity, setShowingSecurity] = useState(false);
-  // Where the account's dialog opens: at the setting of when pictures show, from the offer of
-  // that choice by a picture that waits (MediaOffer.tsx); else where it would.
-  const [securityAt, setSecurityAt] = useState<"pictures" | "devices">();
-  const openPictureSetting = useCallback(() => {
-    setSecurityAt("pictures");
-    setShowingSecurity(true);
-  }, []);
+  // The settings, and where in them (the page's address says it: settingsPlace.ts). Left in the
+  // middle of a verification of another device, that is called off.
+  const leftSettings = () => {
+    setAnswering(false);
+    if (!person && verification.stage !== "idle") void client.endVerification();
+  };
+  const { place: settings, open: openSettings, toList: toSettingsList, close: closeSettings } = useSettings(leftSettings);
+  // At when pictures show, from the offer of that choice by a picture that waits (MediaOffer.tsx).
+  const openPictureSetting = useCallback(() => openSettings({ page: "conversations", sought: "pictures" }), [openSettings]);
   // A link the page was opened with (or given since, in its address): a room, a message or a
   // person, from another site or app (outsideLink.ts). Followed here, once, also where a
   // sign-in came between; whatever lay over the conversations gives way to it. (A room the
@@ -633,8 +635,7 @@ function Conversations({
       followed();
       setSearch(undefined);
       setStarting(undefined);
-      setShowingSecurity(false);
-      setSecurityAt(undefined);
+      closeSettings();
       follow(link, true);
     };
     take();
@@ -643,15 +644,16 @@ function Conversations({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow]);
   const [verifyingPerson, setVerifyingPerson] = useState(false);
-  // Whether the account's dialog was opened to answer another device's request: it goes with it.
+  // Whether the settings were opened to answer another device's request: they go with it.
   const [answering, setAnswering] = useState(false);
-  // The account's own picture, for the top left corner. Looked up again when the account
-  // dialog closes, where it may just have been changed.
+  // The account's own picture, for the top left corner. Looked up again when the settings
+  // close, where it may just have been changed.
   const [me, setMe] = useState<Person>();
   // Counted up when a command in a conversation may have changed it ("/nick").
   const [renamed, setRenamed] = useState(0);
+  const inSettings = settings !== undefined;
   useEffect(() => {
-    if (showingSecurity) return;
+    if (inSettings) return;
     let current = true;
     client.profile().then(
       (own) => {
@@ -667,7 +669,7 @@ function Conversations({
     return () => {
       current = false;
     };
-  }, [client, showingSecurity, renamed]);
+  }, [client, inSettings, renamed]);
 
   useEffect(() => {
     const follow = takenElsewhere(() => onScreen.current);
@@ -687,10 +689,10 @@ function Conversations({
       setVerifyingPerson(false);
       if (answering) {
         setAnswering(false);
-        setShowingSecurity(false);
+        closeSettings();
       }
     }
-  }, [verification, answering]);
+  }, [verification, answering, closeSettings]);
 
   useEffect(() => {
     try {
@@ -893,7 +895,7 @@ function Conversations({
       onOpen={() => {
         if (person) return setVerifyingPerson(true);
         setAnswering(true);
-        setShowingSecurity(true);
+        openSettings({ page: "security" });
       }}
     />
   );
@@ -903,10 +905,7 @@ function Conversations({
       {security && (
         <SecurityBanner
           security={security}
-          onOpen={(at) => {
-            setSecurityAt(at);
-            setShowingSecurity(true);
-          }}
+          onOpen={(page) => openSettings({ page })}
         />
       )}
       <NotifyBanner />
@@ -1002,7 +1001,7 @@ function Conversations({
           }}
         />
         <header>
-          <button className="link me" title={t("Account")} onClick={() => setShowingSecurity(true)}>
+          <button className="link me" title={t("Account")} onClick={() => openSettings()}>
             <Avatar client={client} id={client.userId} url={me?.avatar_url} name={me?.display_name ?? localpart(client.userId)} small />
             {/* The display name, as Element shows it; the ID's first part only without one. */}
             <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
@@ -1375,18 +1374,24 @@ function Conversations({
         </section>
       )}
       </main>
-      {showingSecurity && security && (
-        <SecurityDialog
+      {settings && security && (
+        <SettingsDialog
           client={client}
           security={security}
           verification={person ? { stage: "idle" } : verification}
-          at={securityAt}
+          // (Counted where the whole list is there: of a part of it, how many is not known.)
+          muted={list && !list.has_more ? list.rooms.filter((r) => r.is_muted && r.membership === "joined").length : undefined}
+          place={settings}
+          onGo={(page) => openSettings({ page })}
+          onBack={toSettingsList}
           onClose={() => {
-            setShowingSecurity(false);
-            setSecurityAt(undefined);
-            setAnswering(false);
+            closeSettings();
+            leftSettings();
           }}
-          onSignOut={onSignOut}
+          onSignOut={() => {
+            void leaveSettings();
+            onSignOut();
+          }}
         />
       )}
       {verifyingPerson && person && (

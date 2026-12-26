@@ -1,11 +1,13 @@
-// Settings that Element X has and Smaltino gained with them: an eye on every secret field, the
+// The settings: a list of subjects, each a page of its own (SettingsList.tsx, Security.tsx), with
+// every setting on one of them, the browser's Back and an address for each. And settings that Element X has and Smaltino gained with them: an eye on every secret field, the
 // typing notifications kept to oneself, the people one ignores (each to be let go again), and
 // under About the privacy policy and the open-source licences. As on Android (SettingsExtrasTest)
 // and iOS (SettingsExtrasTests).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Browser, expect, type Page, test } from "@playwright/test";
-import { accountData, apiToken, createPlainRoom, joinRoom, LAB, register, runId, setAccountData, type User } from "./lab";
+import { SETTINGS_PAGES, type SettingsPage } from "../src/settingsPlace";
+import { accountData, apiToken, createPlainRoom, joinRoom, LAB, openSettings, register, runId, setAccountData, settingsDialog, settingsPage, SUBJECTS, type User } from "./lab";
 
 // An error nobody caught, or the "Something went wrong" screen, fails the test that caused it.
 const opened: Page[] = [];
@@ -47,13 +49,6 @@ async function submitSignIn(page: Page, user: User) {
 async function signIn(page: Page, user: User) {
   await submitSignIn(page, user);
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-}
-
-/** Opens the account's dialog at one of its tabs. */
-async function account(page: Page, tab: "Profile" | "Settings" | "Security") {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: tab }).click();
-  return page.getByRole("dialog", { name: "Account" });
 }
 
 function composer(page: Page) {
@@ -116,7 +111,7 @@ test("a secret is hidden until its eye shows it: the password, and the recovery 
   await expect(a2.getByRole("main").getByRole("status")).toContainText("This device is verified");
   await a2.getByRole("button", { name: "Continue" }).click();
   await expect(a2.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  await expect((await account(a2, "Security")).getByRole("status")).toContainText("This device is verified");
+  await expect((await openSettings(a2, "security")).getByRole("status")).toContainText("This device is verified");
 });
 
 test("typing kept to oneself: the other sees nothing, and the choice outlasts a reload", async ({ browser }) => {
@@ -141,7 +136,7 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await expect(b.getByText(`${ann.name} is typing…`)).toHaveCount(0);
 
   // Off: what she types reaches nobody.
-  let settings = await account(a, "Settings");
+  let settings = await openSettings(a, "privacy");
   const typing = settings.getByRole("switch", { name: "Send typing notifications" });
   await expect(typing).toBeChecked();
   await expect(settings.getByText("On: others in a room see when you are typing.")).toBeVisible();
@@ -160,7 +155,7 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   // After a reload it is still off; and turned on again, Ben sees her typing.
   await a.reload();
   await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  settings = await account(a, "Settings");
+  settings = await openSettings(a, "privacy");
   await expect(settings.getByRole("switch", { name: "Send typing notifications" })).not.toBeChecked();
   await settings.getByRole("switch", { name: "Send typing notifications" }).click();
   await expect(settings.getByRole("switch", { name: "Send typing notifications" })).toBeChecked();
@@ -189,7 +184,7 @@ test("the people one ignores are listed in the settings, by name, and let go the
   await setAccountData(idaToken, ida.userId, "m.ignored_user_list", { ignored_users: { [ben]: {}, [carl.userId]: {} } });
   const a = await openPage(browser);
   await signIn(a, ida);
-  const settings = await account(a, "Settings");
+  const settings = await openSettings(a, "privacy");
   await settings.getByRole("button", { name: "Ignored people" }).click();
   const page = a.getByRole("dialog", { name: "Ignored people" });
   await expect(page.getByText("You do not see what the people you ignore write, and they cannot invite you. They are not told.")).toBeVisible();
@@ -210,10 +205,10 @@ test("About has the privacy policy and the open-source licences of what the clie
   const ola = await register(`aboutola${run()}`);
   const a = await openPage(browser);
   await signIn(a, ola);
-  const profile = await account(a, "Profile");
-  await expect(profile.getByRole("link", { name: /Privacy policy/ })).toHaveAttribute("href", "https://smaltino.org/privacy/");
-  await expect(profile.getByRole("link", { name: /Community rules/ })).toHaveAttribute("href", "https://smaltino.org/terms/");
-  await profile.getByRole("button", { name: "Open-source licences" }).click();
+  const about = await openSettings(a, "about");
+  await expect(about.getByRole("link", { name: /Privacy policy/ })).toHaveAttribute("href", "https://smaltino.org/privacy/");
+  await expect(about.getByRole("link", { name: /Community rules/ })).toHaveAttribute("href", "https://smaltino.org/terms/");
+  await about.getByRole("button", { name: "Open-source licences" }).click();
   const licences = a.getByRole("dialog", { name: "Open-source licences" });
   await expect(licences.getByText(/^Smaltino is open source, under the Apache License 2\.0\./)).toBeVisible();
   await expect(licences.getByRole("link", { name: /Source code/ })).toHaveAttribute("href", "https://github.com/Oele/smaltino");
@@ -237,7 +232,7 @@ test("Effects' commands keep their slash where its words wrap", async ({ browser
   const a = await openPage(browser);
   await a.setViewportSize({ width: 360, height: 780 });
   await signIn(a, ola);
-  const settings = await account(a, "Settings");
+  const settings = await openSettings(a, "conversations");
   const words =
     "A message with 🎉, 🎆, ❄️, 💝, 🎈 or 🫧 plays confetti, fireworks, snow, hearts, balloons or bubbles over the conversation as it arrives. Also with /confetti, /fireworks, /snow, /hearts, /balloons and /bubbles. Never where the device asks for less motion.";
   const effects = settings.getByRole("switch", { name: "Effects", exact: true });
@@ -285,21 +280,253 @@ test("Effects' commands keep their slash where its words wrap", async ({ browser
   expect(cut, "commands cut where a line ends").toEqual([]);
 });
 
-// No tab of the account's dialog is cut short, in any language, width or size of text: each
-// name on one line, whole, within its tab, and every tab there to be scrolled to. On Android
-// the Dutch "Instellingen" was cut to "Instellinge" in a quarter of a device's screen (TabsTest
-// there); here the tabs share a narrow dialog's width only as far as their names let them, and
-// the row scrolls sideways where they do not fit (styles.css, `.tabs`).
+// What stands on which page, on all three apps the same division (the plan of 26 December 2026):
+// each setting by its role and its name. A setting that is moved, or added, is moved or added here.
+const DIVISION: Record<SettingsPage, [role: "button" | "switch" | "radiogroup" | "group" | "combobox" | "link" | "textbox" | "list" | "status", name: string | RegExp][]> = {
+  account: [
+    ["button", "Change name"],
+    ["button", "Change picture"],
+    ["button", "Set a status"],
+    ["button", "Add account"],
+    ["button", "Change password"],
+    ["button", "Delete account"],
+    ["button", "Add an email address"],
+  ],
+  devices: [
+    ["button", "Show a code"],
+    ["list", "This device"],
+  ],
+  security: [["button", "Create recovery key"]],
+  notifications: [
+    ["switch", "Notifications"],
+    ["radiogroup", "Show in notifications"],
+    ["radiogroup", "Message sound"],
+    ["radiogroup", "Call ringtone"],
+    ["group", "Push"],
+    ["radiogroup", "Conversations of two"],
+    ["radiogroup", "Groups"],
+    ["switch", "Messages to everyone (@room)"],
+    ["switch", "Invitations"],
+    ["textbox", "New keyword"],
+  ],
+  privacy: [
+    ["switch", "Read receipts"],
+    ["switch", "Online status"],
+    ["switch", "Send typing notifications"],
+    ["switch", "Link previews in encrypted rooms"],
+    ["switch", "Maps in encrypted rooms"],
+    ["button", "Ignored people"],
+  ],
+  conversations: [
+    ["radiogroup", "Show pictures and videos"],
+    ["switch", "Pictures in invitations"],
+    ["switch", "Send pictures smaller"],
+    ["switch", "Show unread counts"],
+    ["switch", "Effects"],
+    ["switch", "Show rooms marked as adult in the directory"],
+    ["group", "Matrix links"],
+  ],
+  appearance: [
+    ["radiogroup", "Theme"],
+    ["radiogroup", "Accent colour"],
+    ["radiogroup", "Appearance"],
+    ["radiogroup", "Text size"],
+    ["combobox", "Typeface of the interface"],
+    ["combobox", "Typeface of conversations"],
+  ],
+  language: [["radiogroup", "Language"]],
+  about: [
+    ["button", "Report a problem"],
+    ["link", /^Contact/],
+    ["link", /^Help/],
+    ["link", /^Community rules/],
+    ["link", /^Privacy policy/],
+    ["button", "Open-source licences"],
+    ["button", "Keyboard shortcuts"],
+    ["switch", "Developer mode"],
+  ],
+};
+
+for (const [window, viewport] of [
+  ["wide", { width: 1280, height: 800 }],
+  ["narrow", { width: 390, height: 800 }],
+] as const) {
+  test(`every setting stands on the page of its subject, on one page alone, in a ${window} window`, async ({ browser }) => {
+    test.setTimeout(150_000);
+    const ola = await register(`walkola${run()}`);
+    const a = await openPage(browser);
+    await a.setViewportSize(viewport);
+    await signIn(a, ola);
+    // The list: who is signed in, and the subjects in their order, each leading to its page.
+    const settings = await openSettings(a);
+    await expect(settings).toHaveAccessibleName("Settings");
+    await expect(settings.getByRole("heading", { name: "Settings" })).toBeVisible();
+    const list = settings.getByRole("navigation", { name: "Settings" });
+    await expect(list.locator("[data-testid^='settings-'] .list-row-headline")).toHaveText([ola.name, ...SETTINGS_PAGES.slice(1).map((page) => SUBJECTS[page])]);
+    await expect(list.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+    await expect(a).toHaveURL(/\/#settings$/);
+    if (window === "narrow") await expect(settingsPage(a)).toHaveCount(0);
+
+    for (const subject of SETTINGS_PAGES) {
+      const page = await openSettings(a, subject);
+      await expect(page).toHaveAccessibleName(SUBJECTS[subject]);
+      await expect(settings.getByRole("heading", { name: SUBJECTS[subject], exact: true }).first()).toBeVisible();
+      await expect(a).toHaveURL(new RegExp(`/#settings/${subject}$`));
+      if (window === "wide") {
+        await expect(list).toBeVisible();
+        await expect(list.locator("[aria-current='page']")).toHaveCount(1);
+        await expect(list.getByTestId(`settings-${subject}`)).toHaveAttribute("aria-current", "page");
+      } else {
+        await expect(list).toHaveCount(0);
+      }
+      for (const [role, name] of DIVISION[subject]) await expect(page.getByRole(role, { name, exact: true }), `${subject}: ${name}`).toHaveCount(1);
+      // And nothing that belongs on another.
+      for (const other of SETTINGS_PAGES) {
+        if (other === subject) continue;
+        for (const [role, name] of DIVISION[other]) expect(await page.getByRole(role, { name, exact: true }).count(), `${name}, of ${other}, on ${subject}`).toBe(0);
+      }
+    }
+    await settings.getByRole("button", { name: "Close" }).click();
+    await expect(settings).toHaveCount(0);
+    await expect(a).toHaveURL(/\/$/);
+  });
+}
+
+test("the browser's Back, a link and a reload keep to the settings' pages", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const ola = await register(`backola${run()}`);
+  await createPlainRoom(await apiToken(ola), "Kiln");
+  const a = await openPage(browser);
+  await a.setViewportSize({ width: 390, height: 800 });
+  await signIn(a, ola);
+  const settings = settingsDialog(a);
+  const list = settings.getByRole("navigation", { name: "Settings" });
+  const room = a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Kiln" });
+  await expect(room).toBeVisible();
+
+  // Narrow: a page goes back to the list, by the browser and by its own button, and with Escape;
+  // the list goes back to where one was.
+  await openSettings(a, "privacy");
+  await expect(settings.getByRole("heading", { name: "Privacy" })).toBeFocused();
+  await a.goBack();
+  await expect(list).toBeVisible();
+  await expect(a).toHaveURL(/\/#settings$/);
+  await openSettings(a, "about");
+  await settings.getByRole("button", { name: "Back to Settings" }).click();
+  await expect(list).toBeVisible();
+  await expect(a).toHaveURL(/\/#settings$/);
+  await openSettings(a, "language");
+  await a.keyboard.press("Escape");
+  await expect(list).toBeVisible();
+  await a.goBack();
+  await expect(settings).toHaveCount(0);
+  await expect(a).toHaveURL(/\/$/);
+  await expect(room).toBeVisible();
+  // And on again, to where one had been.
+  await a.goForward();
+  await expect(list).toBeVisible();
+  await settings.getByRole("button", { name: "Close" }).click();
+  await expect(settings).toHaveCount(0);
+  await expect(a).toHaveURL(/\/$/);
+
+  // A reload stays on the page; from there the way back is the list, and out of it the rooms.
+  await openSettings(a, "appearance");
+  await a.reload();
+  await expect(settingsPage(a, "appearance")).toBeVisible();
+  await settings.getByRole("button", { name: "Back to Settings" }).click();
+  await expect(list).toBeVisible();
+  await settings.getByRole("button", { name: "Close" }).click();
+  await expect(settings).toHaveCount(0);
+  await expect(a).toHaveURL(/\/$/);
+
+  // A link leads straight to a page, in a window that has the app open and in one of its own;
+  // Back leads out of the settings, to the rooms. One to a page that is not there is the list.
+  await a.evaluate(() => (location.hash = "#settings/notifications"));
+  await expect(settingsPage(a, "notifications")).toBeVisible();
+  await a.goBack();
+  await expect(settings).toHaveCount(0);
+  await expect(room).toBeVisible();
+  const other = await a.context().newPage();
+  opened.push(other);
+  await a.close();
+  await other.setViewportSize({ width: 1280, height: 800 });
+  await other.goto("/#settings/security");
+  await expect(settingsPage(other, "security")).toBeVisible({ timeout: 30_000 });
+  await other.goBack();
+  await expect(settingsDialog(other)).toHaveCount(0);
+  await expect(other.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await other.goto("/#settings/nothing-of-the-kind");
+  await expect(settingsDialog(other).getByRole("navigation", { name: "Settings" })).toBeVisible();
+
+  // Wide: the list stays, and each page is a step back.
+  await openSettings(other, "privacy");
+  await openSettings(other, "appearance");
+  await other.goBack();
+  await expect(settingsPage(other, "privacy")).toBeVisible();
+  // Closing leads past all of them.
+  await openSettings(other, "about");
+  await settingsDialog(other).getByRole("button", { name: "Close" }).click();
+  await expect(settingsDialog(other)).toHaveCount(0);
+  await expect(other).toHaveURL(/\/$/);
+  // From wide to narrow the page stays, with its way back.
+  await openSettings(other, "privacy");
+  await other.setViewportSize({ width: 390, height: 800 });
+  await expect(settingsPage(other, "privacy")).toBeVisible();
+  await settingsDialog(other).getByRole("button", { name: "Back to Settings" }).click();
+  await expect(settingsDialog(other).getByRole("navigation", { name: "Settings" })).toBeVisible();
+});
+
+test("the settings' list says what is urgent and how each subject stands", async ({ browser }) => {
+  const ola = await register(`urgeola${run()}`);
+  const a = await openPage(browser);
+  await a.setViewportSize({ width: 390, height: 800 });
+  await signIn(a, ola);
+  const settings = await openSettings(a);
+  const row = (subject: SettingsPage) => settings.getByTestId(`settings-${subject}`).locator(".list-row-supporting");
+  await expect(row("account")).toHaveText(ola.userId);
+  await expect(row("security")).toHaveText("No recovery key");
+  await expect(row("notifications")).toHaveText("Off");
+  await expect(row("appearance")).toHaveText("System");
+  await expect(row("language")).toHaveText("As the browser has it");
+  for (const subject of ["devices", "privacy", "conversations"] as const) await expect(row(subject)).toHaveCount(0);
+  await expect(settings.locator(".settings-silent")).toHaveCount(0);
+
+  // Recovery that is not set up, over the list: the way to its page, and gone once it is.
+  await settings.locator(".security-advice").getByRole("button", { name: "Set up recovery" }).click();
+  await settingsPage(a, "security").getByRole("button", { name: "Create recovery key" }).click();
+  await settings.getByRole("button", { name: "I have saved it" }).click();
+  await expect(settings).toHaveCount(0);
+  await openSettings(a);
+  await expect(row("security")).toHaveText("Verified");
+  await expect(settings.locator(".security-advice")).toHaveCount(0);
+
+  // Notifications that were asked for and that the browser blocks (as this one does): said, with
+  // the way to their page.
+  await a.evaluate(() => localStorage.setItem("smaltino.notify", "on"));
+  await a.reload();
+  const silent = settings.locator(".settings-silent");
+  await expect(silent).toContainText("Notifications do not arrive in this browser.");
+  await silent.getByRole("button", { name: "See why" }).click();
+  await expect(settingsPage(a, "notifications")).toBeVisible();
+
+  // What is chosen on a page is what its row says.
+  await (await openSettings(a, "appearance")).getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { name: "Dark" }).click();
+  await openSettings(a);
+  await expect(row("appearance")).toHaveText("Dark");
+});
+
+// No row of the settings' list is cut short, in any language, width or size of text: each name
+// and what it says of its page whole, within the row, and the dialog no wider than the window.
 for (const [code, locale] of [
   ["en", "en-US"],
   ["nl", "nl-NL"],
   ["es", "es-ES"],
 ] as const) {
-  test(`no tab of the account is cut short in ${code}, at any width or size of text`, async ({ browser }) => {
+  test(`no subject of the settings is cut short in ${code}, at any width or size of text`, async ({ browser }) => {
     test.setTimeout(120_000);
     const words = code === "en" ? {} : (JSON.parse(readFileSync(resolve(import.meta.dirname, `../src/i18n/${code}.json`), "utf8")) as Record<string, string>);
     const L = (english: string) => words[english] ?? english;
-    const tia = await register(`tabtia${run()}`);
+    const tia = await register(`subtia${run()}`);
     const context = await browser.newContext({ locale, reducedMotion: "reduce" });
     const a = await context.newPage();
     a.on("pageerror", (error) => pageErrors.push(error.message));
@@ -311,35 +538,31 @@ for (const [code, locale] of [
     await a.getByLabel(L("Password")).fill(tia.password);
     await a.getByRole("button", { name: L("Sign in") }).click();
     await expect(a.getByRole("navigation", { name: L("Rooms") })).toBeVisible();
-    await a.getByTitle(L("Account"), { exact: true }).click();
-    const tabs = a.getByRole("dialog").getByRole("tablist");
-    await expect(tabs.getByRole("tab")).toHaveText(["Profile", "Settings", "Security", "Devices"].map(L));
+    const settings = await openSettings(a);
+    await expect(settings.locator("[data-testid^='settings-'] .list-row-headline")).toHaveText([tia.name, ...SETTINGS_PAGES.slice(1).map((page) => L(SUBJECTS[page]))]);
     const cut: string[] = [];
     let measured = 0;
     for (const size of ["100%", "125%", "150%", "200%"]) {
       await a.evaluate((size) => document.documentElement.style.setProperty("font-size", size), size);
-      for (const width of [280, 320, 360, 393, 412, 480, 600, 1024]) {
+      for (const width of [320, 360, 393, 412, 480, 600, 1024, 1280]) {
         await a.setViewportSize({ width, height: 800 });
-        const found = await tabs.evaluate((row) => {
+        // (Beside the list a page is open; on a narrower window the list stands alone.)
+        if (!(await settings.locator(".settings-list").isVisible())) await openSettings(a);
+        const found = await settings.evaluate((dialog) => {
           const faults: string[] = [];
-          const range = document.createRange();
-          for (const tab of row.querySelectorAll<HTMLElement>('[role="tab"]')) {
-            const name = tab.textContent ?? "";
-            range.selectNodeContents(tab);
-            const drawn = range.getBoundingClientRect();
-            const box = tab.getBoundingClientRect();
-            const lines = new Set([...range.getClientRects()].map((line) => Math.round(line.top))).size;
-            if (lines !== 1) faults.push(`${name}: on ${lines} lines`);
-            if (drawn.left < box.left - 0.5 || drawn.right > box.right + 0.5) faults.push(`${name}: beyond its tab (${drawn.left}-${drawn.right} in ${box.left}-${box.right})`);
-            if (tab.scrollWidth > tab.clientWidth + 1) faults.push(`${name}: wider than its tab (${tab.scrollWidth} in ${tab.clientWidth})`);
+          for (const row of dialog.querySelectorAll<HTMLElement>(".settings-list [data-testid^='settings-']")) {
+            const name = row.dataset.testid;
+            for (const part of row.querySelectorAll<HTMLElement>(".list-row-headline, .list-row-supporting")) {
+              // (The account's address may be longer than a narrow list is wide.)
+              if (name === "settings-account" && !document.documentElement.hasAttribute("data-large-text")) continue;
+              if (part.scrollWidth > part.clientWidth + 1) faults.push(`${name}: "${part.textContent}" cut short (${part.scrollWidth} in ${part.clientWidth})`);
+            }
+            if (row.scrollWidth > row.clientWidth + 1) faults.push(`${name}: wider than its row`);
           }
-          // Every tab there to be scrolled to: the row as wide as all of them together. (Its
-          // right edge from the row's start, as the row's own scrolling counts it.)
-          const last = row.lastElementChild as HTMLElement | null;
-          if (last) {
-            const reach = last.getBoundingClientRect().right - row.getBoundingClientRect().left - row.clientLeft + row.scrollLeft;
-            if (reach > row.scrollWidth + 1) faults.push(`the last tab beyond what the row scrolls to (${reach} of ${row.scrollWidth})`);
+          for (const one of [dialog, ...dialog.querySelectorAll<HTMLElement>(".settings-panes, .settings-list, .settings-page")]) {
+            if (one.scrollWidth > one.clientWidth + 1) faults.push(`${one.className} scrolls sideways (${one.scrollWidth} in ${one.clientWidth})`);
           }
+          if (dialog.getBoundingClientRect().right > innerWidth + 0.5) faults.push("the dialog wider than the window");
           return faults;
         });
         measured++;
@@ -347,13 +570,7 @@ for (const [code, locale] of [
       }
     }
     expect(measured).toBe(32);
-    expect(cut, `tabs cut short in ${code}`).toEqual([]);
-    // At the narrowest and largest, the last tab scrolled into sight whole, and chosen.
-    const devices = tabs.getByRole("tab", { name: L("Devices") });
-    await devices.scrollIntoViewIfNeeded();
-    await expect(devices).toBeInViewport({ ratio: 1 });
-    await devices.click();
-    await expect(devices).toHaveAttribute("aria-selected", "true");
+    expect(cut, `cut short in ${code}`).toEqual([]);
   });
 }
 

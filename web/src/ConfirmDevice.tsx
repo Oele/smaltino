@@ -97,7 +97,7 @@ export function ConfirmDevice({
     body = (
       <>
         <Comparison client={client} verification={verification} verified={device === "verified"} />
-        {/* (In the account's dialog, closing it calls the comparison off.) */}
+        {/* (In the settings, closing it calls the comparison off.) */}
         {(verification.stage === "they_scanned" || verification.stage === "comparing") && (
           <Button kind="text" onClick={() => client.endVerification().catch((e) => setProblem(errorWords(e)))}>
             {t("Cancel")}

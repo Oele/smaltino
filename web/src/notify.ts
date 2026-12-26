@@ -48,6 +48,15 @@ export function notifyState(): NotifyState {
   return Notification.permission === "granted" && localStorage.getItem(KEY) === "on" ? "on" : "off";
 }
 
+/** Whether the user turned notifications on here, whatever the browser says of them since. */
+export function notificationsWanted(): boolean {
+  try {
+    return localStorage.getItem(KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
 const changes = new Set<() => void>();
 
 /** Calls `listener` when the user turns notifications on or off; the result stops that. */

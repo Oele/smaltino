@@ -19,7 +19,7 @@ type Listed = { core: Part[]; libraries: Part[]; material: Part[] };
 
 /**
  * A row that leads out of the app, to a page of its own in a tab of its own, as the About part
- * of the account's dialog has them (Security.tsx, LinkRow).
+ * of the settings has them (Security.tsx, LinkRow).
  */
 export function PageRow({ icon, label, value, href }: { icon: IconName; label: string; value: ReactNode; href: string }) {
   return (
