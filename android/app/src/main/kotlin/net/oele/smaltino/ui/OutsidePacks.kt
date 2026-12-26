@@ -27,12 +27,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.BringingListener
@@ -78,13 +79,16 @@ private const val TAKEN_AT_MOST = 1000
 /** How long a pack's name may be (the core's `NAME_CHARS`). */
 private const val PACK_NAME_LIMIT = 80
 
+/** Where asking and bringing go on: longer than the dialog, for a pack that is being written as it goes. */
+private val lasting = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
 /**
  * Asking and bringing, one thing at a time, how far the bringing is, and what went wrong with
- * the last. It goes on for as long as the dialog is there: whoever leaves it ends it (the
- * core's work with it: the bindings drop a call whose coroutine is cancelled), and nothing was
- * written then; but not once every picture is there, while the pack itself is [writing].
+ * the last. Whoever leaves the dialog, whichever way, ends it ([stop]; the core's work with
+ * it: the bindings drop a call whose coroutine is cancelled), and nothing was written then;
+ * but not once every picture is there, while the pack itself is [writing].
  */
-private class Asking(private val scope: CoroutineScope) {
+private class Asking {
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
@@ -98,7 +102,8 @@ private class Asking(private val scope: CoroutineScope) {
     /** Which attempt it is: one that was left says nothing any more. */
     private var turn = 0
 
-    fun attempt(what: suspend (BringingListener) -> Unit) {
+    /** What [what] gives back is done on the main thread, and only if it was not left meanwhile. */
+    fun attempt(what: suspend (BringingListener) -> () -> Unit) {
         if (busy) return
         over()
         busy = true
@@ -106,25 +111,27 @@ private class Asking(private val scope: CoroutineScope) {
         val told = object : BringingListener {
             override fun onProgress(progress: Bringing) = onMain { if (turn == mine) this@Asking.progress = progress }
         }
-        going = scope.launch {
-            val failed = try {
+        going = lasting.launch {
+            val done = try {
                 what(told)
-                null
             } catch (e: ClientException) {
-                errorWords(e)
+                val words = errorWords(e)
+                fun() {
+                    problem = words
+                }
             }
             backOnMain {
                 if (turn == mine) {
                     over()
-                    problem = failed
+                    done()
                 }
             }
         }
     }
 
-    /** Ends what goes on, and forgets what went wrong. */
+    /** Ends what goes on (not a pack that is being written), and forgets what went wrong. */
     fun stop() {
-        going?.cancel()
+        if (!writing) going?.cancel()
         over()
     }
 
@@ -139,6 +146,13 @@ private class Asking(private val scope: CoroutineScope) {
     fun forget() {
         problem = null
     }
+}
+
+@Composable
+private fun rememberAsking(): Asking {
+    val asking = remember { Asking() }
+    DisposableEffect(asking) { onDispose { asking.stop() } }
+    return asking
 }
 
 /** A picture that the core fetches from outside; an empty place until it has come, or where it does not. */
@@ -348,8 +362,7 @@ private fun ShowOutside(
 /** The emoji of a Mastodon server: asked by its name, looked through, and some or all of them taken along. */
 @Composable
 internal fun ServerEmojiDialog(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val asking = remember { Asking(scope) }
+    val asking = rememberAsking()
     var typed by rememberSaveable { mutableStateOf("") }
     // The server that is meant, as the core reads it: named before it is asked.
     val server = remember(client, typed) { client.emojiServer(typed) }
@@ -378,7 +391,7 @@ internal fun ServerEmojiDialog(client: Client, roomId: String, onAdded: () -> Un
                 val asked = typed
                 asking.attempt {
                     val told = client.serverEmoji(asked)
-                    backOnMain { list = told }
+                    return@attempt { list = told }
                 }
             },
             onDismiss = onDismiss,
@@ -448,7 +461,7 @@ private fun ChooseServerEmoji(
             val name = target.title
             asking.attempt { told ->
                 val done = client.bringServerEmoji(room, name, list.server, emoji, told, Stopper())
-                backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
+                return@attempt { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
         onDismiss = onDismiss,
@@ -517,8 +530,7 @@ private fun ServerEmojiTile(client: Client, emoji: ServerEmoji, chosen: Boolean,
 /** A sticker pack of Signal's, by the link that shares it: shown first, and made a pack here once that is wanted. */
 @Composable
 internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val asking = remember { Asking(scope) }
+    val asking = rememberAsking()
     var link by rememberSaveable { mutableStateOf("") }
     // What came, with the link it was asked by: the field may say another by then.
     var pack by remember { mutableStateOf<Pair<SignalPack, String>?>(null) }
@@ -544,7 +556,7 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
                 val asked = link
                 asking.attempt {
                     val told = client.signalPack(asked)
-                    backOnMain { pack = told to asked }
+                    return@attempt { pack = told to asked }
                 }
             },
             onDismiss = onDismiss,
@@ -578,7 +590,7 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
             val called = target.title
             asking.attempt { told ->
                 val done = client.bringSignalPack(room, called, from, told, Stopper())
-                backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
+                return@attempt { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
         onDismiss = onDismiss,
