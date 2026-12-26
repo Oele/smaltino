@@ -352,6 +352,10 @@ instrument() {
     # (One that died since the last run, between runs, is started again first.)
     alive || revive || true
     "$adb" shell 'pm clear net.oele.smaltino; pm clear net.oele.smaltino.test' > /dev/null || true
+    # (What a test that was cut off had set on the device, it never set back: large text, another
+    # screen. The rest found the buttons of the bar under "More", 2026-12-26.)
+    [ -z "${SMALTINO_ANDROID_RERUN:-}" ] \
+        || "$adb" shell 'settings put system font_scale 1.0; wm size reset; wm density reset' > /dev/null || true
     # The device's log from here on: what the app said, and how it died if it did.
     "$adb" logcat -T 1 > "$kept/$name.logcat.txt" 2> /dev/null &
     logcat=$!
