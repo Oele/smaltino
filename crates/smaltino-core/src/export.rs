@@ -102,7 +102,7 @@ impl App {
         // (`timeline::build`).
         let builder = room.timeline_builder().event_filter(move |event, rules| {
             (default_event_filter(event, rules)
-                || timeline::effect_message(event)
+                || timeline::left_out_message(event)
                 || (invitations && timeline::call_invitation(event)))
                 && ignored.shows(event)
         });
@@ -153,7 +153,8 @@ impl App {
                     .event_filter({
                         let ignored = self.ignored.clone();
                         move |event, rules| {
-                            (default_event_filter(event, rules) || timeline::effect_message(event))
+                            (default_event_filter(event, rules)
+                                || timeline::left_out_message(event))
                                 && ignored.shows(event)
                         }
                     })

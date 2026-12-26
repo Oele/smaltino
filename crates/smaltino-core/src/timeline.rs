@@ -754,10 +754,10 @@ pub(crate) fn call_invitation(event: &matrix_sdk::ruma::events::AnySyncTimelineE
         if message.event_type().to_string() == crate::rings::INVITE_TYPE)
 }
 
-/// Whether an event is one of Element's messages for an effect. The SDK leaves out the
-/// messages of types it does not know, and these are words to be read, as an ordinary
-/// message. (Not an edit of one: that changes the message it edits.)
-pub(crate) fn effect_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEvent) -> bool {
+/// Whether an event is a message of a type that the SDK does not know, and so leaves out,
+/// but this client shows: one of Element's for an effect, which is words to be read as an
+/// ordinary message, or a gallery. (Not an edit of one: that changes the message it edits.)
+pub(crate) fn left_out_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEvent) -> bool {
     use matrix_sdk::ruma::events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
         room::message::Relation,
@@ -768,10 +768,10 @@ pub(crate) fn effect_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEv
     else {
         return false;
     };
+    let msgtype = message.content.msgtype.msgtype();
     !matches!(message.content.relates_to, Some(Relation::Replacement(_)))
-        && EFFECT_TYPES
-            .iter()
-            .any(|(name, _)| *name == message.content.msgtype.msgtype())
+        && (GALLERY_TYPES.contains(&msgtype)
+            || EFFECT_TYPES.iter().any(|(name, _)| *name == msgtype))
 }
 
 /// The effect an item of the timeline asks for: only a message can.
@@ -1229,16 +1229,18 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
     }
 }
 
+/// The type of a gallery: the name it has until it is part of Matrix, and that one.
+const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
+
 /// How many files of one gallery are shown.
 const GALLERY_SHOWN: usize = 100;
 
-/// Several files sent as one message (MSC4274, under the name it has until it is part of
-/// Matrix, or that one), read here from the message as it is: ruma reads it only with a feature
-/// that changes what the SDK keeps of what is being sent. Each file is written as a message with
-/// that file alone is, but for the name of its type. None of a file that cannot be read, or is of
-/// a kind this client does not know.
+/// Several files sent as one message (MSC4274), read here from the message as it is: ruma reads
+/// it only with a feature that changes what the SDK keeps of what is being sent. Each file is
+/// written as a message with that file alone is, but for the name of its type. None of a file
+/// that cannot be read, or is of a kind this client does not know.
 fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
-    if !matches!(other.msgtype(), "dm.filament.gallery" | "m.gallery") {
+    if !GALLERY_TYPES.contains(&other.msgtype()) {
         return None;
     }
     let content = other.data();
@@ -3870,7 +3872,7 @@ async fn build(
             // (Not an ignored person's, whatever the server sends: see `ignored`.)
             .event_filter(move |event, rules| {
                 (default_event_filter(event, rules)
-                    || effect_message(event)
+                    || left_out_message(event)
                     || (invitations && call_invitation(event)))
                     && ignored.shows(event)
             })
@@ -5133,6 +5135,31 @@ mod tests {
             "msgtype": "m.gallery", "body": "x", "itemtypes": [],
         }));
         assert!(matches!(empty, EventBody::Unsupported { .. }));
+    }
+
+    /// The SDK's filter leaves out the messages of types it does not know: a gallery and
+    /// Element's effects come into the conversation all the same, and an edit of one does not.
+    #[test]
+    fn messages_the_sdk_does_not_know_are_let_in() {
+        let let_in = |content: serde_json::Value| {
+            super::left_out_message(
+                &serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message", "event_id": "$one", "sender": "@ann:example.org",
+                    "origin_server_ts": 1, "content": content,
+                }))
+                .unwrap(),
+            )
+        };
+        let of = |msgtype: &str| serde_json::json!({ "msgtype": msgtype, "body": "x" });
+        for known in ["dm.filament.gallery", "m.gallery", "nic.custom.confetti"] {
+            assert!(let_in(of(known)), "{known}");
+            let mut edit = of(known);
+            edit["m.new_content"] = of(known);
+            edit["m.relates_to"] =
+                serde_json::json!({ "rel_type": "m.replace", "event_id": "$before" });
+            assert!(!let_in(edit), "an edit of {known}");
+        }
+        assert!(!let_in(of("org.example.smell")));
     }
 
     fn emoji(name: &str) -> PackImage {
