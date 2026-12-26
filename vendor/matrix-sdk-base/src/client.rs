@@ -15,7 +15,8 @@
 //
 // Changed for smaltino to persist a restored membership under the state-store lock, to
 // take over the user's own change of what rooms are direct before a sync brings it, and to
-// keep nobody waiting for good who holds the OlmMachine while it is made anew.
+// keep nobody waiting for good who holds the OlmMachine while it is made anew. The new one
+// takes over the requests to verify that wait.
 // See vendor/README.md and vendor/matrix-sdk-base.patch.
 
 #[cfg(feature = "unstable-msc4536")]
@@ -479,6 +480,10 @@ impl BaseClient {
                 Err(_) => sleep(Duration::from_millis(20)).await,
             }
         };
+        // The requests to verify that wait are in memory alone.
+        if let Some(previous) = current.as_ref() {
+            olm_machine.take_over_verification_requests(previous);
+        }
         *current = Some(olm_machine);
         drop(current);
 

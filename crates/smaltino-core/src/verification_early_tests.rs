@@ -3,17 +3,22 @@
 //! the test hands each what the other published and said. With a server and all of the core, in
 //! `tests/early_request/`.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use matrix_sdk::ruma::{
-    MilliSecondsSinceUnixEpoch, OwnedDeviceId, TransactionId, UserId,
-    api::client::{keys::get_keys, sync::sync_events::DeviceLists},
-    events::{AnyMessageLikeEvent, AnyToDeviceEvent},
+    EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, RoomId, TransactionId, UserId,
+    api::client::{keys::get_keys, message::send_message_event, sync::sync_events::DeviceLists},
+    events::{
+        AnyMessageLikeEvent, AnyToDeviceEvent, MessageLikeEventContent,
+        key::verification::{VerificationMethod, cancel::CancelCode},
+    },
     serde::Raw,
 };
 use matrix_sdk_crypto::{
-    DecryptionSettings, EncryptionSyncChanges, OlmMachine, TrustRequirement, VerificationRequest,
-    VerificationRequestState, types::requests::AnyOutgoingRequest,
+    DecryptionSettings, EncryptionSyncChanges, OlmMachine, OlmMachineBuilder, TrustRequirement,
+    UserIdentity, Verification, VerificationRequest, VerificationRequestState,
+    store::MemoryStore,
+    types::requests::{AnyOutgoingRequest, OutgoingVerificationRequest, RoomMessageRequest},
 };
 use serde_json::json;
 
@@ -391,4 +396,260 @@ async fn what_ended_is_not_forgotten_for_what_never_was() {
     }
     hears(&ben, &first).await;
     assert!(request(&ben, ADA, "$first").is_none());
+}
+
+/// The ID of a request in a room is known to all who are there, and anybody can ask Ben directly
+/// under that very ID. His answer on another device is for the one in the room all the same.
+#[tokio::test]
+async fn an_answer_on_another_device_is_for_the_request_of_that_room() {
+    let (ada, eve) = (device(ADA, "STUDIO").await, device(EVE, "ATTIC").await);
+    let ben = device(BEN, "NEW").await;
+    learns(&ben, &eve).await;
+    hears(&ben, &asks(ADA, "STUDIO", "$first", ago(5))).await;
+    syncs(&ben, vec![asks_directly(EVE, "ATTIC", "$first", ago(4))]).await;
+    assert!(waits(&ben, ADA, "$first").await && is_open(&ben, EVE, "$first"));
+    hears(&ben, &follows("ready", BEN, "$first")).await;
+    assert!(!waits(&ben, ADA, "$first").await, "answered, and waits on");
+    assert!(is_open(&ben, EVE, "$first"), "hers was not answered");
+    learns(&ben, &ada).await;
+    assert!(request(&ben, ADA, "$first").is_none());
+
+    // The same once hers has ended and was tidied away.
+    request(&ben, EVE, "$first").unwrap().cancel();
+    let ben = device(BEN, "NEW").await;
+    learns(&ben, &eve).await;
+    syncs(&ben, vec![asks_directly(EVE, "ATTIC", "$first", ago(4))]).await;
+    request(&ben, EVE, "$first").unwrap().cancel();
+    syncs(&ben, Vec::new()).await;
+    hears(&ben, &asks(ADA, "STUDIO", "$first", ago(5))).await;
+    hears(&ben, &follows("ready", BEN, "$first")).await;
+    assert!(!waits(&ben, ADA, "$first").await, "answered, and waits on");
+}
+
+/// However many requests somebody has made and ended, what has ended of others is known.
+#[tokio::test]
+async fn what_ended_is_not_forgotten_for_the_requests_of_somebody_else() {
+    let (ada, eve) = (device(ADA, "STUDIO").await, device(EVE, "ATTIC").await);
+    let ben = device(BEN, "NEW").await;
+    learns(&ben, &ada).await;
+    learns(&ben, &eve).await;
+    let first = asks(ADA, "STUDIO", "$first", ago(5));
+    hears(&ben, &first).await;
+    request(&ben, ADA, "$first").unwrap().cancel();
+    syncs(&ben, Vec::new()).await;
+    let sent = ago(3);
+    let hers = (0..200).map(|n| asks_directly(EVE, "ATTIC", &format!("eve{n}"), sent));
+    syncs(&ben, hers.collect()).await;
+    syncs(&ben, Vec::new()).await;
+    hears(&ben, &first).await;
+    assert!(request(&ben, ADA, "$first").is_none(), "open again");
+}
+
+/// The device becomes known without an answer about keys here (another process on the same store
+/// had it), and its next request is taken up and declined: the first one, which waited, is not
+/// taken up after it.
+#[tokio::test]
+async fn a_request_that_waited_does_not_come_up_after_a_later_one() {
+    let ada = device(ADA, "STUDIO").await;
+    let store = Arc::new(MemoryStore::new());
+    let (user, id) = (
+        <&UserId>::try_from(BEN).unwrap(),
+        OwnedDeviceId::from("NEW"),
+    );
+    let on_the_store = async || {
+        let builder = OlmMachineBuilder::new(user, &id).with_crypto_store(store.clone());
+        builder.build().await.unwrap()
+    };
+    let (ben, other) = (on_the_store().await, on_the_store().await);
+    hears(&ben, &asks(ADA, "STUDIO", "$first", ago(5))).await;
+    learns(&other, &ada).await;
+    hears(&ben, &asks(ADA, "STUDIO", "$second", ago(2))).await;
+    assert!(is_open(&ben, ADA, "$second"));
+    request(&ben, ADA, "$second").unwrap().cancel();
+    syncs(&ben, Vec::new()).await;
+    assert!(!waits(&ben, ADA, "$first").await);
+    assert!(request(&ben, ADA, "$first").is_none(), "taken up after all");
+}
+
+/// The cancellations that `here` has to send, by the request they are of.
+async fn calling_off(here: &OlmMachine) -> Vec<String> {
+    let mut called_off = Vec::new();
+    for out in here.outgoing_requests().await.unwrap() {
+        let content = match out.request() {
+            AnyOutgoingRequest::RoomMessage(r) => serde_json::to_value(&r.content).unwrap(),
+            AnyOutgoingRequest::ToDeviceRequest(r) => {
+                let to = r
+                    .messages
+                    .values()
+                    .flat_map(|devices| devices.values())
+                    .next();
+                serde_json::from_str(to.unwrap().json().get()).unwrap()
+            }
+            _ => continue,
+        };
+        assert!(content["code"].is_string(), "not a cancellation: {content}");
+        let of = [
+            &content["m.relates_to"]["event_id"],
+            &content["transaction_id"],
+        ];
+        called_off.push(of.iter().find_map(|of| of.as_str()).unwrap().to_owned());
+    }
+    called_off
+}
+
+/// A request that is left out for the one going on is called off, as one that comes in its midst
+/// is: whoever asked would wait ten minutes for nothing. The one going on is not.
+#[tokio::test]
+async fn who_is_left_out_is_told() {
+    let (studio, kitchen) = (device(ADA, "STUDIO").await, device(ADA, "KITCHEN").await);
+    for directly in [false, true] {
+        let ben = device(BEN, "NEW").await;
+        if directly {
+            syncs(&ben, vec![asks_directly(ADA, "KITCHEN", "$waited", ago(5))]).await;
+        } else {
+            hears(&ben, &asks(ADA, "KITCHEN", "$waited", ago(5))).await;
+        }
+        learns(&ben, &studio).await;
+        hears(&ben, &asks(ADA, "STUDIO", "$going", ago(2))).await;
+        assert_eq!(calling_off(&ben).await, [""; 0]);
+        learns(&ben, &kitchen).await;
+        assert_eq!(calling_off(&ben).await, ["$waited"], "directly: {directly}");
+        assert!(is_open(&ben, ADA, "$going"));
+        assert!(request(&ben, ADA, "$waited").is_none());
+    }
+}
+
+/// A request that is here, and is answered or declined on another device of Ben's: it is over on
+/// this one too, with nothing to say to anybody; and it is not in the way of the next one.
+#[tokio::test]
+async fn a_request_answered_on_another_device_is_over_on_this_one() {
+    let (ada, eve) = (device(ADA, "STUDIO").await, device(EVE, "ATTIC").await);
+    for kind in ["ready", "cancel"] {
+        let ben = device(BEN, "NEW").await;
+        learns(&ben, &ada).await;
+        learns(&ben, &eve).await;
+        hears(&ben, &asks(ADA, "STUDIO", "$first", ago(3))).await;
+        let first = request(&ben, ADA, "$first").unwrap();
+        hears(&ben, &follows(kind, EVE, "$first")).await;
+        assert!(is_open(&ben, ADA, "$first"), "{kind} of somebody else");
+        hears(&ben, &follows(kind, BEN, "$first")).await;
+        let VerificationRequestState::Cancelled(info) = first.state() else {
+            panic!("{kind}: still {:?}", first.state());
+        };
+        assert_eq!(*info.cancel_code(), CancelCode::Accepted, "{kind}");
+        assert!(!info.cancelled_by_us(), "{kind}");
+        assert!(calling_off(&ben).await.is_empty(), "{kind}");
+        hears(&ben, &asks(ADA, "STUDIO", "$second", ago(1))).await;
+        assert!(is_open(&ben, ADA, "$second"), "after {kind}");
+    }
+
+    // One that is answered here goes on, whatever this device hears of its own words.
+    let ben = device(BEN, "NEW").await;
+    learns(&ben, &ada).await;
+    hears(&ben, &asks(ADA, "STUDIO", "$first", ago(3))).await;
+    let first = request(&ben, ADA, "$first").unwrap();
+    first.accept().unwrap();
+    hears(&ben, &follows("ready", BEN, "$first")).await;
+    assert!(first.is_ready());
+}
+
+/// Has `here` learn of `other` and its user's identity, both made for this.
+async fn learns_who_it_is(here: &OlmMachine, other: &OlmMachine) {
+    let made = other.bootstrap_cross_signing(false).await.unwrap();
+    let published = other.outgoing_requests().await.unwrap();
+    let keys = made.upload_keys_req.iter().chain(&published);
+    let mut keys = keys.filter_map(|request| match request.request() {
+        AnyOutgoingRequest::KeysUpload(upload) => upload.device_keys.clone(),
+        _ => None,
+    });
+    let keys = keys.next_back().expect("the keys of a new device");
+    let user = other.user_id().to_owned();
+    let signing = made.upload_signing_keys_req;
+    let mut answer = get_keys::v3::Response::new();
+    let devices = BTreeMap::from([(other.device_id().to_owned(), keys)]);
+    answer.device_keys.insert(user.clone(), devices);
+    let key = signing.master_key.unwrap().to_raw();
+    answer.master_keys.insert(user.clone(), key);
+    let key = signing.self_signing_key.unwrap().to_raw();
+    answer.self_signing_keys.insert(user, key);
+    here.mark_request_as_sent(&TransactionId::new(), &answer)
+        .await
+        .unwrap();
+}
+
+/// Has `to` hear what `from` sends in the room.
+async fn says(from: &OlmMachine, to: &OlmMachine, said: &RoomMessageRequest) {
+    let content = serde_json::to_value(&said.content).unwrap();
+    let kind = said.content.event_type().to_string();
+    let id = format!("${}", said.txn_id);
+    let sender = from.user_id().as_str();
+    hears(to, &message(&kind, sender, &id, ago(0), &content)).await;
+}
+
+async fn says_at_once(from: &OlmMachine, to: &OlmMachine, said: OutgoingVerificationRequest) {
+    let OutgoingVerificationRequest::InRoom(said) = said else {
+        panic!("not in the room: {said:?}");
+    };
+    says(from, to, &said).await;
+}
+
+/// Has the two hear what the other's machine has queued for the room, until there is nothing.
+async fn talk(one: &OlmMachine, two: &OlmMachine) {
+    let mut quiet = false;
+    while !quiet {
+        quiet = true;
+        for (from, to) in [(one, two), (two, one)] {
+            for out in from.outgoing_requests().await.unwrap() {
+                let AnyOutgoingRequest::RoomMessage(said) = out.request() else {
+                    continue;
+                };
+                quiet = false;
+                let id = EventId::parse(format!("${}", said.txn_id)).unwrap();
+                let sent = send_message_event::v3::Response::new(id);
+                from.mark_request_as_sent(out.request_id(), &sent)
+                    .await
+                    .unwrap();
+                says(from, to, said).await;
+            }
+        }
+    }
+}
+
+/// Two verifications of the same two people, one right behind the other: the first one, done and
+/// not tidied away yet (the encryption sync does that), does not end the second.
+#[tokio::test]
+async fn two_verifications_in_a_row_are_both_done() {
+    let (ada, ben) = (device(ADA, "STUDIO").await, device(BEN, "NEW").await);
+    learns_who_it_is(&ada, &ben).await;
+    learns_who_it_is(&ben, &ada).await;
+    let emoji = || vec![VerificationMethod::SasV1];
+    let room = <&RoomId>::try_from("!studio:example.org").unwrap();
+    for (id, sent) in [("$first", ago(9)), ("$second", ago(3))] {
+        let who = ada.get_identity(ben.user_id(), None).await.unwrap();
+        let Some(UserIdentity::Other(who)) = who else {
+            panic!("no identity");
+        };
+        let event = <&EventId>::try_from(id).unwrap();
+        let asked = who.request_verification(room, event, Some(emoji()));
+        hears(&ben, &asks(ADA, "STUDIO", id, sent)).await;
+        assert!(is_open(&ben, ADA, id), "{id}");
+        let got = request(&ben, ADA, id).unwrap();
+        says_at_once(&ben, &ada, got.accept_with_methods(emoji()).unwrap()).await;
+        let (hers, start) = asked.start_sas().await.unwrap().expect("a comparison");
+        says_at_once(&ada, &ben, start).await;
+        let Some(Verification::SasV1(his)) = ben.get_verification(ada.user_id(), id) else {
+            panic!("no comparison");
+        };
+        assert!(!his.is_cancelled(), "{id}: {:?}", his.cancel_info());
+        says_at_once(&ben, &ada, his.accept().unwrap()).await;
+        talk(&ada, &ben).await;
+        for (sas, from, to) in [(&hers, &ada, &ben), (&*his, &ben, &ada)] {
+            for said in sas.confirm().await.unwrap().0 {
+                says_at_once(from, to, said).await;
+            }
+        }
+        talk(&ada, &ben).await;
+        assert!(asked.is_done() && got.is_done(), "{id}");
+        assert!(hers.is_done() && his.is_done(), "{id}");
+    }
 }

@@ -16,7 +16,8 @@
 // `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
 // goes into the changes it is stored with as soon as its message is
 // decrypted. And on 2026-12-26: requests to verify that waited for the keys of
-// their device are taken up when keys come in. See vendor/README.md and
+// their device are taken up when keys come in, and handed over to a machine
+// that comes in the place of this one. See vendor/README.md and
 // vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 #[cfg(feature = "experimental-encrypted-state-events")]
@@ -1650,6 +1651,15 @@ impl OlmMachine {
         flow_id: impl AsRef<str>,
     ) -> StoreResult<bool> {
         self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
+    }
+
+    /// (smaltino) Takes over the requests to verify that wait in `previous`, in
+    /// whose place this machine comes, and what that one remembers of requests
+    /// that are over. To be called with nobody at work with either.
+    pub fn take_over_verification_requests(&self, previous: &OlmMachine) {
+        self.inner
+            .verification_machine
+            .take_over_requests(&previous.inner.verification_machine);
     }
 
     /// Get all the verification requests of a given user.

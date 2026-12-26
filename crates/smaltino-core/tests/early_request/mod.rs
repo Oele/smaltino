@@ -559,62 +559,145 @@ async fn a_request_called_off_while_the_device_was_away_does_not_come_up() {
         .await;
 }
 
+/// Ada and Ben in a conversation, each on a device that can vouch for people, and neither
+/// verified; and the recovery key of Ben, for a second device of his.
+struct Friends {
+    ada: App,
+    ben: App,
+    ben_name: String,
+    ben_id: OwnedUserId,
+    recovery: String,
+    room: String,
+    _kept: [RoomListHandle; 2],
+}
+
+impl Friends {
+    async fn new(lab: &str, dir: &tempfile::TempDir, names: [&str; 2]) -> Self {
+        let run = common::run();
+        let [ada_name, ben_name] = names.map(|name| format!("{name}{run}"));
+        register(lab, &ada_name, ADAS).await;
+        let ben_id = register(lab, &ben_name, BENS).await;
+        let store = store_in(dir);
+        let (ada, ada_sub, _ada_rooms) = syncing(&store, lab, &ada_name, ADAS).await;
+        let (ben, ben_sub, mut ben_rooms) = syncing(&store, lab, &ben_name, BENS).await;
+        for app in [&ada, &ben] {
+            let (_sub, mut state) = security(app);
+            wait_for(&mut state, "the device trusted", is_trusted).await;
+        }
+        let recovery = ben.new_recovery_key().await.unwrap();
+        let room = ada.start_direct_chat(ben_id.as_str()).await.unwrap();
+        wait_for(&mut ben_rooms, "the invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        ben.join_room(&room).await.unwrap();
+        wait_until_known(&ada, &ben).await;
+        wait_until_known(&ben, &ada).await;
+        Self {
+            ada,
+            ben,
+            ben_name,
+            ben_id,
+            recovery,
+            room,
+            _kept: [ada_sub, ben_sub],
+        }
+    }
+
+    /// Ben signs in on another device, which has the conversation by then.
+    async fn another_device(&self, lab: &str, dir: &tempfile::TempDir) -> (App, RoomListHandle) {
+        let (new, sub, mut rooms) = syncing(&store_in(dir), lab, &self.ben_name, BENS).await;
+        wait_for(&mut rooms, "the conversation, on the new device", |rooms| {
+            find(rooms, &self.room).map(|_| ())
+        })
+        .await;
+        (new, sub)
+    }
+}
+
 /// A verification that went on on another device of the user's does not come up on one that signs
 /// in after it, where all of it is read late: its keys come from the backup.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_verification_done_on_another_device_does_not_come_up() {
     let Some(lab) = lab_url() else { return };
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
-    let run = common::run();
-    let (ada_name, ben_name) = (format!("oldada{run}"), format!("oldben{run}"));
-    register(&lab, &ada_name, ADAS).await;
-    let ben_id = register(&lab, &ben_name, BENS).await;
-    let store = store_in(&dirs[0]);
-    let (ada, _ada_sub, _ada_rooms) = syncing(&store, &lab, &ada_name, ADAS).await;
-    let (old, _old_sub, mut old_rooms) = syncing(&store, &lab, &ben_name, BENS).await;
-    for app in [&ada, &old] {
-        let (_sub, mut state) = security(app);
-        wait_for(&mut state, "the device trusted", is_trusted).await;
-    }
-    let recovery = old.new_recovery_key().await.unwrap();
-    let room = ada.start_direct_chat(ben_id.as_str()).await.unwrap();
-    wait_for(&mut old_rooms, "the invitation", |rooms| {
-        find(rooms, &room).map(|_| ())
-    })
-    .await;
-    old.join_room(&room).await.unwrap();
-    wait_until_known(&ada, &old).await;
-    wait_until_known(&old, &ada).await;
-    let (_ada_sub_stage, mut ada_stage) = verification(&ada);
-    let (_old_sub_stage, mut old_stage) = verification(&old);
-    ada.request_verification_of_person(ben_id.as_str())
+    let friends = Friends::new(&lab, &dirs[0], ["oldada", "oldben"]).await;
+    let (ada, old, room) = (&friends.ada, &friends.ben, &friends.room);
+    let (_ada_sub_stage, mut ada_stage) = verification(ada);
+    let (_old_sub_stage, mut old_stage) = verification(old);
+    ada.request_verification_of_person(friends.ben_id.as_str())
         .await
         .unwrap();
-    verify((&ada, &mut ada_stage), (&old, &mut old_stage)).await;
+    verify((ada, &mut ada_stage), (old, &mut old_stage)).await;
     let started = std::time::Instant::now();
-    while backed_up_sessions(&lab, &token(&old), &room).await < 2 {
+    while backed_up_sessions(&lab, &token(old), room).await < 2 {
         assert!(started.elapsed() < TIMEOUT, "the keys in the backup");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let (new, _new_sub, mut new_rooms) = syncing(&store_in(&dirs[1]), &lab, &ben_name, BENS).await;
+    let (new, _new_sub) = friends.another_device(&lab, &dirs[1]).await;
     let (on_stage, saw) = collecting::<Verification>();
     let _seeing = new.subscribe_verification(on_stage);
-    wait_for(
-        &mut new_rooms,
-        "the conversation, on the new device",
-        |rooms| find(rooms, &room).map(|_| ()),
-    )
-    .await;
     let (on_items, mut items) = channel::<Vec<TimelineItem>>();
-    let _timeline = new.open_timeline(&room, on_items).await.unwrap();
-    new.recover(&recovery).await.unwrap();
+    let _timeline = new.open_timeline(room, on_items).await.unwrap();
+    new.recover(&friends.recovery).await.unwrap();
     wait_for(&mut items, "the request, readable", |items| {
         (requests(items).len() == 1).then_some(())
     })
     .await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(saw.borrow().clone(), [Verification::Idle]);
+}
+
+/// A request comes up on both devices of the one who is asked. Answered on one of them, it is over
+/// on the other too, which says so as it does for a device of one's own; and the verification goes
+/// on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_answered_on_one_device_is_over_on_the_other() {
+    let Some(lab) = lab_url() else { return };
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let friends = Friends::new(&lab, &dirs[0], ["bothada", "bothben"]).await;
+    let (ada, old) = (&friends.ada, &friends.ben);
+    let (new, _new_sub) = friends.another_device(&lab, &dirs[1]).await;
+    new.recover(&friends.recovery).await.unwrap();
+    let (_sub, mut state) = security(&new);
+    wait_for(&mut state, "the new device trusted", is_trusted).await;
+    // (Nothing has had the new one ask for Ada's devices yet.)
+    let ada_id = ada.client().user_id().unwrap().to_owned();
+    let encryption = new.client().encryption();
+    encryption.request_user_identity(&ada_id).await.unwrap();
+    wait_until_known(ada, &new).await;
+    wait_until_known(&new, ada).await;
+    wait_until_known(&new, old).await;
+
+    let (_ada_sub, mut ada_stage) = verification(ada);
+    let (_old_sub, mut old_stage) = verification(old);
+    let (_new_sub, mut new_stage) = verification(&new);
+    ada.request_verification_of_person(friends.ben_id.as_str())
+        .await
+        .unwrap();
+    for stage in [&mut old_stage, &mut new_stage] {
+        wait_for(stage, "the request, on both devices", |stage| {
+            matches!(stage, Verification::Requested { is_self: false, .. }).then_some(())
+        })
+        .await;
+    }
+    verify((ada, &mut ada_stage), (old, &mut old_stage)).await;
+    let reason = wait_for(
+        &mut new_stage,
+        "over on the other device",
+        |stage| match stage {
+            Verification::Cancelled {
+                reason,
+                by_us: false,
+            } => Some(reason.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    assert_eq!(reason, "Another device has answered");
+    new.end_verification().await;
+    assert_eq!(*ada_stage.borrow(), Verification::Done);
 }
 
 /// A third person in the room knows the ID of the request too. What they say of it, read late,

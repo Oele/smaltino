@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Changed for smaltino on 2026-12-26: a verification that is done does not have the next one
+// cancelled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino
+// repository.
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use as_variant::as_variant;
@@ -87,7 +91,8 @@ impl VerificationCache {
         // this user if someone tries to have two verifications going on at
         // once.
         for old_verification in user_verifications.values() {
-            if !old_verification.is_cancelled() {
+            // (smaltino) Nor one that is done and was not removed yet.
+            if !old_verification.is_cancelled() && !old_verification.is_done() {
                 warn!(
                     user_id = ?verification.other_user(),
                     old_flow_id = old_verification.flow_id(),

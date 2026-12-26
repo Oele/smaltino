@@ -205,7 +205,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
 diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 --- a/src/machine/mod.rs
 +++ b/src/machine/mod.rs
-@@ -11,6 +11,13 @@
+@@ -11,6 +11,14 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -214,12 +214,13 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +// `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
 +// goes into the changes it is stored with as soon as its message is
 +// decrypted. And on 2026-12-26: requests to verify that waited for the keys of
-+// their device are taken up when keys come in. See vendor/README.md and
++// their device are taken up when keys come in, and handed over to a machine
++// that comes in the place of this one. See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  #[cfg(feature = "experimental-encrypted-state-events")]
  use std::borrow::Borrow;
-@@ -617,6 +624,16 @@
+@@ -617,6 +625,16 @@
          self.inner.key_request_machine.set_room_key_requests_enabled(enable)
      }
  
@@ -236,7 +237,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      /// Query whether we should send outgoing `m.room_key_request`s on
      /// decryption failure.
      ///
-@@ -961,7 +978,12 @@
+@@ -961,7 +979,12 @@
          request_id: &TransactionId,
          response: &KeysQueryResponse,
      ) -> OlmResult<(DeviceChanges, IdentityChanges)> {
@@ -250,7 +251,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      }
  
      /// Get a request to upload E2EE keys to the server.
-@@ -1043,6 +1065,15 @@
+@@ -1043,6 +1066,15 @@
              .decrypt_to_device_event(&self.inner.store, event, decryption_settings)
              .await?;
  
@@ -266,7 +267,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
          // Return early if the sending device is a dehydrated device
          self.check_to_device_event_is_not_from_dehydrated_device(&decrypted, &event.sender).await?;
  
-@@ -1484,6 +1515,10 @@
+@@ -1484,6 +1516,10 @@
      /// request for this user's device info by calling
      /// [`OlmMachine::query_keys_for_users`], sending the request, and
      /// processing the response with [`OlmMachine::mark_request_as_sent`].
@@ -277,7 +278,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      pub async fn receive_verification_event(&self, event: &AnyMessageLikeEvent) -> StoreResult<()> {
          self.inner.verification_machine.receive_any_event(event).await
      }
-@@ -1601,6 +1636,22 @@
+@@ -1601,6 +1637,31 @@
          self.inner.verification_machine.get_request(user_id, flow_id)
      }
  
@@ -297,10 +298,19 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
 +    }
 +
++    /// (smaltino) Takes over the requests to verify that wait in `previous`, in
++    /// whose place this machine comes, and what that one remembers of requests
++    /// that are over. To be called with nobody at work with either.
++    pub fn take_over_verification_requests(&self, previous: &OlmMachine) {
++        self.inner
++            .verification_machine
++            .take_over_requests(&previous.inner.verification_machine);
++    }
++
      /// Get all the verification requests of a given user.
      pub fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
          self.inner.verification_machine.get_requests(user_id)
-@@ -1767,10 +1818,10 @@
+@@ -1767,10 +1828,10 @@
          };
  
          // New sessions modify the account so we need to save that one as well.
@@ -1015,13 +1025,37 @@ diff -ruN a/src/types/mod.rs b/src/types/mod.rs
      let keys: Result<Vec<Curve25519PublicKey>, KeyError> =
          keys.iter().map(|k| Curve25519PublicKey::from_base64(k)).collect();
  
+diff -ruN a/src/verification/cache.rs b/src/verification/cache.rs
+--- a/src/verification/cache.rs
++++ b/src/verification/cache.rs
+@@ -12,6 +12,10 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-26: a verification that is done does not have the next one
++// cancelled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino
++// repository.
++
+ use std::{collections::BTreeMap, sync::Arc};
+ 
+ use as_variant::as_variant;
+@@ -87,7 +91,8 @@
+         // this user if someone tries to have two verifications going on at
+         // once.
+         for old_verification in user_verifications.values() {
+-            if !old_verification.is_cancelled() {
++            // (smaltino) Nor one that is done and was not removed yet.
++            if !old_verification.is_cancelled() && !old_verification.is_done() {
+                 warn!(
+                     user_id = ?verification.other_user(),
+                     old_flow_id = old_verification.flow_id(),
 diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests.rs
 --- a/src/verification/early_requests.rs
 +++ b/src/verification/early_requests.rs
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,291 @@
 +// (smaltino) Not in matrix-sdk-crypto 0.21.0: requests to verify from devices that we
-+// do not know yet. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-+// smaltino repository.
++// do not know yet, and what is remembered of those that are over. See vendor/README.md
++// and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
 +use std::collections::{HashMap, VecDeque};
 +
@@ -1037,8 +1071,17 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +
 +/// How many requests of one person wait at most, and of everybody but our user together. What
 +/// is said of requests that are not here ([`EarlyRequests::over`]) is kept as sparingly.
-+const FROM_ONE_AT_MOST: usize = 4;
-+const KEPT_AT_MOST: usize = 32;
++const WAITING: AtMost = AtMost { of_one: 4, of_others: 32 };
++
++/// How many requests that were here and have ended are remembered.
++const ENDED: AtMost = AtMost { of_one: 8, of_others: 64 };
++
++/// How much is kept of one person, and of everybody but our user together.
++#[derive(Clone, Copy)]
++struct AtMost {
++    of_one: usize,
++    of_others: usize,
++}
 +
 +/// The requests to verify that came before the keys of the device they are from, which wait for
 +/// them; and what a request that comes by again, or late, is told from a new one by.
@@ -1139,18 +1182,44 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +    }
 +}
 +
++impl Sent for EndedRequest {
++    fn by(&self) -> &UserId {
++        &self.with
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++/// A request that has ended and was removed, and who it was with.
++#[derive(Clone, Debug)]
++pub(super) struct EndedRequest {
++    pub with: OwnedUserId,
++    pub flow_id: FlowId,
++}
++
++impl EndedRequest {
++    /// Adds this to those that are remembered. However many requests somebody makes, those of
++    /// others stay known.
++    pub fn remember_in(self, ended: &mut VecDeque<Self>, own_user_id: &UserId) {
++        put(ended, self, ENDED, own_user_id);
++    }
++}
++
 +/// Puts `new` last in `kept`, in the place of the oldest where there are enough: of the same
 +/// person's, where they have their share; else of others', and of those first one that was not
 +/// sent in a room, which cannot take the place of one that was. Our user's own make room for
 +/// nobody else's.
-+fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, own_user_id: &UserId) {
++fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, at_most: AtMost, own_user_id: &UserId) {
 +    let of_others = |kept: &T| kept.by() != own_user_id;
 +    let theirs = |kept: &T| kept.by() == new.by();
 +
-+    if kept.iter().filter(|kept| theirs(kept)).count() >= FROM_ONE_AT_MOST {
++    if kept.iter().filter(|kept| theirs(kept)).count() >= at_most.of_one {
 +        let oldest = kept.iter().position(theirs);
 +        kept.remove(oldest.unwrap_or_default());
-+    } else if of_others(&new) && kept.iter().filter(|kept| of_others(kept)).count() >= KEPT_AT_MOST
++    } else if of_others(&new)
++        && kept.iter().filter(|kept| of_others(kept)).count() >= at_most.of_others
 +    {
 +        let stranger = kept.iter().position(|kept| of_others(kept) && !kept.in_room());
 +        let oldest = || new.in_room().then(|| kept.iter().position(of_others)).flatten();
@@ -1178,7 +1247,7 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +        self.waiting.retain(|kept| {
 +            kept.sender != request.sender || kept.device_id() != request.device_id()
 +        });
-+        put(&mut self.waiting, request, &self.own_user_id);
++        put(&mut self.waiting, request, WAITING, &self.own_user_id);
 +    }
 +
 +    /// Lets go of a request that is taken up. Whether it was kept.
@@ -1237,7 +1306,7 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +                flow_id: flow_id.to_owned(),
 +                heard: MilliSecondsSinceUnixEpoch::now(),
 +            };
-+            put(&mut self.over, over, &self.own_user_id);
++            put(&mut self.over, over, WAITING, &self.own_user_id);
 +        }
 +    }
 +
@@ -1304,24 +1373,17 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  use super::{
      FlowId, Verification, VerificationResult, VerificationStore,
      cache::{RequestInfo, VerificationCache},
-+    early_requests::{EarlyRequest, EarlyRequests},
++    early_requests::{EarlyRequest, EarlyRequests, EndedRequest},
      event_enums::{AnyEvent, AnyVerificationContent, OutgoingContent},
      requests::VerificationRequest,
      sas::Sas,
-@@ -44,11 +56,27 @@
-     },
- };
- 
-+/// How many requests that have ended [`VerificationMachine::ended_requests`] keeps.
-+const ENDED_REQUESTS_KEPT: usize = 64;
-+
- #[derive(Clone, Debug)]
- pub struct VerificationMachine {
+@@ -49,6 +61,20 @@
      pub(crate) store: VerificationStore,
      verifications: VerificationCache,
      requests: Arc<StdRwLock<HashMap<OwnedUserId, HashMap<String, VerificationRequest>>>>,
 +    /// The other user and the flow ID of the latest requests that were done or cancelled
-+    /// and then removed by [`VerificationMachine::garbage_collect`], newest last.
++    /// and then removed by [`VerificationMachine::garbage_collect`], newest last; of each
++    /// user a few.
 +    ///
 +    /// A start of the other device's can arrive after its request has ended here, as when
 +    /// we cancel a request and send a new one while the other device is accepting the
@@ -1330,13 +1392,13 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +    /// request (the kind MSC3122 deprecated) and a SAS was made of it. That SAS counted as
 +    /// a verification going on with the user, and when the start in the new request came
 +    /// in the same sync response, `VerificationCache::insert` cancelled both.
-+    ended_requests: Arc<StdRwLock<VecDeque<(OwnedUserId, String)>>>,
++    ended_requests: Arc<StdRwLock<VecDeque<EndedRequest>>>,
 +    /// (smaltino) The requests from devices that we do not know yet.
 +    early_requests: Arc<StdRwLock<EarlyRequests>>,
  }
  
  impl VerificationMachine {
-@@ -57,10 +85,115 @@
+@@ -57,10 +83,163 @@
          identity: Arc<Mutex<PrivateCrossSigningIdentity>>,
          store: Arc<CryptoStoreWrapper>,
      ) -> Self {
@@ -1353,7 +1415,22 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +    /// Whether `flow_id` is that of a request with `user_id` that has ended and was
 +    /// removed (see [`VerificationMachine::ended_requests`]).
 +    fn request_has_ended(&self, user_id: &UserId, flow_id: &str) -> bool {
-+        self.ended_requests.read().iter().any(|(user, flow)| user == user_id && flow == flow_id)
++        let ended_requests = self.ended_requests.read();
++        ended_requests.iter().any(|r| r.with == user_id && r.flow_id.as_str() == flow_id)
++    }
++
++    /// (smaltino) Takes over from `previous`, in whose place this machine comes, the requests
++    /// that wait for keys, and what it remembers of those that are over: that is in memory
++    /// alone. (Those that it has taken up stay behind. They work with its store.)
++    pub fn take_over_requests(&self, previous: &Self) {
++        std::mem::swap(
++            &mut *self.early_requests.write(),
++            &mut *previous.early_requests.write(),
++        );
++        std::mem::swap(
++            &mut *self.ended_requests.write(),
++            &mut *previous.ended_requests.write(),
++        );
 +    }
 +
 +    /// (smaltino) Whether the request `flow_id` of `user_id` waits here for the keys of the
@@ -1380,7 +1457,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +    ///
 +    /// Of one person's the latest is taken up, and none while another verification with them
 +    /// is going on: that one is not to end for a request that comes in its midst out of the
-+    /// past.
++    /// past. Whoever asked is told, as they are where a request comes in the midst of another.
 +    pub(crate) async fn take_up_early_requests(
 +        &self,
 +        of: Option<&UserId>,
@@ -1406,30 +1483,49 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +                continue;
 +            }
 +
++            // The device can have become known in another way than by an answer about keys, and
++            // have asked again since.
 +            let flow_id = early.flow_id.as_str();
-+            if self.get_requests(&early.sender).iter().any(|r| !r.is_cancelled() && !r.is_done()) {
-+                debug!(sender = ?early.sender, flow_id, "Leaving out a request that waited");
-+                early_requests.note_over(&early.sender, &early.flow_id);
++            if self.request_has_ended(&early.sender, flow_id)
++                || early_requests.is_of_the_past(
++                    &early.sender,
++                    device_id,
++                    &early.flow_id,
++                    early.sent,
++                )
++            {
++                debug!(sender = ?early.sender, flow_id, "A request that waited is of the past");
 +                continue;
 +            }
 +
-+            info!(sender = ?early.sender, flow_id, "Taking up a request whose device is known now");
-+            early_requests.note_asked(&early.sender, device_id, &early.flow_id, early.sent);
-+            self.insert_request(VerificationRequest::from_request(
++            let request = VerificationRequest::from_request(
 +                self.verifications.clone(),
 +                self.store.clone(),
 +                &early.sender,
 +                early.flow_id.clone(),
 +                &early.content(),
 +                device_data,
-+            ));
++            );
++            if self.get_requests(&early.sender).iter().any(|r| !r.is_cancelled() && !r.is_done()) {
++                info!(sender = ?early.sender, flow_id, "Calling off a request that waited");
++                early_requests.note_over(&early.sender, &early.flow_id);
++                if let Some(r) = request.cancel() {
++                    self.verifications.add_request(r.into());
++                }
++                continue;
++            }
++
++            info!(sender = ?early.sender, flow_id, "Taking up a request whose device is known now");
++            early_requests.note_asked(&early.sender, device_id, &early.flow_id, early.sent);
++            self.insert_request(request);
 +        }
 +
 +        Ok(())
 +    }
 +
 +    /// (smaltino) Hears of a message that follows a request, whatever it says, for the
-+    /// requests that this device has not taken up: see [`EarlyRequests::note_over`].
++    /// requests that this device has not taken up: see [`EarlyRequests::note_over`]. And if it
++    /// is our user's, for one that this device has, and has not answered.
 +    fn hear_what_follows(&self, event: &AnyEvent<'_>, flow_id: &FlowId) {
 +        // (What was sent longer ago than a request stands is about none that could come.)
 +        if event.timestamp().is_some_and(|sent| !Self::is_timestamp_valid(sent)) {
@@ -1438,21 +1534,35 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +
 +        // Held while we look whether it is one of those we have, as where one is taken up.
 +        let mut early_requests = self.early_requests.write();
++        // (By the whole of the flow ID. Anybody can make a request under the ID that somebody
++        // else's has in a room.)
 +        let sender = event.sender();
-+        let flow = flow_id.as_str();
-+        let known = if sender == self.own_user_id() && event.is_room_event() {
++        let is_ours = sender == self.own_user_id() && event.is_room_event();
++        let request = if is_ours {
 +            // (Kept by who the request is with, which our own messages do not say.)
-+            self.requests.read().values().any(|requests| requests.contains_key(flow))
-+                || self.ended_requests.read().iter().any(|(_, ended)| ended == flow)
++            let requests = self.requests.read();
++            let of_the_id = requests.values().filter_map(|r| r.get(flow_id.as_str()));
++            of_the_id.into_iter().find(|r| r.flow_id() == flow_id).cloned()
 +        } else {
-+            self.get_request(sender, flow).is_some() || self.request_has_ended(sender, flow)
++            self.get_request(sender, flow_id.as_str()).filter(|r| r.flow_id() == flow_id)
 +        };
-+        if !known {
++        if let Some(request) = request {
++            if is_ours {
++                request.answered_elsewhere();
++            }
++            return;
++        }
++
++        let has_ended = {
++            let ended_requests = self.ended_requests.read();
++            ended_requests.iter().any(|r| r.flow_id == *flow_id && (is_ours || r.with == sender))
++        };
++        if !has_ended {
 +            early_requests.note_over(sender, flow_id);
          }
      }
  
-@@ -183,7 +316,8 @@
+@@ -183,7 +362,8 @@
          // have for this user if someone tries to have two verifications going
          // on at once.
          for old_verification in user_requests.values_mut() {
@@ -1462,7 +1572,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                  warn!(
                      user_id = ?request.other_user(),
                      old_flow_id = old_verification.flow_id().as_str(),
-@@ -251,12 +385,25 @@
+@@ -251,12 +431,24 @@
      pub fn garbage_collect(&self) -> Vec<Raw<AnyToDeviceEvent>> {
          let mut events = vec![];
  
@@ -1474,13 +1584,12 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +            let mut ended_requests = self.ended_requests.write();
              for user_verification in requests.values_mut() {
 -                user_verification.retain(|_, v| !(v.is_done() || v.is_cancelled()));
-+                user_verification.retain(|flow_id, v| {
++                user_verification.retain(|_, v| {
 +                    let ended = v.is_done() || v.is_cancelled();
 +                    if ended {
-+                        if ended_requests.len() == ENDED_REQUESTS_KEPT {
-+                            ended_requests.pop_front();
-+                        }
-+                        ended_requests.push_back((v.other_user().to_owned(), flow_id.clone()));
++                        let with = v.other_user().to_owned();
++                        let request = EndedRequest { with, flow_id: v.flow_id().to_owned() };
++                        request.remember_in(&mut ended_requests, self.own_user_id());
 +                    }
 +                    !ended
 +                });
@@ -1489,7 +1598,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
              requests.retain(|_, v| !v.is_empty());
  
              requests.values().flatten().filter_map(|(_, v)| v.cancel_if_timed_out()).collect()
-@@ -290,7 +437,7 @@
+@@ -290,7 +482,7 @@
      ) -> Result<(), CryptoStoreError> {
          match sas.mark_as_done().await? {
              VerificationResult::Ok => {
@@ -1498,7 +1607,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -302,7 +449,7 @@
+@@ -302,7 +494,7 @@
              VerificationResult::SignatureUpload(r) => {
                  self.verifications.add_request(r.into());
  
@@ -1507,7 +1616,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -343,6 +490,9 @@
+@@ -343,6 +535,9 @@
          };
  
          let Some(content) = event.verification_content() else { return Ok(()) };
@@ -1517,7 +1626,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
          match &content {
              AnyVerificationContent::Request(r) => {
                  info!(
-@@ -389,26 +539,67 @@
+@@ -389,26 +584,67 @@
                      return Ok(());
                  }
  
@@ -1562,7 +1671,8 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +                        );
 +                        return Ok(());
 +                    }
-+
+ 
+-                self.insert_request(request);
 +                    if let Some(device_data) = device_data {
 +                        early_requests.note_asked(
 +                            event.sender(),
@@ -1594,8 +1704,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +                        true
 +                    }
 +                };
- 
--                self.insert_request(request);
++
 +                if is_kept {
 +                    // The keys can have come in since we looked.
 +                    Box::pin(self.take_up_early_requests(Some(event.sender()))).await?;
@@ -1603,7 +1712,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
              }
              AnyVerificationContent::Cancel(c) => {
                  if let Some(verification) = self.get_request(event.sender(), flow_id.as_str()) {
-@@ -451,6 +642,15 @@
+@@ -451,6 +687,15 @@
                      } else {
                          flow_id_mismatch();
                      }
@@ -1619,7 +1728,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                  } else if let FlowId::ToDevice(_) = flow_id {
                      // TODO remove this soon, this has been deprecated by
                      // MSC3122
-@@ -514,6 +714,8 @@
+@@ -514,6 +759,8 @@
                      // side of the verification process, but the other side has
                      // not yet sent their "done".
                      let Some((content, request_id)) = content else { return Ok(()) };
@@ -1628,7 +1737,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  
                      self.queue_up_content(
                          s.other_user_id(),
-@@ -608,6 +810,8 @@
+@@ -608,6 +855,8 @@
              store,
              verifications: VerificationCache::new(),
              requests: Default::default(),
@@ -1878,8 +1987,8 @@ diff -ruN a/src/verification/requests.rs b/src/verification/requests.rs
  
 +// Changed for smaltino on 2026-12-25: a done that arrives before our user has
 +// confirmed the scan of our QR code does not end the request, and a request can be
-+// cancelled with a code of the caller's. See vendor/README.md and
-+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
++// cancelled with a code of the caller's. And on 2026-12-26: `answered_elsewhere`. See
++// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
  use std::{ops::Add, sync::Arc, time::Duration};
  
@@ -1934,7 +2043,26 @@ diff -ruN a/src/verification/requests.rs b/src/verification/requests.rs
              let mut guard = self.inner.write();
              if let Some(updated) = guard.receive_done(content) {
                  ObservableWriteGuard::set(&mut guard, updated);
-@@ -1027,6 +1059,10 @@
+@@ -781,6 +813,18 @@
+         }
+     }
+ 
++    /// (smaltino) Our user has answered this request on another device of theirs, or declined
++    /// it there. If it was not answered here, it is over for this device, as if the other side
++    /// had said so; there is nothing to tell anybody.
++    pub(crate) fn answered_elsewhere(&self) {
++        let mut guard = self.inner.write();
++        if matches!(*guard, InnerRequest::Requested(_))
++            && let Some(over) = guard.cancel(false, &CancelCode::Accepted)
++        {
++            ObservableWriteGuard::set(&mut guard, over);
++        }
++    }
++
+     pub(crate) fn receive_cancel(&self, sender: &UserId, content: &CancelContent<'_>) {
+         if sender != self.other_user() {
+             return;
+@@ -1027,6 +1071,10 @@
  
  impl<S: Clone> RequestState<S> {
      fn into_done(self, _: &DoneContent<'_>) -> RequestState<Done> {
