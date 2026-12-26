@@ -157,8 +157,10 @@ final class MediaTests: AppTest {
         // From the file that is no picture to the message it came with.
         app.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == 'file-in-conversation' AND label CONTAINS 'tides.pdf'")).firstMatch.tap()
-        let marked = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == 'message' AND label CONTAINS 'Linked message' AND label CONTAINS 'the harbour, twice'")).firstMatch
+        // (A message with a button for each of its files is said part by part.)
+        let marked = app.descendants(matching: .any).matching(identifier: "message")
+            .containing(NSPredicate(format: "identifier == 'linked' AND label == 'Linked message'"))
+            .containing(NSPredicate(format: "label == 'the harbour, twice'")).firstMatch
         XCTAssertTrue(marked.waitForExistence(timeout: 30), "their message, marked (\(together))")
     }
 
