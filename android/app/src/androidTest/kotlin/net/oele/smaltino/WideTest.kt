@@ -367,9 +367,10 @@ class WideTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasText(t("Room info")))
         waitFor("one of its rows", hasText(t("Files")) and hasClickAction())
-        // (Once the page has come in: it grows to its width.)
+        // (Once the page has come in: it grows to its width. What of a row is lit at a touch keeps
+        // 4dp from either side of the page.)
         fun row() = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
-        waitUntil("a row of the info as wide as a page: 640dp") { abs(row() - 640f) < 2f }
+        waitUntil("a row of the info as wide as a page: 640dp") { abs(row() + 2 * 4f - 640f) < 2f }
         shot("wide-info")
         back()
         waitFor("the conversation again", hasTestTag("composer"))
@@ -609,11 +610,12 @@ class WideTest : AppTest() {
         val wayBack = app.onNode(hasContentDescription(t("Back to {room}", "room" to "Narrow shelf"))).fetchSemanticsNode().boundsInWindow
         val from = app.onNodeWithTag("viewer-from").fetchSemanticsNode().boundsInWindow
         assertTrue("the way back is $wayBack, who sent it $from at $dp", from.right - wayBack.left >= 90 * dp && from.left >= wayBack.right)
-        for (words in listOf("Share", "Details", "Download")) waitFor(words, hasContentDescription(t(words)) and hasClickAction())
-        assertTrue("turning is in the bar too", !shownNow(hasContentDescription(t("Turn right"))))
+        waitFor("Share", hasContentDescription(t("Share")) and hasClickAction())
+        val behind = listOf("Turn right", "Details", "Download")
+        for (words in behind) assertTrue("$words is in the bar too", !shownNow(hasContentDescription(t(words))))
         shot("viewer-narrow-bar")
         app.onNodeWithTag("viewer-more").performClick()
-        waitFor("turning in the menu", hasText(t("Turn right")) and hasAnyAncestor(hasTestTag("viewer-menu")))
+        for (words in behind) waitFor("$words in the menu", hasText(t(words)) and hasAnyAncestor(hasTestTag("viewer-menu")))
         shot("viewer-narrow-menu")
         app.onNode(hasText(t("Turn right")) and hasAnyAncestor(hasTestTag("viewer-menu"))).performClick()
         waitUntil("the picture on its side") { shape().let { it.height > it.width * 1.2f } }
