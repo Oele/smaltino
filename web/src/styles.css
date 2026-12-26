@@ -370,7 +370,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 }
 /* No picture is drawn larger than it is (--wide): a sticker, a drawing of a few dots. One too
    small to be pressed stands in the middle of a square that is not. */
-.picture.sized { min-width: 3rem; }
+.picture.sized { min-width: 3rem; max-height: 360px; }
 .picture.sized img { max-width: var(--wide); max-height: calc(var(--wide) / var(--ratio)); }
 .video-open { position: relative; display: block; width: fit-content; max-width: 100%; }
 .video-open > button.icon-button {

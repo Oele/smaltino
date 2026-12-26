@@ -2,7 +2,7 @@ import { t } from "./i18n";
 import { type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
 import { download, mediaBlob, opensInTab, useMedia, usePictureMedia } from "./media";
-import { readAt } from "./format";
+import { machineTime, readAt } from "./format";
 import { KnownRooms } from "./known-rooms";
 import { LEAVING_ACCOUNT, useSuspended } from "./account";
 import { destinations } from "./SendTo";
@@ -354,7 +354,8 @@ export function Viewer({
         if (dragged.current && event.detail) return;
         if (!(event.target as HTMLElement).closest("img, video, button, header, .viewer-details, .viewer-caption")) close();
       }}
-      onWheel={(event) => !picture.video && zoomTo(event.deltaY < 0 ? scale * STEP : scale / STEP, { x: event.clientX, y: event.clientY })}
+      // (Not over the words under it, which are scrolled by it.)
+      onWheel={(event) => !picture.video && !(event.target as HTMLElement).closest(".viewer-caption") && zoomTo(event.deltaY < 0 ? scale * STEP : scale / STEP, { x: event.clientX, y: event.clientY })}
     >
       <header>
         <button
@@ -372,7 +373,7 @@ export function Viewer({
         {from && (
           <span className="viewer-from">
             <strong>{from.name}</strong>
-            <time dateTime={new Date(from.timestamp).toISOString()}>{readAt(from.timestamp)}</time>
+            <time dateTime={machineTime(from.timestamp)}>{readAt(from.timestamp)}</time>
           </span>
         )}
         <span className="viewer-tools" role="toolbar" aria-label={picture.video ? t("Video") : t("Picture")}>

@@ -300,7 +300,11 @@ fun filesOf(item: TimelineItem.Event): List<OneFile> = when (val body = item.bod
     is EventBody.Gallery -> {
         val together = body.text.ifEmpty { null }?.let { item.words?.let(::oneLine) ?: it }
         body.files.withIndex().mapNotNull { (at, file) ->
-            (file as? EventBody.Media)?.let { OneFile("${item.id} $at", it, fileTitle(it, null), it.text.ifEmpty { together }) }
+            // (Of a file among others the core gives the plain words already.)
+            (file as? EventBody.Media)?.let {
+                val words = it.text.ifEmpty { null }
+                OneFile("${item.id} $at", it, fileTitle(it, words), words?.let(::oneLine) ?: together)
+            }
         }
     }
     else -> emptyList()

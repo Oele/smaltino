@@ -13,7 +13,7 @@ import { ContextMenu, type MenuItem, type MenuPoint, menuPoint, overPage } from 
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
-import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
+import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, machineTime, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileKind, fileSize, NothingRecorded, playTime, readFile, type Recorded, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
@@ -794,7 +794,7 @@ export function RoomView({
                       </strong>
                       <span className="pinned-words">{pinned.text === null ? t("A message that cannot be fetched") : oneLine(pinned.text)}</span>
                       {pinned.timestamp !== null && (
-                        <time className="muted small" dateTime={new Date(pinned.timestamp).toISOString()}>{readAt(pinned.timestamp)}</time>
+                        <time className="muted small" dateTime={machineTime(pinned.timestamp)}>{readAt(pinned.timestamp)}</time>
                       )}
                     </span>
                   </button>
@@ -889,7 +889,7 @@ function EditHistory({ timeline, id, onClose }: { timeline: Timeline; id: string
         <ol className="versions" aria-label={t("Earlier versions")}>
           {versions.map((version, index) => (
             <li key={`${version.timestamp} ${index}`}>
-              <time className="muted small" dateTime={new Date(version.timestamp).toISOString()}>
+              <time className="muted small" dateTime={machineTime(version.timestamp)}>
                 {index === 0 ? t("Sent {time}", { time: fullTime(version.timestamp) }) : t("Corrected {time}", { time: fullTime(version.timestamp) })}
               </time>
               <span className="text">{version.text}</span>
@@ -3574,7 +3574,7 @@ const EventRow = memo(function EventRow({
         </button>
         {item.body.type === "call" && (
           <>
-            <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+            <time className="stamp" dateTime={machineTime(item.timestamp)} title={fullTime(item.timestamp)}>
               {clockTime(item.timestamp)}
             </time>
             <TimelineCall standing={item.body.standing.kind} />
@@ -3678,7 +3678,7 @@ const EventRow = memo(function EventRow({
         </span>
       )}
       {item.edited && <span className="edited">{t("(edited)")}</span>}
-      <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+      <time className="stamp" dateTime={machineTime(item.timestamp)} title={fullTime(item.timestamp)}>
         {clockTime(item.timestamp)}
       </time>
     </span>
@@ -4250,7 +4250,8 @@ function filesOf({ id, body, words }: EventItem): { id: string; body: MediaBody;
   if (body.type !== "gallery") return [];
   const together = body.text ? (words === null ? body.text : oneLine(words)) : undefined;
   return body.files.flatMap((file, at) =>
-    file.type === "media" ? [{ id: `${id} ${at}`, body: file, label: fileTitle(file, null), caption: file.text || together }] : [],
+    // (Of a file among others the core gives the plain words already.)
+    file.type === "media" ? [{ id: `${id} ${at}`, body: file, label: fileTitle(file, file.text || null), caption: file.text ? oneLine(file.text) : together }] : [],
   );
 }
 

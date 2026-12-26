@@ -12176,6 +12176,14 @@ async fn the_new_line_stands_where_the_reader_left() {
     })
     .await;
     finn_timeline.watching(false);
+    // Left there, as an app that is put away does, the way to what is new leads there, though
+    // the line was at that place already.
+    let (six, _) = wait_for(&mut finn_items, "what he saw, at finn", |items| {
+        message_and_thread(items, "six")
+    })
+    .await;
+    finn_timeline.mark_left_at(&six).await.unwrap();
+    assert_eq!(finn_timeline.left_at(), Some(six));
     emma_timeline.send_text("seven").await.unwrap();
     wait_for(
         &mut finn_items,

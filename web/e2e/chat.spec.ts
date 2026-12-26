@@ -4390,6 +4390,43 @@ test("a message or state named like what every object has is only words", async 
   await expect(messages(a).getByText("[object Object]")).toHaveCount(0);
 });
 
+// When a message was sent is what its sender's server says: any whole number, also one there is
+// no date for in JavaScript. The page shows the message, in the conversation and in the list
+// of rooms, and goes on. (Here the answers of one's own server are changed on their way.)
+test("a message from a time there is no date for is shown as any other", async ({ browser }) => {
+  const run = runId();
+  const token = await apiToken(await register(`timesol${run}`));
+  const ria = await register(`timeria${run}`);
+  const name = `Far away ${run}`;
+  const roomId = await createPlainRoom(token, name, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "hello" });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "from far away" });
+  const a = await openPage(browser);
+  let changed = 0;
+  await a.context().route(/\/(sync|messages)(\?|$)/, async (route) => {
+    const response = await route.fetch().catch(() => undefined);
+    if (!response) return route.abort().catch(() => undefined); // (given up by the page meanwhile)
+    const text = await response.text();
+    if (!text.includes("from far away")) return route.fulfill({ response, body: text }).catch(() => undefined);
+    const body = JSON.stringify(JSON.parse(text), (_key, value) => {
+      if (value?.content?.body !== "from far away") return value;
+      changed += 1;
+      return { ...value, origin_server_ts: Number.MAX_SAFE_INTEGER };
+    });
+    return route.fulfill({ response, body }).catch(() => undefined);
+  });
+  await signIn(a, ria);
+  await expect(row(a, name)).toContainText("from far away");
+  await row(a, name).click();
+  const far = messages(a).locator("li.message").filter({ hasText: "from far away" });
+  await expect(far).toBeVisible();
+  await expect(far.locator("time")).toHaveAttribute("datetime", /^9999-12-/);
+  expect(changed).toBeGreaterThan(0);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "and from here" });
+  await expect(messages(a).locator("li.message").filter({ hasText: "and from here" })).toBeVisible();
+});
+
 /** Gives `user` the display name `name`, as another client could. */
 async function nameAs(token: string, user: User, name: string): Promise<void> {
   const answer = await fetch(`${LAB}/_matrix/client/v3/profile/${encodeURIComponent(user.userId)}/displayname`, {
@@ -10268,6 +10305,16 @@ test("a picture is small in an answer and among what is pinned, once it was aske
   expect(time.y, "its time under it").toBeGreaterThanOrEqual(drawn.y + drawn.height - 1);
   await pinned.getByRole("button", { name: "Close" }).click();
 
+  // A sender may say any size: one that would be a hair wide can be seen and touched, and is no
+  // taller than others are.
+  await sendRaw(token, roomId, { msgtype: "m.image", body: "hair.png", url, info: { mimetype: "image/png", size: bytes.length, w: 1, h: 100_000 } });
+  await asking.click();
+  const hair = messages(page).getByRole("button", { name: "Show picture: hair.png" });
+  await expect(hair.locator("img")).toBeVisible();
+  const place = (await hair.boundingBox())!;
+  expect(place.height, "no taller than others").toBeLessThanOrEqual(360);
+  expect(place.width, "to be touched").toBeGreaterThanOrEqual(48);
+
   const usual = (await bar.boundingBox())!.height;
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(bar.locator("strong")).toBeVisible();
@@ -10292,14 +10339,22 @@ test("files sent as one message show, each of them", async ({ browser }) => {
   const picture = (body: string) => ({ itemtype: "m.image", body, url, info: { mimetype: "image/png", size: bytes.length, w: 1600, h: 1200 } });
   await sendRaw(token, roomId, {
     msgtype: "dm.filament.gallery", body: "the harbour, twice",
-    itemtypes: [picture("morning.png"), picture("evening.png"), { itemtype: "m.file", body: "tides.pdf", url, info: { size: 25_000 } }],
+    itemtypes: [
+      picture("morning.png"),
+      // (What was said under one alone, with a part of it hidden: never told where it is looked at.)
+      {
+        ...picture("the ferry sinks"), filename: "evening.png", format: "org.matrix.custom.html",
+        formatted_body: "<span data-mx-spoiler>the ferry sinks</span>",
+      },
+      { itemtype: "m.file", body: "tides.pdf", url, info: { size: 25_000 } },
+    ],
   });
   const page = await openPage(browser);
   await signIn(page, ann);
   await openRow(page, name);
   const sent = messages(page).getByRole("listitem").filter({ hasText: "the harbour, twice" });
   await expect(sent.getByRole("button", { name: "Show picture: morning.png" }).locator("img")).toBeVisible();
-  await expect(sent.getByRole("button", { name: "Show picture: evening.png" }).locator("img")).toBeVisible();
+  await expect(sent.getByRole("button", { name: "Show picture: Message with a spoiler" }).locator("img")).toBeVisible();
   await expect(sent.getByRole("button", { name: /tides\.pdf/ })).toContainText("PDF · 25 kB");
   await expect(messages(page).getByText("Unsupported message")).toHaveCount(0);
 
@@ -10308,8 +10363,10 @@ test("files sent as one message show, each of them", async ({ browser }) => {
   await expect(viewer).toHaveAttribute("aria-label", "morning.png");
   await expect(viewer.locator(".viewer-caption")).toHaveText("the harbour, twice");
   await viewer.getByRole("button", { name: "Next picture or video" }).click();
-  await expect(viewer).toHaveAttribute("aria-label", "evening.png");
+  await expect(viewer).toHaveAttribute("aria-label", "Message with a spoiler");
+  await expect(viewer.locator(".viewer-caption")).toHaveText("Message with a spoiler");
   await expect(viewer.getByRole("button", { name: "Next picture or video" })).toBeDisabled();
+  expect(await page.content(), "what is hidden").not.toContain("the ferry sinks");
 });
 
 // Several messages forwarded together: chosen one by one, sent on in the order they were said.

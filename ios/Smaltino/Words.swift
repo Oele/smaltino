@@ -231,7 +231,11 @@ func filesOf(_ message: Message) -> [OneFile] {
     case .media: return [OneFile(id: message.id, body: message.body, words: message.words)]
     case let .gallery(text, _, files):
         let together = text.isEmpty ? nil : message.words.map(oneLine) ?? text
-        return files.enumerated().map { OneFile(id: "\(message.id) \($0.offset)", body: $0.element, together: together) }
+        return files.enumerated().map { at, file in
+            // (Of a file among others the core gives the plain words already.)
+            let words = messageText(file).text
+            return OneFile(id: "\(message.id) \(at)", body: file, words: words.isEmpty ? nil : words, together: together)
+        }
     default: return []
     }
 }

@@ -776,17 +776,19 @@ struct InvitationRow: View {
                 .accessibilityLabel(t("More about {name}", ["name": named]))
                 .accessibilityIdentifier("invitation-more \(room.name)")
             }
-            Spacer(minLength: 0)
-            // (Not danger: the room can invite again. The way out before the answer.)
-            Button(t("Decline")) { answer(join: false) }
-                .buttonStyle(.borderedPrimary)
-                .accessibilityLabel(t("Decline: {name}", ["name": named]))
-                .accessibilityIdentifier("decline \(room.name)")
-            Button(t("Accept")) { answer(join: true) }
-                .buttonStyle(.filledPrimary)
-                .disabled(session.account == .suspended)
-                .accessibilityLabel(t("Accept: {name}", ["name": named]))
-                .accessibilityIdentifier("accept \(room.name)")
+            // (One under the other where they do not fit side by side, in large text.)
+            WrappingAnswers {
+                // (Not danger: the room can invite again. The way out before the answer.)
+                Button(t("Decline")) { answer(join: false) }
+                    .buttonStyle(.borderedPrimary)
+                    .accessibilityLabel(t("Decline: {name}", ["name": named]))
+                    .accessibilityIdentifier("decline \(room.name)")
+                Button(t("Accept")) { answer(join: true) }
+                    .buttonStyle(.filledPrimary)
+                    .disabled(session.account == .suspended)
+                    .accessibilityLabel(t("Accept: {name}", ["name": named]))
+                    .accessibilityIdentifier("accept \(room.name)")
+            }
         }
         .disabled(busy || session.watch(room.id).decliningWithReport)
     }

@@ -546,6 +546,19 @@ class PictureFeedbackTest : AppTest() {
         back()
         waitUntil("the list put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
 
+        // A sender may say any size: such a picture is as large as others are at most, and one
+        // that would be a hair wide can be seen and touched. (Compose refused such a size, and
+        // the app was gone with each look at the conversation.)
+        for ((name, width, height) in listOf(Triple("huge.png", 100_000L, 100_000L), Triple("endless.png", 4_294_967_295L, 1L), Triple("hair.png", 1L, 100_000L))) {
+            say(picture("msgtype", name, 64, 48).also { it.getJSONObject("info").put("w", width).put("h", height) })
+            waitFor("$name, waiting", hasTestTag("media-hidden") and hasText(name, substring = true))
+            app.onNode(hasTestTag("media-hidden")).performClick()
+            val shown = hasContentDescription(t("Picture: {name}", "name" to name))
+            waitFor(name, shown)
+            val place = app.onNode(shown).fetchSemanticsNode().size
+            assertTrue("$name takes $place", place.height <= 361 * dp && place.width >= 47 * dp && place.height >= 47 * dp)
+        }
+
         val pdf = runBlocking { lea.uploadForPack("image/png", png(8, 8)) }
         say(
             JSONObject().put("msgtype", "dm.filament.gallery").put("body", "the harbour, twice").put(

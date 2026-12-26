@@ -159,7 +159,8 @@ pub enum EventBody {
         waveform: Vec<u16>,
     },
     /// Pictures, videos, sound and files sent as one message (MSC4274), in their order: each of
-    /// `files` is a [`Self::Media`]. `text` is what was said of them all, or empty.
+    /// `files` is a [`Self::Media`], whose `text` is plain words here, fit to be shown as they
+    /// are. `text` is what was said of them all, or empty.
     Gallery {
         text: String,
         html: Option<String>,
@@ -1250,8 +1251,18 @@ fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
             let kind = file.remove("itemtype")?;
             file.insert("msgtype".to_owned(), kind);
             let file: MessageType = serde_json::from_value(file.into()).ok()?;
-            let body = describe_msgtype(&file, file.body().to_owned());
-            matches!(body, EventBody::Media { .. }).then_some(body)
+            let mut body = describe_msgtype(&file, file.body().to_owned());
+            // What was said under one of several is shown in plain words alone, where that file
+            // is looked at: without its marks, and never what it hides.
+            let words = body.words_unlike_text();
+            let EventBody::Media { text, html, .. } = &mut body else {
+                return None;
+            };
+            *html = None;
+            if let Some(words) = words {
+                *text = words;
+            }
+            Some(body)
         })
         .take(GALLERY_SHOWN)
         .collect();
@@ -3703,8 +3714,11 @@ impl Left {
     /// stands after it, and the way to what is new leads there.
     fn moved_to(&self, event: OwnedEventId) {
         let mut place = self.place();
-        if place.0.as_ref() != Some(&event) {
-            *place = (Some(event.clone()), Some(event));
+        // (Also where the line stands there already: what the reader saw come in moved it, and
+        // then nothing leads to it yet.)
+        let there = (Some(event.clone()), Some(event));
+        if *place != there {
+            *place = there;
             drop(place);
             self.moved.notify_one();
         }
@@ -5073,6 +5087,16 @@ mod tests {
                 "info": { "w": 800, "h": 600, "mimetype": "image/jpeg" },
             },
             { "itemtype": "m.file", "body": "notes.pdf", "url": "mxc://example.org/b" },
+            {
+                "itemtype": "m.image", "filename": "cat.jpg", "url": "mxc://example.org/c",
+                "body": "it was the cat", "format": "org.matrix.custom.html",
+                "formatted_body": "it was <span data-mx-spoiler>the cat</span>",
+            },
+            {
+                "itemtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                "body": "the **big** one", "format": "org.matrix.custom.html",
+                "formatted_body": "the <strong>big</strong> one",
+            },
             { "itemtype": "org.example.smell", "body": "roses" },
             { "itemtype": "m.video" },
         ]);
@@ -5093,8 +5117,14 @@ mod tests {
         assert_eq!(html.as_deref(), Some("<strong>Two</strong> things"));
         assert_eq!(
             shown.iter().map(EventBody::preview).collect::<Vec<_>>(),
-            ["[image] harbour.jpg", "[file] notes.pdf"]
+            [
+                "[image] harbour.jpg",
+                "[file] notes.pdf",
+                "[image] Message with a spoiler",
+                "[image] the big one"
+            ]
         );
+        assert!(!serde_json::to_string(&shown).unwrap().contains("the cat"));
         let unsaid = sent(serde_json::json!({
             "msgtype": "m.gallery", "body": "", "itemtypes": files,
         }));

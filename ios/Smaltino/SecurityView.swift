@@ -507,7 +507,7 @@ private struct EmojiLines: Layout {
     private func height(_ line: Subviews) -> CGFloat { line.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0 }
 
     private func lines(_ subviews: Subviews, within width: CGFloat) -> [Subviews] {
-        let each = max(1, min(4, Int(width / max(1, widest(subviews)))))
+        let each = max(1, Int(min(4, width / max(1, widest(subviews)))))
         return stride(from: 0, to: subviews.count, by: each).map { subviews[$0..<min($0 + each, subviews.count)] }
     }
 }

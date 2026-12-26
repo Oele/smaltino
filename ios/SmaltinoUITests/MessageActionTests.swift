@@ -556,7 +556,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(listed.firstMatch.waitForExistence(timeout: 30), "the pinned message, listed")
         XCTAssertTrue(listed.firstMatch.label.contains("never open it hot"), listed.firstMatch.label)
         XCTAssertTrue(listed.firstMatch.label.contains("fay\(run)"), "with who wrote it: \(listed.firstMatch.label)")
-        XCTAssertTrue(listed.firstMatch.label.contains(":"), "and when it was sent: \(listed.firstMatch.label)")
+        XCTAssertNotNil(listed.firstMatch.label.range(of: "[0-9]{1,2}:[0-9]{2}", options: .regularExpression), "and when it was sent: \(listed.firstMatch.label)")
         XCTAssertFalse(app.buttons["pinned-unpin"].exists, "not Eve's to unpin here")
         shot("pinned")
         // Gone to: it is not at hand, so a part of the room is opened at it.

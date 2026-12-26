@@ -2211,12 +2211,13 @@ private fun Messages(
     // leads back down. (A part of the room around an older message has its own way back;
     // where the box stands there instead, the button is there all along, and leads to the latest.)
     val away by remember { derivedStateOf { state.firstVisibleItemIndex >= AWAY_FROM_END } }
-    // While they are at the end and the app is in front, they see what comes in: the core is told
-    // so, and draws no line above it as new. A line that was there when they came stays.
+    // While the list follows its end and the app is in front, they see what comes in: the core is
+    // told so, and draws no line above it as new. A line that was there when they came stays. (Not
+    // a little way up already: the list keeps its place then, and what comes in lands out of sight.)
     val lifecycle = LocalLifecycleOwner.current
-    LaunchedEffect(timeline, around, away) {
+    LaunchedEffect(timeline, around, following) {
         val open = timeline ?: return@LaunchedEffect
-        if (around || away) return@LaunchedEffect
+        if (around || !following) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             open.watching(true)
             try {
@@ -3520,11 +3521,11 @@ private fun Attached(
     // on it, where it would cover the words along its edge; so has a small one, which it would
     // cover for the most part (as on the web).
     val panoramic = (given ?: came)?.let { it >= PANORAMIC } == true
-    val small = given != null && (body.width!!.toInt().dp < SMALL_ACROSS || body.height!!.toInt().dp < SMALL_HIGH)
+    val small = given != null && (drawnAt(body.width!!) < SMALL_ACROSS || drawnAt(body.height!!) < SMALL_HIGH)
     val under = on != null && (panoramic || small)
     val named = t("Picture: {name}", "name" to title)
     // Drawn no larger than it is, in a place that can be touched.
-    val (broad, tall) = if (given == null) wide to Dp.Infinity else body.width!!.toInt().dp to body.height!!.toInt().dp
+    val (broad, tall) = if (given == null) wide to Dp.Infinity else drawnAt(body.width!!) to drawnAt(body.height!!)
     val fitting = Modifier.sizeIn(maxWidth = broad, maxHeight = tall).fillMaxSize()
     Column(horizontalAlignment = Alignment.End) {
         Pictured(
@@ -3633,6 +3634,13 @@ private val PROBLEM_NARROWEST = 192.dp
 /** A usual photo's shape, width over height: a picture's until its own is known. */
 private const val PHOTO = 4f / 3f
 
+/**
+ * How large so many dots of a picture are drawn at most, a dot as one dp. Not without end: a
+ * sender may say any number, and Compose refuses to lay out what is larger than it can write
+ * down, which took the app down with each look at the conversation.
+ */
+private fun drawnAt(dots: UInt): Dp = minOf(dots, 2_000u).toInt().dp
+
 /** Width over height, where both are known and not nothing. */
 private fun shapeOf(width: UInt?, height: UInt?): Float? =
     if (width != null && height != null && width > 0u && height > 0u) width.toFloat() / height.toFloat() else null
@@ -3681,6 +3689,8 @@ private fun Pictured(
                             Modifier.width(w).heightIn(min = maxOf(PICTURE_LOWEST, minOf(PICTURE_TALLEST, w / ratio)))
                         }
                         across / ratio < PICTURE_LOWEST -> Modifier.width(across).height(PICTURE_LOWEST)
+                        // (A very narrow one: to be seen and touched, and no taller than the others.)
+                        across < PICTURE_LOWEST -> Modifier.width(PICTURE_LOWEST).height(minOf(PICTURE_TALLEST, PICTURE_LOWEST / ratio))
                         else -> Modifier.width(across).aspectRatio(ratio)
                     }
                 },

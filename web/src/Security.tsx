@@ -21,7 +21,7 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
-import { localpart } from "./format";
+import { dateOf, localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced";
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
@@ -1260,7 +1260,7 @@ function DeviceRow({
         supporting={
           <>
             {device.id}
-            {device.last_seen != null && ` · ${t("last seen")} ${new Date(device.last_seen).toLocaleString(locale)}`}
+            {device.last_seen != null && ` · ${t("last seen")} ${dateOf(device.last_seen).toLocaleString(locale)}`}
           </>
         }
         supportingLines={2}
