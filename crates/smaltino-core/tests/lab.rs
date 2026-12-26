@@ -18942,7 +18942,11 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
     })
     .await;
     assert!(ring.rings, "a conversation of two is rung");
-    assert_eq!(ring.video, direct, "as xena called: by video, or to talk");
+    assert_eq!(
+        ring.video,
+        Some(direct),
+        "as xena called: by video, or to talk"
+    );
 
     // Yuri answers, as the apps do: the ring goes, and he joins.
     yuri.dismiss_ring(&room);

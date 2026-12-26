@@ -1026,12 +1026,13 @@ fun RingingBar(modifier: Modifier = Modifier) {
 
 /**
  * What the window of a ringing call shows, over the lock screen too: who calls, by voice or by
- * [video], and at its foot, in reach of a thumb, the two answers, drawn as the ring's bar has them
- * ([RingingBar]), larger, far apart and with their words under them. Without a [caller] (where
- * notifications are to show nothing) only that there is a call. Nothing of where the call is.
+ * [video] where that is known, and at its foot, in reach of a thumb, the two answers, drawn as
+ * the ring's bar has them ([RingingBar]), larger, far apart and with their words under them.
+ * Without a [caller] (where notifications are to show nothing) only that there is a call. Nothing
+ * of where the call is.
  */
 @Composable
-internal fun IncomingCall(client: Client?, caller: Person?, video: Boolean, onAnswer: () -> Unit, onDecline: () -> Unit) {
+internal fun IncomingCall(client: Client?, caller: Person?, video: Boolean?, onAnswer: () -> Unit, onDecline: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             // (As high as the window, so that the answers stand at its foot; higher where that is

@@ -1,0 +1,3 @@
+en = "If the caller's app does not say whether it is a voice or a video call, it is now announced as an incoming call."
+nl = "Zegt de app van de beller niet of het een spraak- of video-oproep is, dan staat er nu gewoon: inkomende oproep."
+es = "Si la aplicación de quien llama no dice si es de voz o de vídeo, ahora pone simplemente: llamada entrante."

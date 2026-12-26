@@ -596,7 +596,7 @@ async fn a_ring_goes_on_after_the_callers_silence() {
     .await;
     println!("NOTED: bob was rung again after {:.1?}", back.elapsed());
     assert!(back.elapsed() < Duration::from_secs(20));
-    assert!(again.rings && !again.video);
+    assert!(again.rings && again.video == Some(false));
     assert_eq!(again.caller.user_id, ann.id());
     assert_eq!(again.goes_on_from.as_deref(), Some(&*first.event_id));
     // (The homeserver's clock and this one can differ by a moment.)

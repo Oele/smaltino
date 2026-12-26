@@ -693,6 +693,8 @@ class NotifyTest : AppTest() {
         // Bob invites her, and gives up: it rang, and it is a missed call.
         invite(wheel, forAnn)
         waitFor("the invitation ringing", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "invbob$run", "room" to "Wheel")))
+        // (It says nothing of voice or video, and so neither does the ring.)
+        waitFor("a call, and no more", hasTestTag("ring-kind") and hasText(t("Incoming call")))
         waitFor("rung, to answer", hasContentDescription(t("Answer")))
         waitUntil("the ring given up") { rings() == 0 }
         waitUntil("the missed call said") { missed() == one }

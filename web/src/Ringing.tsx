@@ -89,8 +89,9 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
   );
 }
 
-/** Whether a ring is for a voice or a video call, said under who is calling. */
+/** Whether a ring is for a voice or a video call, said under who is calling; not where the caller's app does not say. */
 function kindOf(one: Ring): string {
+  if (one.video == null) return t("Incoming call");
   return one.video ? t("Incoming video call") : t("Incoming voice call");
 }
 
