@@ -169,8 +169,8 @@ class History(unittest.TestCase):
         self.assertNotIn("Web only.", [c["en"] for c in said["changes"]])
         self.assertEqual([c["build"] for c in said["changes"]].count(1411), 1)
 
-    def test_at_most_forty_of_the_newest(self):
-        many = {f"{E}2026-01-11-n{n:02d}.toml": entry(f"Number {n}.", ["android"]) for n in range(45)}
+    def test_no_more_than_so_many_of_the_newest(self):
+        many = {f"{E}2026-01-11-n{n:03d}.toml": entry(f"Number {n}.", ["android"]) for n in range(changes.FOR_ANDROID + 5)}
         self.repo.commit("many", **many)
         said = self.repo.version(1411)
         self.assertEqual(len(said["changes"]), changes.FOR_ANDROID)

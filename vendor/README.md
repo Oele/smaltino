@@ -2171,8 +2171,8 @@ million.
 
 What it does: where the number of tags cannot say that it is all right, the same parser is run
 once without making the tree, and what is deeper than five hundred or larger than an event can be
-by itself is dropped: the message has its plain text. The core asks the same before it reads the
-HTML of a caption (`safe_html`).
+by itself is dropped: the message has its plain text. The core asks the same wherever it reads the
+HTML of a message itself: for what is shown (`safe_html`: a caption too), searched and announced.
 
 `crates/smaltino-core/src/timeline.rs` has it (`a_message_too_deep_to_be_read_has_no_formatting`
 and its neighbours), and `tests/faults.rs`
@@ -2237,3 +2237,25 @@ clock is behind counts with the next word of the server too: it seems older than
 
 When it can go: when a release of matrix-sdk keeps the count that comes with a thread's root (the
 test passes without the change).
+
+## matrix-sdk-base 0.21.0 + the OlmMachine made anew waits for nobody without end
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`BaseClient::regenerate_olm` in `src/client.rs`, some
+twelve lines). Not reported upstream yet; the code there was the same in 0.21.0.
+
+Why it is needed: when another process had the key store (on iOS the extension that is woken for a
+notification), the app reads its keys anew as soon as it has the store back: `regenerate_olm`
+takes the write lock on the `OlmMachine`. Several functions of the SDK hold a read guard of it
+while they ask the server something, and take a second one to put the answer away
+(`Encryption::request_user_identity`, `query_own_keys`, `ensure_initial_key_query` and
+`ensure_device_keys_upload` among them). Tokio's lock is fair: once a writer waits, no reader gets
+in any more. So the second guard waited for the writer and the writer for the first guard, for
+good, and until the app was ended nothing encrypted was sent or read.
+
+What it does: the writer waits a quarter of a second at a time, and gives up its place in the
+queue in between, in which who holds a guard gets the second one and is done. One place, and not
+every function that holds a guard too long: the next one would be forgotten.
+
+`crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
+
+When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.

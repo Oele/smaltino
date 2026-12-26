@@ -539,6 +539,7 @@ final class AuditScene {
         ("refuse", "touchArea"),
         ("add-openmoji", "touchArea"),
         ("pack-everywhere", "touchArea"),
+        ("stickers-from-signal", "touchArea"),
         // Unpinning (PinnedPage.swift), a file's way to its message (RoomFilesPage.swift), the
         // room's picture (RoomInfo.swift).
         ("pinned-unpin", "touchArea"),

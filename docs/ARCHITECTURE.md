@@ -191,7 +191,10 @@ comes. That shows what the core does about it, not that a server does it.
   Android (`smaltino.minSdk`, also the API level the library is linked for), the processors
   and the NDK. The script and Gradle both read it.
 - The bindings need two libraries in the app: JNA, through which they call into
-  `libsmaltino_ffi.so`, and kotlinx-coroutines for the `suspend` functions.
+  `libsmaltino_ffi.so`, and kotlinx-coroutines for the `suspend` functions. JNA finds the
+  bindings' structures and callbacks, and its native half finds JNA's own classes, by name:
+  a released build, which R8 makes small, keeps those names (`app/minify.pro`), and is not
+  finished where one of them is gone (`scripts/check-minified.py`).
 - On Android the SDK's HTTP client has certificates checked by the system
   (`rustls-platform-verifier`). That takes the crate's Kotlin half in the app (from its
   makers' own Maven repository, in the version `Cargo.lock` names) and one call as the app
