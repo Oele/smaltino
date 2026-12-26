@@ -403,6 +403,69 @@ test("an import that goes on is left with nothing written, and a refused picture
   expect(Object.keys(packs[0]?.images ?? {})).toHaveLength(9);
 });
 
+// That every picture is there, and the pack being written, the core knows a moment before the
+// window does. Whoever presses "Cancel" in that moment is not told that nothing came of it: the
+// window stays, and the pack is written to its end.
+test("an import that is left as its pack is being written goes on to its end", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packslate${run}`);
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const kiln = await createPlainRoom(token, name, []);
+  const page = await signIn(browser, ada);
+  // (The window never hears here that the last picture is there, which makes the moment long.)
+  await page.addInitScript(() => {
+    const given = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")!;
+    Object.defineProperty(Worker.prototype, "onmessage", {
+      ...given,
+      set(this: Worker, heard: (event: MessageEvent) => void) {
+        given.set!.call(this, (event: MessageEvent<{ value?: { done?: number; all?: number } }>) => {
+          const told = event.data?.value;
+          if (!told?.all || told.done !== told.all) heard.call(this, event);
+        });
+      },
+    });
+  });
+  await page.reload();
+  await page.context().route("https://example.social/**", (route) =>
+    new URL(route.request().url()).pathname === "/api/v1/custom_emojis"
+      ? route.fulfill({ json: ["bowl", "flame"].map((shortcode) => ({ shortcode, url: `https://example.social/media/${shortcode}.png`, visible_in_picker: true })) })
+      : route.fulfill({ contentType: "image/png", body: PICTURE }),
+  );
+  let write = () => {};
+  const written = new Promise<void>((done) => (write = done));
+  let writing = 0;
+  await page.context().route("**/state/m.room.image_pack/**", async (route) => {
+    writing++;
+    await written;
+    return route.continue().catch(() => {});
+  });
+  await openRoom(page, name);
+  await (await addEmoji(page)).getByRole("button", { name: "From a Mastodon server" }).click();
+  await page.getByLabel("Name of the server").fill("example.social");
+  await page.getByLabel("Name of the server").press("Enter");
+  const shown = page.getByRole("dialog", { name: "Emoji of example.social" });
+  await shown.getByRole("button", { name: "Choose all" }).click();
+  await shown.getByRole("radio", { name: "Everyone in this room" }).check();
+  await shown.getByRole("button", { name: "Add", exact: true }).click();
+  try {
+    await expect.poll(() => writing, "the pack is on its way").toBe(1);
+    await shown.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForTimeout(500);
+    await expect(shown).toBeVisible();
+    await shown.getByRole("button", { name: "Another server" }).click();
+    await page.waitForTimeout(500);
+    await expect(shown).toContainText("Importing emoji");
+    expect(await packsOf(token, kiln)).toHaveLength(0);
+  } finally {
+    write();
+  }
+  await expect(shown).toHaveCount(0);
+  await expect(page.getByRole("dialog").filter({ has: page.getByRole("tablist", PICKER) }).getByRole("button", { name: ":bowl:" })).toBeVisible();
+  const [pack] = await packsOf(token, kiln);
+  expect(Object.keys(pack?.images ?? {}).sort()).toEqual(["bowl", "flame"]);
+});
+
 test("a sticker pack of Signal's is shown by its link, and taken along", async ({ browser }) => {
   const run = runId();
   const ada = await register(`packssignal${run}`);

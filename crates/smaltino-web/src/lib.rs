@@ -385,8 +385,9 @@ impl Stopper {
         Stopper(smaltino_core::Stopper::default())
     }
 
-    pub fn stop(&self) {
-        self.0.stop();
+    /// False where it comes too late: the call goes on to its end then.
+    pub fn stop(&self) -> bool {
+        self.0.stop()
     }
 }
 
@@ -2245,7 +2246,8 @@ impl Client {
 
     /// Takes some of them (`ServerEmoji[]`) along, into a new pack of a room or into one's
     /// own (`undefined`); resolves to `Brought`. `on_progress` is called with a `Bringing` as
-    /// it goes; stopped before all pictures are there, it writes nothing.
+    /// it goes; stopped before all pictures are there, it writes nothing, and `stopper.stop()`
+    /// says whether it came in time.
     #[wasm_bindgen(js_name = bringServerEmoji)]
     pub async fn bring_server_emoji(
         &self,
@@ -2259,10 +2261,10 @@ impl Client {
         let emoji = serde_wasm_bindgen::from_value(emoji).map_err(shape_error)?;
         let room = room_id.as_deref();
         let tell = callback(on_progress);
-        let bringing = self
+        let brought = self
             .app
-            .bring_server_emoji(room, &title, &server, emoji, tell);
-        let brought = stopper.0.unless_stopped(bringing).await;
+            .bring_server_emoji(room, &title, &server, emoji, tell, &stopper.0)
+            .await;
         to_js(&brought.map_err(js_error)?)
     }
 
@@ -2291,8 +2293,10 @@ impl Client {
     ) -> Result<JsValue, JsError> {
         let room = room_id.as_deref();
         let tell = callback(on_progress);
-        let bringing = self.app.bring_signal_pack(room, &title, &link, tell);
-        let brought = stopper.0.unless_stopped(bringing).await;
+        let brought = self
+            .app
+            .bring_signal_pack(room, &title, &link, tell, &stopper.0)
+            .await;
         to_js(&brought.map_err(js_error)?)
     }
 

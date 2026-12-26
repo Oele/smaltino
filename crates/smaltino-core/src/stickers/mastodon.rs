@@ -18,7 +18,7 @@ use super::{
     emoji_zip, pack_name, shown_line,
 };
 use crate::{
-    App, Callback, Error, Result,
+    App, Callback, Error, Result, Stopper,
     outside::{Outside, Problem, reachable},
     words::t_with,
 };
@@ -244,8 +244,9 @@ impl App {
 
     /// Takes emoji of a server along: into a new pack of a room, called `title`, for those
     /// who may change its packs, or into the user's own (`room_id` none). The server is
-    /// named as the one they are owed to. `on_progress` hears how far it is; nothing is
-    /// written before the end, so that it can be left until then by dropping this.
+    /// named as the one they are owed to. `on_progress` hears how far it is. Nothing is
+    /// written before all pictures are there, and until then `stopper` ends it; from then on
+    /// the pack is written to its end, and `stopper` says that it comes too late.
     pub async fn bring_server_emoji(
         &self,
         room_id: Option<&str>,
@@ -253,6 +254,7 @@ impl App {
         server: &str,
         emoji: Vec<ServerEmoji>,
         on_progress: Callback<Bringing>,
+        stopper: &Stopper,
     ) -> Result<Brought> {
         if emoji.is_empty() || emoji.len() > TAKEN_AT_MOST {
             return Err(Error::Outside(t_with(
@@ -276,7 +278,8 @@ impl App {
             credit: self.emoji_server(server),
             usage: PackUse::Emoji,
         };
-        self.bring(target, wanted, PICTURE_AT_MOST, Some, &on_progress)
+        let bringing = self.bring(target, wanted, PICTURE_AT_MOST, Some, &on_progress);
+        self.write_brought(stopper.unless_stopped(bringing).await?)
             .await
     }
 }

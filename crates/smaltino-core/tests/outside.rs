@@ -6,7 +6,8 @@
 
 use serde_json::json;
 use smaltino_core::{
-    App, Bringing, Callback, Error, ImagePack, PackImage, PackUse, ServerEmoji, StoreConfig,
+    App, Bringing, Callback, Error, ImagePack, PackImage, PackUse, ServerEmoji, Stopper,
+    StoreConfig,
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -191,19 +192,21 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
     // Who may not change the room's packs has them for themselves; nothing is fetched to
     // find out that the room is not theirs.
     let before = asked(&server).await.len();
-    let to_room = async |app: &App, title: &str, some: Vec<ServerEmoji>| {
-        app.bring_server_emoji(Some(&two.room), title, &at, some, quietly())
+    let bring = async |app: &App, room: Option<&str>, title: &str, some: Vec<ServerEmoji>| {
+        let stopper = Stopper::default();
+        app.bring_server_emoji(room, title, &at, some, quietly(), &stopper)
             .await
     };
-    let refused = to_room(&two.ben, "Clay", every.clone()).await;
+    let room = Some(&*two.room);
+    let refused = bring(&two.ben, room, "Clay", every.clone()).await;
     assert!(matches!(refused, Err(Error::CannotAddEmoji)));
-    let untitled = to_room(&two.ada, " ", every.clone()).await;
+    let untitled = bring(&two.ada, room, " ", every.clone()).await;
     assert!(matches!(untitled, Err(Error::BadPackDetails)));
-    assert!(to_room(&two.ada, "Clay", vec![]).await.is_err());
+    assert!(bring(&two.ada, room, "Clay", vec![]).await.is_err());
     assert_eq!(asked(&server).await.len(), before);
 
     // The one that is gone and the one that is no picture are left out, and counted.
-    let done = to_room(&two.ada, "Clay", every.clone()).await.unwrap();
+    let done = bring(&two.ada, room, "Clay", every.clone()).await.unwrap();
     assert_eq!((done.added, done.left_out), (3, 2));
     let packs = of_rooms(&two.ben, &two.room).await;
     assert_eq!(packs.len(), 1);
@@ -214,11 +217,8 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
 
     // For oneself, twice: a name is only one's.
     for expected in [vec!["bowl"], vec!["bowl", "bowl_2"]] {
-        let done = two
-            .ben
-            .bring_server_emoji(None, "", &at, every[..1].to_vec(), quietly())
-            .await
-            .unwrap();
+        let done = bring(&two.ben, None, "", every[..1].to_vec()).await;
+        let done = done.unwrap();
         assert_eq!((done.added, done.left_out), (1, 0));
         let mine = two.ben.emoticon_packs(&two.room).await.unwrap();
         let mine = mine.into_iter().find(|p| p.room_id.is_none()).unwrap();
@@ -226,7 +226,7 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
         assert_eq!(mine.attribution.as_deref(), Some(name));
     }
     // Where none can be had, nothing is written.
-    let none = to_room(&two.ada, "Ash", every[2..4].to_vec()).await;
+    let none = bring(&two.ada, room, "Ash", every[2..4].to_vec()).await;
     assert!(none.is_err());
     assert_eq!(of_rooms(&two.ben, &two.room).await.len(), 1);
 
@@ -235,8 +235,7 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
         let app = &two.ben;
         assert!(app.server_emoji(&at).await.is_err());
         assert!(app.server_emoji_picture(&every[0].url).await.is_err());
-        let brought = app.bring_server_emoji(None, "", &at, every.clone(), quietly());
-        assert!(brought.await.is_err());
+        assert!(bring(app, None, "", every.clone()).await.is_err());
     })
     .await;
     assert_eq!(asked(&server).await.len(), before);
@@ -279,12 +278,12 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
     let room = Some(&*two.room);
     let refused = two
         .ben
-        .bring_signal_pack(room, "Cups", &link, quietly())
+        .bring_signal_pack(room, "Cups", &link, quietly(), &Stopper::default())
         .await;
     assert!(matches!(refused, Err(Error::CannotAddEmoji)));
     let done = two
         .ada
-        .bring_signal_pack(room, "Cups", &link, quietly())
+        .bring_signal_pack(room, "Cups", &link, quietly(), &Stopper::default())
         .await;
     let done = done.unwrap();
     assert_eq!((done.added, done.left_out), (2, 1));
@@ -302,7 +301,7 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
 
     let done = two
         .ben
-        .bring_signal_pack(None, "", &link, quietly())
+        .bring_signal_pack(None, "", &link, quietly(), &Stopper::default())
         .await
         .unwrap();
     assert_eq!((done.added, done.left_out), (2, 1));
@@ -322,7 +321,7 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
         assert!(two.ben.signal_sticker(&link, 0).await.is_err());
         assert!(
             two.ben
-                .bring_signal_pack(None, "", &link, quietly())
+                .bring_signal_pack(None, "", &link, quietly(), &Stopper::default())
                 .await
                 .is_err()
         );
@@ -335,8 +334,9 @@ const UPLOADS: &str = "/media/v3/upload";
 
 /// What the user's homeserver makes of an import: one picture it does not take is left out,
 /// one it asks to wait with is offered again, and where it takes none, or is gone, that is
-/// said. The import says how far it is, can be left, and writes nothing until the end; and in
-/// the user's own pack it takes no picture's place, also not of one that came meanwhile.
+/// said. The import says how far it is, can be stopped, and writes nothing until the end; in
+/// the user's own pack it takes no picture's place, also not of one that came meanwhile; and
+/// whoever stops it as the pack is written is told that this comes too late.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)]
 async fn an_import_goes_on_past_a_refused_picture_and_can_be_left() {
@@ -372,7 +372,7 @@ async fn an_import_goes_on_past_a_refused_picture_and_can_be_left() {
     let bring = async |some: &[ServerEmoji]| {
         let (tell, heard) = common::collecting::<Bringing>();
         let brought = ada
-            .bring_server_emoji(None, "", &at, some.to_vec(), tell)
+            .bring_server_emoji(None, "", &at, some.to_vec(), tell, &Stopper::default())
             .await;
         let heard = heard.borrow().clone();
         assert!(heard.iter().all(|one| one.all as usize == some.len()));
@@ -466,16 +466,20 @@ async fn an_import_goes_on_past_a_refused_picture_and_can_be_left() {
         .add(&json!({"action": "stall", "method": "POST", "path": UPLOADS}))
         .await;
     let already = proxy.log(&json!({"path": UPLOADS})).await.len();
-    {
-        let uploads = json!({"path": UPLOADS});
-        let bringing = ada.bring_server_emoji(None, "", &at, every.clone(), quietly());
-        tokio::select! {
-            _ = bringing => panic!("it was to wait"),
-            () = proxy.wait_for("four on their way", &uploads, |passed| {
-                (passed.len() == already + 4).then_some(())
-            }) => {}
+    let stopper = Stopper::default();
+    let uploads = json!({"path": UPLOADS});
+    let (left, ()) = tokio::join!(
+        ada.bring_server_emoji(None, "", &at, every.clone(), quietly(), &stopper),
+        async {
+            proxy
+                .wait_for("four on their way", &uploads, |passed| {
+                    (passed.len() == already + 4).then_some(())
+                })
+                .await;
+            assert!(stopper.stop(), "in time");
         }
-    }
+    );
+    assert!(matches!(left, Err(Error::Stopped)));
     let fetched = server.received_requests().await.unwrap().len();
     proxy.remove(late).await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -485,6 +489,29 @@ async fn an_import_goes_on_past_a_refused_picture_and_can_be_left() {
         already + 4
     );
     assert_eq!(shown(&ada).await, now);
+
+    // Left with the last picture there, while the pack is written: that is said to come too
+    // late, and all of it is there.
+    let writing = json!({"method": "PUT", "path": "/state/"});
+    let already = proxy.log(&writing).await.len();
+    let mut held = writing.clone();
+    held["action"] = json!("stall");
+    let late = proxy.add(&held).await;
+    let stopper = Stopper::default();
+    let (done, ()) = tokio::join!(
+        ada.bring_server_emoji(None, "", &at, every[12..14].to_vec(), quietly(), &stopper),
+        async {
+            proxy
+                .wait_for("the pack on its way", &writing, |passed| {
+                    (passed.len() > already).then_some(())
+                })
+                .await;
+            assert!(!stopper.stop(), "too late");
+            proxy.remove(late).await;
+        }
+    );
+    assert_eq!(done.unwrap().added, 2);
+    assert_eq!(shown(&ada).await.len(), now.len() + 2);
 
     // Signed out: said at once, not told for each picture.
     let out = json!({"errcode": "M_UNKNOWN_TOKEN", "error": "Unknown token"});
