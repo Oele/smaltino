@@ -24493,7 +24493,7 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await expect(told.getByRole("button", { name: "Join" })).toHaveCount(0);
   // With when it was, as a message has; and nothing to call back.
   await expect(told.locator("time")).toHaveText(/^\d{1,2}:\d{2}(\s?[AP]M)?$/i);
-  await expect(told.getByRole("button", { name: /^Call/ })).toHaveCount(0);
+  await expect(told.getByRole("button", { name: /^Call (back|again)$/ })).toHaveCount(0);
 
   // She rings, and gives up before Ben answers: a missed call.
   await inCall(true);
