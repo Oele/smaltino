@@ -5,15 +5,18 @@
 import { createContext, useContext, useEffect, useRef, type CSSProperties, useState } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
+import { Button } from "./Button";
 import type { CallPicture, CallState, PersonCall } from "./call";
 import type { CallLeaver } from "./core/generated/CallLeaver";
 import type { Client, Person, RoomSummary } from "./core";
 import { type MenuPoint, overPage, useMenuMarks, useMenuPlace } from "./ContextMenu";
+import { ErrorText } from "./ErrorText";
 import { localpart } from "./format";
 import { t } from "./i18n";
 import { pictureId } from "./hue";
 import { Icon, IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
+import { useSettling } from "./LostVerification";
 import { Unfold } from "./Unfold";
 
 /** The call that is going on here, if any, and what can be done about calls. */
@@ -388,6 +391,39 @@ export function CallStage({ ownId, room }: { ownId: string; room: RoomSummary })
   );
 }
 
+/** That whoever is `unheard` hears and sees nothing of us, and why: the first by name, the others counted (as on Android and iOS). */
+function unheardWords(unheard: Person[]): string {
+  const name = unheard[0]!.display_name ?? localpart(unheard[0]!.user_id);
+  if (unheard.length === 1) return t("{name} can't hear or see you: their identity changed.", { name });
+  if (unheard.length === 2) return t("{name} and 1 other can't hear or see you: their identity changed.", { name });
+  return t("{name} and {n} others can't hear or see you: their identity changed.", { name, n: unheard.length - 1 });
+}
+
+/**
+ * That, for as long as it is so, among what is said over the top of the call; with the two ways to
+ * settle it that the notice in the conversation has (RoomView.tsx), for the one who is named: the
+ * next is named then. Once it is settled they hear and see us at once.
+ */
+function CallUnheard({ client, unheard }: { client: Client; unheard: Person[] }) {
+  const { busy, problem, settle } = useSettling();
+  const userId = unheard[0]!.user_id;
+  return (
+    <li className="call-unheard">
+      <p>{unheardWords(unheard)}</p>
+      {problem && <ErrorText text={problem} assertive />}
+      <div className="call-notice-actions">
+        <Button kind="text" disabled={busy} onClick={() => settle(client.withdrawVerification(userId))}>
+          {t("Withdraw verification")}
+        </Button>
+        {/* (What follows is in a dialog of its own, over the call.) */}
+        <Button kind="text" disabled={busy} onClick={() => settle(client.requestVerificationOfPerson(userId))}>
+          {t("Verify again")}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 /**
  * The call with the whole page, as a phone shows one: the others large (their camera, or
  * who they are while they show nothing), our own camera small in a corner, and the bar of
@@ -418,17 +454,20 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   // words: over the top of the call, as on Android and iOS, in the order they are in it, a
   // person's devices once.
   const unreachable = state.over ? [] : [...new Set(state.members.flatMap((m) => state.unreachable[m.member_id] ?? []))];
+  // And who cannot hear or see us, their identity having changed since they were verified.
+  const unheard = state.over ? [] : state.unheard;
   return createPortal(
     <section className="call-screen" aria-label={t("The call")}>
       <div className="call-view">
         <div className="call-over">
           {/* (There from the start, empty, as the gestures under it; and a list inside it, which a list that is a status itself no longer is.) */}
           <div className="call-notices" role="status">
-            {unreachable.length > 0 && (
+            {(unreachable.length > 0 || unheard.length > 0) && (
               <ul>
                 {unreachable.map((why) => (
                   <li key={why}>{why}</li>
                 ))}
+                {unheard.length > 0 && <CallUnheard key={unheard[0]!.user_id} client={client} unheard={unheard} />}
               </ul>
             )}
           </div>

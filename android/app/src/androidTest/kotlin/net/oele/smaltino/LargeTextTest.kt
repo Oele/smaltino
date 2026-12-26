@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -45,6 +47,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Person
@@ -54,6 +57,7 @@ import net.oele.smaltino.ui.CallDevices
 import net.oele.smaltino.ui.CallOver
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
+import net.oele.smaltino.ui.IdentityWays
 import net.oele.smaltino.ui.IncomingCall
 import net.oele.smaltino.ui.PanelTile
 import net.oele.smaltino.ui.PhotoPromptRow
@@ -548,6 +552,60 @@ class LargeTextTest {
             assertTrue("$name: $at in $room", at.left >= room.left && at.right <= room.right && at.top >= room.top - 1.dp && at.bottom <= room.bottom + 1.dp)
         }
         shot("large-call-hands")
+    }
+
+    /**
+     * Who hears and sees nothing of us, over a call at twice the size: all the words, the first
+     * by name and the others counted, and both ways to settle it in reach and about the one who
+     * is named; while one is on its way neither can be pressed again, and what went wrong is said.
+     */
+    @Test
+    fun whoIsUnheardInACallIsSaidWithTheWaysToSettleIt() {
+        val people = listOf("Annabel van der Berg", null, "Carolien").mapIndexed { at, name -> Person("@person$at:example.org", name, null) }
+        var call by mutableStateOf(CallState("ann", "wheel", "Wheel", connected = true, unheard = people))
+        val asked = mutableListOf<String>()
+        val going = CompletableDeferred<Unit>()
+        val ways = IdentityWays(
+            withdraw = {
+                asked += "withdraw $it"
+                going.await()
+            },
+            verify = {
+                asked += "verify $it"
+                throw ClientException.Failed("no way there")
+            },
+        )
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Box(Modifier.size(320.dp, 480.dp).testTag("call-room")) { CallOver(call, nameOf = { it }, ways = ways) }
+                }
+            }
+        }
+        val room = bounds("call-room")
+        fun says(words: String) = compose.onNodeWithText(words).performScrollTo().assertIsDisplayed()
+        fun way(tag: String) = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().also {
+            val at = it.getUnclippedBoundsInRoot()
+            assertTrue("$tag: $at in $room", at.left >= room.left && at.right <= room.right)
+        }
+        says(t("{name} and {n} others can't hear or see you: their identity changed.", "name" to "Annabel van der Berg", "n" to 2))
+        shot("large-call-unheard")
+        way("call-identity-settle").performClick()
+        compose.waitForIdle()
+        way("call-identity-settle").assertIsNotEnabled()
+        way("call-identity-verify").assertIsNotEnabled()
+        // Settled: the next is named, and can be settled in turn.
+        going.complete(Unit)
+        compose.runOnIdle { call = call.copy(unheard = people.drop(1)) }
+        says(t("{name} and 1 other can't hear or see you: their identity changed.", "name" to "person1"))
+        way("call-identity-verify").assertIsEnabled().performClick()
+        says("no way there")
+        assertEquals(listOf("withdraw @person0:example.org", "verify @person1:example.org"), asked)
+        compose.runOnIdle { call = call.copy(unheard = people.drop(2)) }
+        says(t("{name} can't hear or see you: their identity changed.", "name" to "Carolien"))
+        compose.onNodeWithText("no way there").assertDoesNotExist()
+        compose.runOnIdle { call = call.copy(unheard = emptyList()) }
+        compose.onNodeWithTag("call-unheard").assertDoesNotExist()
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)

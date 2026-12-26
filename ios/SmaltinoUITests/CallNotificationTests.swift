@@ -920,7 +920,7 @@ private final class PeerCallHeard: CallListener, @unchecked Sendable {
     func onUpdate(update: CallUpdate) {
         switch update {
         case let .declined(userId, _): lock.withLock { declined = userId }
-        case let .members(members, _, _): lock.withLock { count = members.count }
+        case let .members(members, _, _, _): lock.withLock { count = members.count }
         default: break
         }
     }

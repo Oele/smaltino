@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
@@ -162,17 +164,16 @@ fun IdentityNotice(client: Client, roomId: String) {
     BandOf(changed.firstOrNull()) { first -> IdentityChanged(client, first) }
 }
 
-/** The notice of one person's changed identity, and the way to settle it. */
-@Composable
-private fun IdentityChanged(client: Client, first: IdentityChange) {
-    val name = first.person.displayName ?: first.person.userId
-    var busy by remember(first) { mutableStateOf(false) }
-    var problem by remember(first) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    // (Not where it is the user's own identity that is new: nobody else did anything.)
-    val serious = first.wasVerified && !first.ownIsNew
-    val onVerifying = LocalPersonWays.current?.onVerifying
-    fun settle(how: suspend () -> Unit) {
+/** The settling of one person's changed identity: whether it is on its way, and what went wrong with it. */
+@Stable
+internal class Settling(private val scope: CoroutineScope) {
+    var busy by mutableStateOf(false)
+        private set
+    var problem by mutableStateOf<String?>(null)
+        private set
+
+    /** Settles it, by the way it was chosen to be: [how]. */
+    fun by(how: suspend () -> Unit) {
         busy = true
         problem = null
         scope.launch {
@@ -184,6 +185,23 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
             busy = false
         }
     }
+}
+
+/** The settling of what is said of [whose], begun anew when that is somebody else. */
+@Composable
+internal fun rememberSettling(whose: Any): Settling {
+    val scope = rememberCoroutineScope()
+    return remember(whose) { Settling(scope) }
+}
+
+/** The notice of one person's changed identity, and the way to settle it. */
+@Composable
+private fun IdentityChanged(client: Client, first: IdentityChange) {
+    val name = first.person.displayName ?: first.person.userId
+    val settling = rememberSettling(first)
+    // (Not where it is the user's own identity that is new: nobody else did anything.)
+    val serious = first.wasVerified && !first.ownIsNew
+    val onVerifying = LocalPersonWays.current?.onVerifying
     // Wrong now where they had been verified; else something to know.
     Banner(
         if (serious) Tone.Error else Tone.Info,
@@ -204,25 +222,25 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
         actions = listOfNotNull(
             BannerAction(
                 if (serious) t("Withdraw verification") else t("OK"),
-                { settle { if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId) } },
+                { settling.by { if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId) } },
                 main = !first.wasVerified,
-                enabled = !busy,
+                enabled = !settling.busy,
                 tag = "identity-settle",
             ),
             // (What follows is in the settings, under Security, as from their page; verified, the notice goes.)
             BannerAction(
                 t("Verify again"),
                 {
-                    settle {
+                    settling.by {
                         client.requestVerificationOfPerson(first.person.userId)
                         onVerifying?.invoke()
                     }
                 },
                 main = true,
-                enabled = !busy,
+                enabled = !settling.busy,
                 tag = "identity-verify",
             ).takeIf { first.wasVerified },
         ),
-        problem = problem,
+        problem = settling.problem,
     )
 }

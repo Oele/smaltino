@@ -816,6 +816,92 @@ final class CallTests: RoomTest {
         try await cy.leaveCall(in: roomId)
     }
 
+    /// In a call that goes on, a device of somebody the user had verified that comes in with
+    /// another identity gets no key to our sound (the core's held.rs). The call's screen says so,
+    /// by name, with the two ways to settle it that the notice in the conversation has. Verified
+    /// again, over the call, he hears at once, and it is said no more. As Android's
+    /// (CallsTest) and the web's test of the same, which withdraws the verification.
+    func testSomeoneVerifiedWhoComesInWithAnotherIdentityIsSaidNotToHearUntilVerifiedAgain() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        let talk = try await jan.client.startDirectChat(userId: mine.userId)
+        let looking = try await jan.client.openTimeline(roomId: talk, listener: CallTalkNotRead())
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        expandSection("Invites")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        touch(accept, until: element("composer"), "the conversation")
+
+        // The two compare emoji, once from the conversation's info and once from the call.
+        func compare() async throws {
+            try await eventually("the request at jan", seconds: 60) {
+                if case .requested = jan.verification { return true }
+                return false
+            }
+            try await jan.client.acceptVerification()
+            XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+            try await eventually("the emoji at jan") {
+                if case .comparing = jan.verification { return true }
+                return false
+            }
+            element("verification-match").tap()
+            try await jan.client.confirmVerification()
+            XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+            element("verification-continue").tap()
+            XCTAssertTrue(element("verification-done").waitForNonExistence(timeout: 30), "the comparing put away")
+        }
+        touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info, about jan")
+        XCTAssertTrue(element("verify-direct").waitForExistence(timeout: 60), "the way to verify jan")
+        element("verify-direct").tap()
+        try await compare()
+        back()
+
+        // Ida calls; jan starts over, and then comes into the call.
+        let voice = element("call-voice")
+        XCTAssertTrue(voice.waitForExistence(timeout: 60), "the way to call him")
+        still(voice)
+        voice.tap()
+        let told = element("call-told")
+        try await eventually("the SFU reached", seconds: 60) { self.value(of: told).contains("connected") }
+        if case .password = try await jan.client.resetIdentity() {
+            try await jan.client.confirmIdentityReset(password: "jan-secret-1")
+        }
+        let unheard = element("call-unheard-words")
+        XCTAssertFalse(unheard.exists, "nothing said yet")
+        let atJan = CallSeen()
+        let jans = CallSession(client: jan.client, roomId: talk, roomName: me, encrypted: true, standIn: true) { atJan.state = $0 }
+        jans.start()
+        try await says(unheard, "jan\(run) can't hear or see you: their identity changed.", "that jan hears nothing")
+        try await eventually("jan heard, at ida", seconds: 60) { self.value(of: told).contains("heard") }
+        let settle = app.buttons["call-identity-settle"], verify = app.buttons["call-identity-verify"]
+        XCTAssertEqual(settle.label, "Withdraw verification")
+        XCTAssertEqual(verify.label, "Verify again")
+        shot("call-unheard")
+        for way in [settle, verify] {
+            XCTAssertTrue(way.isHittable, "\(way.label), in reach")
+            XCTAssertGreaterThanOrEqual(way.frame.minY, unheard.frame.maxY - 1, "\(way.label), under the words")
+        }
+        XCTAssertEqual(atJan.state?.heard.isEmpty, true, "ida not heard, at jan")
+
+        verify.tap()
+        try await compare()
+        XCTAssertTrue(element("call-screen").exists, "the call, as it was")
+        try await atJan.eventually("ida heard, at jan", seconds: 30, in: self) { atJan.state?.heard.isEmpty == false }
+        try await eventually("said no more") { !unheard.exists }
+        element("call-leave").tap()
+        jans.leave()
+        _ = looking
+    }
+
     /// A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse:
     /// the call ends at once, and its bar says why in plain words, in the app's language (the
     /// core's words.rs). In the words of the library beneath, "no LiveKit transport to publish
@@ -1692,4 +1778,9 @@ final class PeerRings: RingListener, @unchecked Sendable {
     func onRings(rings: [Ring]) {
         lock.withLock { heard += rings.filter(\.rings).map(\.caller.userId) }
     }
+}
+
+/// A conversation a peer in these tests has open without reading it.
+private final class CallTalkNotRead: TimelineListener, @unchecked Sendable {
+    func onUpdate(items: [TimelineItem]) {}
 }

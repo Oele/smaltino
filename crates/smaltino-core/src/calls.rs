@@ -7,7 +7,7 @@
 //! each client: the browser's is JavaScript, Android's is native.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -26,10 +26,11 @@ use vermiculatum::{MatrixClient as _, Member, Slot, call::Event, upkeep::Status}
 use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
-    App, Callback, Error, Result, Subscription,
+    App, Callback, Error, Person, Result, Subscription,
     call_away::{CallAway, Waiting},
+    call_unheard::{self, Unheard},
     gestures::{self, Gestures, Wanted},
-    late_keys::OfACall,
+    late_keys::{InCall, OfACall},
     read_late,
     ring_again::RingAgain,
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
@@ -203,6 +204,11 @@ pub enum CallUpdate {
         /// looks twice that the other is gone: `Company`); an iPhone showed "Calling …" then
         /// (4 December 2026).
         left: Option<CallLeaver>,
+        /// Whoever of them hears and sees nothing of this device, longest in it first: they came
+        /// into the call with another identity than the one the user had verified, and get no
+        /// key until the user has verified them again or withdrawn the verification, and then at
+        /// once (`call_unheard.rs`). To be said so, with those two ways to settle it.
+        unheard: Vec<Person>,
     },
     Key {
         key: CallKey,
@@ -389,7 +395,8 @@ impl App {
     /// with what happens in it from then on. The media is the caller's to see to, with
     /// the keys and the SFU it is told of. Refused where somebody's changed identity holds back
     /// what is sent ([`Error::CallNotBegun`], `held.rs`); a call that is going on when that
-    /// happens goes on, without its media key for the devices of the new identity.
+    /// happens goes on, without its media key for the devices of the new identity, which is told
+    /// ([`CallUpdate::Members`], `unheard`).
     pub async fn join_call(
         &self,
         room_id: &str,
@@ -527,6 +534,8 @@ impl App {
             .keys
             .is_some()
             .then(|| OfACall::new(&self.nudging.nudges));
+        // And whom the key to ours is kept from.
+        let mut unheard = config.keys.is_some().then(|| Unheard::of(&room));
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
@@ -621,6 +630,15 @@ impl App {
                         }
                     }
                     () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
+                    without = async {
+                        match unheard.as_mut() {
+                            Some(unheard) => unheard.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        seen.without = without;
+                        seen.tell(&room, &own, &mut held).await;
+                    }
                     Some(heard) = to_hear.recv() => {
                         gestures.hear(heard, Instant::now(), now_ms());
                     }
@@ -676,9 +694,11 @@ impl App {
                     event = call.events().next() => match event {
                         Some(Event::Members(now)) => {
                             seen.change(now, &room, &own, company.as_mut(), &mut held).await;
-                            if let Some(keys) = keys.as_mut() {
+                            if let (Some(keys), Some(unheard)) = (keys.as_mut(), &unheard) {
                                 let others = seen.members.iter().filter(|m| !mine(m));
-                                keys.members(others.map(|m| (m.user_id.clone(), m.device_id.clone())).collect());
+                                let others: BTreeSet<InCall> = others.map(|m| (m.user_id.clone(), m.device_id.clone())).collect();
+                                unheard.members(others.clone());
+                                keys.members(others);
                             }
                             gestures.members(&seen.members, Instant::now());
                             let me = seen.members.iter().find(mine);
@@ -1135,11 +1155,12 @@ async fn someone_else_in_call(room: &matrix_sdk::Room) -> bool {
 }
 
 /// A list of who is in the call that waits for [`MEMBERS_SETTLE`] before it goes to the
-/// apps, with who left it last, and when it goes.
+/// apps, with who left it last and who hears nothing, and when it goes.
 struct Held {
     members: Vec<CallMember>,
     away: Vec<CallAway>,
     left: Option<CallLeaver>,
+    unheard: Vec<Person>,
     until: Instant,
 }
 
@@ -1150,6 +1171,7 @@ fn pass_on(held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
             members: held.members,
             away: held.away,
             left: held.left,
+            unheard: held.unheard,
         });
     }
 }
@@ -1164,6 +1186,8 @@ struct Seen {
     /// the SFU has them still.
     waiting: Waiting,
     left: Option<CallLeaver>,
+    /// The devices our media key is kept from.
+    without: BTreeSet<InCall>,
 }
 
 impl Seen {
@@ -1249,7 +1273,20 @@ impl Seen {
         {
             company.lost();
         }
-        hold(&now, self.waiting.said(), own, self.left.clone(), held);
+        self.tell(room, own, held).await;
+    }
+
+    /// The list, as it is now, waits to go to the apps ([`hold`]).
+    async fn tell(
+        &self,
+        room: &matrix_sdk::Room,
+        own: &(Option<String>, Option<String>),
+        held: &mut Option<Held>,
+    ) {
+        let now = self.present();
+        let unheard = call_unheard::people(room, &now, &self.without).await;
+        let left = self.left.clone();
+        hold(&now, self.waiting.said(), own, left, unheard, held);
     }
 }
 
@@ -1269,6 +1306,7 @@ fn hold(
     away: Vec<CallAway>,
     own: &(Option<String>, Option<String>),
     left: Option<CallLeaver>,
+    unheard: Vec<Person>,
     held: &mut Option<Held>,
 ) {
     let told = now
@@ -1295,6 +1333,7 @@ fn hold(
         members: told,
         away,
         left,
+        unheard,
         until,
     });
 }

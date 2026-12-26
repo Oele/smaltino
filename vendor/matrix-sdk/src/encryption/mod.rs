@@ -19,8 +19,9 @@
 // (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
 // keys of its device, all the requests with a person, and a way in for a verification message
 // that could be read only late; and nothing encrypted goes straight to the devices of somebody
-// verified who has another identity since (`encrypt_and_send_raw_to_device`). See
-// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+// verified who has another identity since (`encrypt_and_send_raw_to_device`), which is told to
+// whoever listens (`HeldBackToDevices`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -104,6 +105,8 @@ use ruma::{
 };
 use serde::{Deserialize, de::Error as _};
 use tasks::BundleReceiverTask;
+#[cfg(feature = "experimental-send-custom-to-device")]
+use tokio::sync::broadcast;
 use tokio::sync::{Mutex, RwLockReadGuard};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::{Instrument, Span, debug, error, instrument, warn};
@@ -241,6 +244,10 @@ pub(crate) struct EncryptionData {
     /// none was made here (see `Encryption::shows_signs_of_an_identity`).
     pub identity_missing: AtomicBool,
 
+    /// (smaltino) Who listens to what `Encryption::encrypt_and_send_raw_to_device` holds back.
+    #[cfg(feature = "experimental-send-custom-to-device")]
+    pub held_back_to_devices: broadcast::Sender<HeldBackToDevices>,
+
     /// State for the dehydrated-devices manager (event channel, scheduled
     /// rotation task).
     #[cfg(feature = "unstable-msc3814")]
@@ -257,6 +264,8 @@ impl EncryptionData {
             recovery_state: Default::default(),
             secrets_behind_done: Default::default(),
             identity_missing: Default::default(),
+            #[cfg(feature = "experimental-send-custom-to-device")]
+            held_back_to_devices: broadcast::Sender::new(64),
             #[cfg(feature = "unstable-msc3814")]
             dehydrated_devices_state: Default::default(),
         }
@@ -2601,6 +2610,14 @@ impl Encryption {
         });
     }
 
+    /// (smaltino) What [`Self::encrypt_and_send_raw_to_device`] holds back from now on. Whoever
+    /// listens sends it once it is settled, by the same function, which looks again: to whoever
+    /// called it, those devices have it.
+    #[cfg(feature = "experimental-send-custom-to-device")]
+    pub fn held_back_to_devices(&self) -> broadcast::Receiver<HeldBackToDevices> {
+        self.client.inner.e2ee.held_back_to_devices.subscribe()
+    }
+
     /// Encrypts then send the given content via the `/sendToDevice` end-point
     /// using Olm encryption.
     ///
@@ -2614,7 +2631,9 @@ impl Encryption {
     /// (smaltino) Among them those of somebody whom the user had verified and who has another
     /// identity since ([`has_changed_since_verified`]), whatever the strategy: what goes out
     /// this way, such as the media key of a call, is not for whoever that is until the user has
-    /// settled it. The other devices get it, and the caller can try those again.
+    /// settled it. The other devices get it, and the caller can try those again. Where somebody
+    /// listens ([`Self::held_back_to_devices`]) it is theirs to send later, and those devices are
+    /// not among the failures.
     #[cfg(feature = "experimental-send-custom-to-device")]
     pub async fn encrypt_and_send_raw_to_device(
         &self,
@@ -2636,6 +2655,7 @@ impl Encryption {
         let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
 
         let mut changed: BTreeMap<OwnedUserId, bool> = Default::default();
+        let mut without = Vec::new();
         let mut devices = Vec::new();
         for device in recipient_devices {
             let user_id = device.user_id();
@@ -2653,9 +2673,20 @@ impl Encryption {
                 }
             };
             if held_back {
-                failures.push((user_id.to_owned(), device.device_id().to_owned()));
+                without.push((user_id.to_owned(), device.device_id().to_owned()));
             } else {
                 devices.push(device.deref().clone());
+            }
+        }
+        if !without.is_empty() {
+            let told = self.client.inner.e2ee.held_back_to_devices.send(HeldBackToDevices {
+                devices: without,
+                event_type: event_type.to_owned(),
+                content: content.clone(),
+                share_strategy: share_strategy.clone(),
+            });
+            if let Err(nobody_listens) = told {
+                failures.extend(nobody_listens.0.devices);
             }
         }
         if devices.is_empty() {
@@ -2712,6 +2743,22 @@ impl Encryption {
 
         Ok(failures)
     }
+}
+
+/// (smaltino) What was to go to devices of somebody whom the user had verified and who has another
+/// identity since, as it was to go. (Not for a log: it may hold a key.)
+#[cfg(feature = "experimental-send-custom-to-device")]
+#[derive(Clone)]
+#[allow(missing_debug_implementations)]
+pub struct HeldBackToDevices {
+    /// The devices it did not go to.
+    pub devices: Vec<(OwnedUserId, OwnedDeviceId)>,
+    /// The type it was to go by.
+    pub event_type: String,
+    /// What it says.
+    pub content: Raw<AnyToDeviceEventContent>,
+    /// The strategy it was to go with.
+    pub share_strategy: CollectStrategy,
 }
 
 /// (smaltino) Whether this is the identity of somebody else whom the user had verified, and who

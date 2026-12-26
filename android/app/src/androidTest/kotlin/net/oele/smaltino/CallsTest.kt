@@ -1,6 +1,10 @@
 package net.oele.smaltino
 
 import androidx.test.platform.app.InstrumentationRegistry
+import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReset
+import net.oele.smaltino.core.Security
+import net.oele.smaltino.core.Verification
 import net.oele.smaltino.ui.callPermissions
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
@@ -1334,6 +1338,91 @@ class CallsTest : AppTest() {
             instrumentation.runOnMainSync {
                 Calls.leave()
                 bobs.leave()
+            }
+        }
+    }
+
+    /**
+     * In a call that goes on, a device of somebody the user had verified that comes in with
+     * another identity gets no key to our sound (the core's held.rs). The call's screen says so,
+     * by name, with the two ways to settle it that the notice in the conversation has. Verified
+     * again, which is under Security with the call in its bar meanwhile, he hears at once, and it
+     * is said no more. (Withdrawing it, and what is said of several: LargeTextTest.) As the web's
+     * test of the same (chat.spec.ts) and iOS's (CallTests).
+     */
+    @Test
+    fun someoneVerifiedWhoComesInWithAnotherIdentityIsSaidNotToHearUntilVerifiedAgain() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        listOf(
+            jan.subscribeSecurity(object : SecurityListener {
+                override fun onChange(security: Security) = hisSecurity.set(security)
+            }),
+            jan.subscribeVerification(object : VerificationListener {
+                override fun onChange(verification: Verification) = hisVerification.set(verification)
+            }),
+        ).kept()
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
+        val invitation = hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true)
+        waitFor("the invitation", invitation)
+        app.onNode(invitation).performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // The two compare emoji, once from the conversation's info and once from the call.
+        fun compare() {
+            waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
+            runBlocking { jan.acceptVerification() }
+            toTheEmoji()
+            waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+            app.onNodeWithText(t("They match")).performScrollTo().performClick()
+            runBlocking { jan.confirmVerification() }
+            waitFor("the outcome", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+            app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        }
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the way to verify jan", hasTestTag("verify-direct"))
+        app.onNodeWithTag("verify-direct").performClick()
+        compare()
+        waitFor("the conversation again", hasTestTag("voice-call"))
+
+        // Ida calls; jan starts over, and then comes into the call.
+        val atJan = AtomicReference<CallState?>(null)
+        val jans = CallSession(context, jan, talk, "ida$run", true) { atJan.set(it) }
+        try {
+            app.onNodeWithTag("voice-call").performClick()
+            waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+            runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
+            assertTrue("nothing said yet", app.onAllNodes(hasTestTag("call-unheard")).fetchSemanticsNodes().isEmpty())
+            instrumentation.runOnMainSync { jans.start() }
+            val words = t("{name} can't hear or see you: their identity changed.", "name" to "jan$run")
+            waitFor("that jan hears nothing", hasText(words) and hasAnyAncestor(hasTestTag("call-unheard")))
+            waitUntil("jan heard, at ida") { Calls.state.value?.heard?.isNotEmpty() == true }
+            shot("call-unheard")
+            assertTrue("ida not heard, at jan", atJan.get()?.heard?.isEmpty() == true)
+            app.onNodeWithTag("call-identity-settle").assertIsDisplayed()
+
+            app.onNodeWithTag("call-identity-verify").performClick()
+            compare()
+            waitUntil("ida heard, at jan") { atJan.get()?.heard?.isNotEmpty() == true }
+            waitFor("the conversation, with the call in its bar", hasTestTag("call-show"))
+            app.onNodeWithTag("call-show").performClick()
+            waitFor("the call's screen", hasTestTag("call-screen"))
+            assertTrue("said no more", app.onAllNodes(hasTestTag("call-unheard")).fetchSemanticsNodes().isEmpty())
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                jans.leave()
             }
         }
     }

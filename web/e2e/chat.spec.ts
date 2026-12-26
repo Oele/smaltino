@@ -26154,6 +26154,78 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await expect(back).toHaveCount(0, { timeout: 30_000 });
 });
 
+// In a call that goes on, a device of somebody the user had verified that comes in with another
+// identity gets no key to our sound (the core's held.rs). The call's screen says so, by name, with
+// the two ways to settle it that the notice in the conversation has: verifying them again opens
+// over the call, and called off, it is still so. With the verification withdrawn it is said no
+// more, and they hear us at once; not after up to a minute, as the call's library tries again.
+test("in a call, someone verified who comes in with another identity is said not to hear you, until that is settled", async ({ browser, browserName }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const ines = await register(`unheardines${run}`);
+  const otto = await register(`unheardotto${run}`);
+  const i = await openPage(browser);
+  const o = await openPage(browser);
+  await signIn(i, ines);
+  test.skip(browserName === "webkit" && (await keysStayInPage(i)), KEYS_STAY_IN_PAGE);
+  await signIn(o, otto);
+  await startNew(i, "Chat with someone");
+  await i.getByLabel("Who do you want to talk to?").fill(otto.userId);
+  await i.getByRole("button", { name: otto.userId }).click();
+  await expandSection(o, "Invites");
+  await row(o, /Invitation from/).click();
+  await o.getByRole("button", { name: "Accept", exact: true }).click();
+  await seeChange(i, `${otto.name} joined`);
+  await verifiedByEmoji(i, otto, o, ines);
+
+  // Ines calls, and Otto starts over on another device before he answers there.
+  await i.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  const hers = i.locator(".in-call-bar");
+  await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+  const screen = i.getByRole("region", { name: "The call" });
+  const said = screen.locator(".call-notices");
+  const o2 = await openPage(browser);
+  await startsOver(o2, otto);
+  await settingsDialog(o2).getByRole("button", { name: "Close" }).click();
+  await openRow(o2, ines.name);
+  await expect(said.getByRole("listitem")).toHaveCount(0);
+  await o2.locator(".call-bar").getByRole("button", { name: /^Join/ }).click();
+  const his = o2.locator(".in-call-bar");
+  await expect(his).toContainText(`In the call with ${ines.name}.`, { timeout: 30_000 });
+  const unheard = said.locator(".call-unheard");
+  const words = `${otto.name} can't hear or see you: their identity changed.`;
+  await expect(unheard.locator("p")).toHaveText(words, { timeout: 30_000 });
+  // (In a status that was there from the start, which a screen reader reads as it comes.)
+  await expect(screen.getByRole("status").and(said)).toContainText(words);
+  await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
+  await designShot(i, "call-unheard");
+  await i.setViewportSize({ width: 360, height: 740 });
+  await expect(unheard).toBeVisible();
+  expect(await unheard.evaluate((e) => e.scrollWidth - e.clientWidth), "wider than its place").toBeLessThanOrEqual(1);
+  await designShot(i, "call-unheard-narrow");
+  await i.setViewportSize({ width: 1280, height: 800 });
+
+  // Verified again: in its own dialog, over the call. Called off, he is unheard still.
+  await unheard.getByRole("button", { name: "Verify again" }).click();
+  const asking = i.getByRole("dialog", { name: `Verify ${otto.name}` });
+  await expect(asking).toBeVisible();
+  await designShot(i, "call-unheard-verify");
+  await expect(his).not.toHaveAttribute("data-heard", "true");
+  await i.keyboard.press("Escape");
+  await expect(asking).toHaveCount(0);
+  await expect(unheard.locator("p")).toHaveText(words);
+  // (Well past the call library's first tries, the next of them half a minute away or more.)
+  await i.waitForTimeout(15_000);
+  await expect(his).not.toHaveAttribute("data-heard", "true");
+
+  await unheard.getByRole("button", { name: "Withdraw verification" }).click();
+  await expect(unheard).toHaveCount(0);
+  await expect(his).toHaveAttribute("data-heard", "true", { timeout: 10_000 });
+  await expect(hers).toContainText(`In the call with ${otto.name}.`);
+  await hers.getByRole("button", { name: "Leave the call" }).click();
+});
+
 /**
  * The ways homeservers have had of naming the SFU of calls (MatrixRTC, MSC4143), newest first.
  * The core finds it through vermiculatum, which asks the route Matrix 1.20 specifies first,
