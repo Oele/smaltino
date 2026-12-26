@@ -23,6 +23,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -138,7 +139,9 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun aVersionFetchedAfterThePressWaitsForInstallNow() = runBlocking {
-        SiteHere(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
+        // (Half of it is held back until the fetching was seen.)
+        val rest = CountDownLatch(1)
+        SiteHere(99_999, Random(3).nextBytes(1 shl 20), rest = rest).use { site ->
             on(site, unmetered = false)
             assertTrue("the site was asked", Updater.look())
             waitFor("the offer", hasTestTag("new-version") and hasText(t("Smaltino {name} is available.", "name" to "99999 (9.9.99999)")))
@@ -149,6 +152,7 @@ class NewVersionTest : AppTest() {
             waitFor("how far the fetching is", hasTestTag("new-version-fetching"))
             shot("new-version-fetching")
             assertTrue("nothing to press while it is fetched", app.onAllNodes(hasText(t("Install"))).fetchSemanticsNodes().isEmpty())
+            rest.countDown()
             waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText(t("Smaltino {name} has been downloaded.", "name" to "99999 (9.9.99999)")))
             waitFor("the way to install it", hasText(t("Install now")) and hasClickAction())
             // Android is not asked by itself, not even a while later: the user may be typing.
