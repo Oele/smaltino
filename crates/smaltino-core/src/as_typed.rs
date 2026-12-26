@@ -110,9 +110,29 @@ pub(crate) fn as_typed(html: &str, mentioned: Option<&Mentions>) -> Option<Strin
     best.map(|(_, typed)| typed)
 }
 
-/// Whether the message of this HTML says the same as `was`, and hides at least as much of it.
+/// Whether the message of this HTML says the same as `was`, with the same links, and hides at
+/// least as much of it; with other signs in it, or without, that are marks in one message and
+/// words in another.
 pub(crate) fn hides_as_much(was: &str, html: &str) -> bool {
-    Shape::of(was).like(&Shape::of(html)).is_some()
+    let links = |html| {
+        let tags = parts(html).filter_map(|part| match part {
+            Part::Tag(tag) => attribute(tag, "href"),
+            Part::Words(_) => None,
+        });
+        tags.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let said = |html| {
+        let shape = Shape::of(html);
+        let letters = shape.letters.chars().zip(shape.hidden);
+        letters
+            .filter(|(c, _)| !"|*_~`".contains(*c))
+            .collect::<Vec<_>>()
+    };
+    let (before, now) = (said(was), said(html));
+    let mut both = before.iter().zip(&now);
+    links(was) == links(html)
+        && before.len() == now.len()
+        && both.all(|(before, now)| before.0 == now.0 && before.1 <= now.1)
 }
 
 /// How far a message that was made again is the same.
@@ -189,11 +209,8 @@ impl Shape {
                 shape.hidden.push(hide > 0);
             }
         }
-        // (Hidden parts with nothing between them are one, however they are cut up; and so are
-        // bold words and others.)
-        for between in ["</||><||>", "</strong><strong>", "</em><em>", "</del><del>"] {
-            shape.all = shape.all.replace(between, "");
-        }
+        // (Hidden parts with nothing between them are one, however they are cut up.)
+        shape.all = shape.all.replace("</||><||>", "");
         shape
     }
 
@@ -240,8 +257,6 @@ struct Element<'a> {
     language: &'a str,
     /// How much room its blocks take.
     room: usize,
-    /// Where in its line the words ended that have marks around them, and which.
-    marks: Option<(usize, &'static str)>,
 }
 
 impl Element<'_> {
@@ -324,7 +339,6 @@ impl<'a> Writer<'a> {
             marked: false,
             language: "",
             room: 0,
-            marks: None,
         });
     }
 
@@ -425,7 +439,7 @@ impl<'a> Writer<'a> {
                 // (With that before it a link would be a picture.)
                 before.insert(before.len() - 1, '\\');
             }
-            self.join(name, &words);
+            self.add(&words);
             return;
         }
         match name {
@@ -490,34 +504,6 @@ impl<'a> Writer<'a> {
                 }
                 self.stand(element.blocks);
             }
-        }
-    }
-
-    /// Adds words that have marks around them. Two that are bold with nothing between them are
-    /// one then (`**a****b**` would be neither).
-    fn join(&mut self, name: &str, words: &str) {
-        let mark = match name {
-            "strong" | "b" => "**",
-            "del" | "s" | "strike" => "~~",
-            "em" | "i" if self.way.stars => "*",
-            _ => return self.add(words),
-        };
-        let Some(element) = self.open.last_mut() else {
-            return;
-        };
-        let rest = words
-            .strip_prefix(mark)
-            .filter(|_| element.marks == Some((element.line.len(), mark)));
-        if let Some(rest) = rest {
-            element.line.truncate(element.line.len() - mark.len());
-            self.add(rest);
-        } else {
-            self.add(words);
-        }
-        if words.ends_with(mark)
-            && let Some(element) = self.open.last_mut()
-        {
-            element.marks = Some((element.line.len(), mark));
         }
     }
 
@@ -726,7 +712,7 @@ mod tests {
     use crate::{
         spoilers::{
             OPENS,
-            made::{Made, chance, takes_in_proportion, told, wrong},
+            made::{Made, chance, takes_in_proportion, told, told_and_lost},
         },
         timeline::{made_of, safe_html, with_formatting},
     };
@@ -773,6 +759,18 @@ mod tests {
         }
     }
 
+    /// An element that is not closed in its own paragraph hides all, also once it is corrected.
+    #[test]
+    fn what_never_ends_comes_back_hidden() {
+        let typed = "The ending<span data-mx-spoiler>Jon dies.\n\nHe returns.</span>";
+        let back = back(typed);
+        let (plain, _) = with_formatting(back.clone(), &back, false);
+        assert!(
+            !plain.contains("Jon") && !plain.contains("returns"),
+            "{back}"
+        );
+    }
+
     /// Another way to type the same message.
     #[test]
     fn what_comes_back_is_the_same_message() {
@@ -785,7 +783,7 @@ mod tests {
             ("||a||b||c||", "||a||b||c||"),
             // What looks like a mark and is none.
             (r"1\. a \*b\* ||c||", r"1\. a \*b\* ||c||"),
-            (r"\# a ||b|| \||c||", r"\# a ||b|| \|\|c\|\|"),
+            (r"\# a ||b|| \||c\||", r"\# a ||b|| \|\|c\|\|"),
             (
                 "||a||\n\n| b | c |\n|:-:|---|\n| d\\|e | `f` |",
                 "||a||\n\n| b | c |\n| :-: | --- |\n| d\\|e | `f` |",
@@ -835,9 +833,11 @@ mod tests {
                 r"||a||\![b](https://example.org)",
             ),
             (
-                "<b>a</b><b>b</b> <span data-mx-spoiler=\"\">c*d*</span>",
-                r"**ab** ||c\*d\*||",
+                "<b>a</b> <span data-mx-spoiler=\"\">c*d*</span>",
+                r"**a** ||c\*d\*||",
             ),
+            // Over an empty line.
+            ("<span data-mx-spoiler=\"\">a<br><br>b</span>", "||a\n\nb||"),
         ] {
             assert_eq!(as_typed(html, None).as_deref(), Some(typed), "{html}");
         }
@@ -863,7 +863,7 @@ mod tests {
             ),
             (
                 format!("https://example.org/{}", hidden("secret")),
-                "https://example.org/<span data-mx-spoiler>secret</span>",
+                "https://example.org/||secret||",
             ),
             // (Nothing at all is hidden here.)
             (format!("5 &lt; 6{}", hidden("")), "5 < 6"),
@@ -1093,29 +1093,31 @@ mod tests {
         );
     }
 
-    /// What the marks were meant to hide is hidden, all of it and nothing else, and stays so
+    /// What the marks were meant to hide is hidden, all of it and little else, and stays so
     /// when the message is corrected.
     #[test]
     fn what_the_marks_were_meant_to_hide_is_hidden() {
         let mut made = Made::by(chance());
-        let (mut hiding, mut lost) = (0, 0);
+        let (mut hiding, mut hidden_too, mut lost) = (0, 0, 0);
         for _ in 0..10_000 {
             let typed = made.message();
-            let faults = wrong(&typed);
-            assert!(faults.is_empty(), "{typed}\n\n{faults:?}");
+            let (told, too_much) = told_and_lost(&typed);
+            assert!(told.is_empty(), "{typed}\n\n{told:?}");
             let html = made_of(&typed);
             if !html.contains("data-mx-spoiler") {
                 continue;
             }
             hiding += 1;
+            hidden_too += usize::from(too_much > 0);
             let Some(back) = as_typed(&html, None) else {
                 lost += 1;
                 continue;
             };
-            let faults = wrong(&back);
-            assert!(faults.is_empty(), "{typed}\n\n{back}\n\n{faults:?}");
+            let (told, _) = told_and_lost(&back);
+            assert!(told.is_empty(), "{typed}\n\n{back}\n\n{told:?}");
         }
         assert!(hiding > 5_000, "{hiding}");
+        assert!(hidden_too * 50 < hiding, "{hidden_too} of {hiding}");
         assert!(lost * 1000 < hiding, "{lost} of {hiding}");
     }
 }

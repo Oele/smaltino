@@ -83,7 +83,9 @@ function useStillLive(body: LiveLocation): boolean {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!body.live || body.until <= now) return;
-    const timer = setTimeout(() => setNow(Date.now()), body.until - now + 500);
+    // (A day at most: a browser's timer of more than 24 days goes off at once, and how long
+    // somebody shares is for them to say.)
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(body.until - now + 500, 86_400_000));
     return () => clearTimeout(timer);
   }, [body.live, body.until, now]);
   return body.live && body.until > now;

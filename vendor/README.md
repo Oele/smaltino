@@ -510,14 +510,15 @@ The crate's own unit tests build again with this change since 2026-12-18: the
 from the SDK's `matrix-sdk-crypto-0.21.0` tag with all of `matrix-sdk-crypto.patch` applied
 (`cargo test -p matrix-sdk-crypto --lib`), its 484 unit tests passed then, one ignored.
 
-## matrix-sdk-crypto and matrix-sdk 0.21.0 + a request to verify waits for the keys of who asks
+## matrix-sdk-crypto, matrix-sdk-base and matrix-sdk 0.21.0 + a request to verify waits for the keys of who asks
 
 Ours, added on 2026-12-26, in matrix-sdk-crypto's `src/verification/early_requests.rs` (new),
-`src/verification/machine.rs`, `src/verification/mod.rs` and `src/machine/mod.rs`, and in
-matrix-sdk's `src/encryption/mod.rs` (each says so at its top); about 460 lines in
-`matrix-sdk-crypto.patch` and 60 in `matrix-sdk.patch`. Not upstream: the fault is reported as
-matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main` of 2026-12-26 still ignores such a
-request.
+`src/verification/machine.rs`, `src/verification/requests.rs`, `src/verification/cache.rs`,
+`src/verification/mod.rs` and `src/machine/mod.rs`, in matrix-sdk-base's `src/client.rs`, and in
+matrix-sdk's `src/encryption/mod.rs` (each says so at its top); about 580 lines in
+`matrix-sdk-crypto.patch`, five in `matrix-sdk-base.patch` and 60 in `matrix-sdk.patch`. Not
+upstream: the fault is reported as matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main`
+of 2026-12-26 still ignores such a request.
 
 Why it is needed: the crypto machine takes a request to verify only from a device whose keys it
 has, and ignored any other ("Could not retrieve the device data for the incoming verification
@@ -535,21 +536,35 @@ What is different now:
   as long as `is_verification_request_waiting` says that the request waits. (That looks first
   whether the device is known by now: the SDK's news of devices is sent out just before the
   machine takes requests up.) Of one device the latest request is kept, and one that waited is
-  left out if a verification with its sender is going on by then, which it would end.
+  called off if a verification with its sender is going on by then, which it would end.
 - Anybody can have a request kept, so few are: four of one person, and 32 of all but our user
   together. Our user's own make room for nobody. Of the others one that was sent in a room, which
   takes being in one with our user, makes no room for one that was sent to the device.
 - One that waits is let go of by whatever message follows it, from the one who asked or from our
   user: it was called off, or our user has answered it on another device. That it is over is
-  remembered as well (in a list of its own, as short as that of the requests, so that nobody can
-  have what has ended here forgotten): in a room the request itself can still be read late.
-- A request that has ended here is ignored when it comes by again. The sync brings a room's
+  remembered as well: in a room the request itself can still be read late. It is so in a list of
+  its own, as short as that of the requests, for anybody can say it of requests that never were.
+- A request that this device has, and that our user answers or declines in the room from another
+  device, ends here with `m.accepted`. The machine looked for the request under our user, and it
+  is kept under the one who asked, so it stayed open.
+- A request that has ended here is ignored when it comes by again, for as long as it is
+  remembered: the last eight with one person, and 64 of all but our user together. (It was 64 of
+  all, which one stranger could fill. Now that takes eight of them.) The sync brings a room's
   messages a second time when the room is opened, and the machine, which removes what has ended
   (`garbage_collect`), made a new request of it. If the sender had asked again since, as a
   Smaltino does by itself when an answer could not be read in time, `insert_request` called both
-  off: "The verification was called off". (It also called off a new request over one that was
-  done and not removed yet.)
-- So is a request in a room that is older than the last one of the same device.
+  off: "The verification was called off". (It also called off a new request, and
+  `VerificationCache::insert` a new comparison, over one that was done and not removed yet.)
+- So is a request in a room that is older than the last one of the same device that was taken up,
+  or waits; also where it waited itself, and the device became known in another way than by a
+  `/keys/query` response here.
+- What waits and what is remembered is in memory, and `BaseClient::regenerate_olm` makes the
+  machine anew where another process had the store meanwhile, as the extension that shows
+  notifications on an iPhone does. The new machine takes both over
+  (`OlmMachine::take_over_verification_requests`). Not a request that was taken up already: it
+  works with the store of the machine it is of. That is as in the published SDK. Such a request
+  stays on screen, but what the other side says after that is not matched to it, and it has to
+  be asked again.
 - `Encryption::receive_late_verification_event` hands the machine a message of a room that could
   be decrypted only after it had arrived. The SDK shows such a message but does not hand it over
   (its event cache decrypts it, and the crypto machine is not told). The core used to turn such
@@ -558,11 +573,14 @@ What is different now:
   the core to end those before it makes one itself: `insert_request` would end both.
 
 The tests: `src/verification_early_tests.rs` of the core has two crypto machines meet each of
-these without a server, and `crates/smaltino-core/tests/early_request/` has the whole of it with
-one, as `verification_request_from_a_device_the_receiver_was_not_told_of` in `faults.rs` for the
-devices of one person. Each was seen to fail on both lab servers without the part of the change
-that it is about, but for two that say what must stay as it was: `a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over`
-and `a_request_that_an_older_smaltino_turns_away_is_asked_again`.
+these without a server; `src/verification_server_tests.rs` has the core before a server that says
+what the test wants, for what a real one cannot be brought to (another process on the store is
+there); and `crates/smaltino-core/tests/early_request/` has the whole of it with a lab server, as
+`verification_request_from_a_device_the_receiver_was_not_told_of` in `faults.rs` has for the
+devices of one person. Each was seen to fail without the part of the change that it is about,
+those with a lab server on both, but for two that say what must stay as it was:
+`a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over` and
+`a_request_that_an_older_smaltino_turns_away_is_asked_again`.
 
 When it can go: when a release of the SDK keeps a request until it knows the device (#5007) and
 hands over what its event cache decrypts late, and a request that comes by again does not end
@@ -2237,3 +2255,25 @@ What it does: the same request where `send_single_receipt` would send one, and n
 
 When it can go: when a release of matrix-sdk-ui sends `m.fully_read` without unsetting the flag,
 or lets the caller say so.
+
+## matrix-sdk-base 0.21.0 + the OlmMachine made anew waits for nobody without end
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`BaseClient::regenerate_olm` in `src/client.rs`, some
+twelve lines). Not reported upstream yet; the code there was the same in 0.21.0.
+
+Why it is needed: when another process had the key store (on iOS the extension that is woken for a
+notification), the app reads its keys anew as soon as it has the store back: `regenerate_olm`
+takes the write lock on the `OlmMachine`. Several functions of the SDK hold a read guard of it
+while they ask the server something, and take a second one to put the answer away
+(`Encryption::request_user_identity`, `query_own_keys`, `ensure_initial_key_query` and
+`ensure_device_keys_upload` among them). Tokio's lock is fair: once a writer waits, no reader gets
+in any more. So the second guard waited for the writer and the writer for the first guard, for
+good, and until the app was ended nothing encrypted was sent or read.
+
+What it does: the writer waits a quarter of a second at a time, and gives up its place in the
+queue in between, in which who holds a guard gets the second one and is done. One place, and not
+every function that holds a guard too long: the next one would be forgotten.
+
+`crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
+
+When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.

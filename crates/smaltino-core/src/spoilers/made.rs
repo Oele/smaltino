@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     one_line::{Part, attribute, name_of, parts},
-    timeline::{safe_html, with_formatting},
+    timeline::{first_link_written, safe_html, with_formatting},
 };
 
 /// Fails where `read` takes much more than four times as long for a `text` that is four times as
@@ -42,6 +42,16 @@ pub(crate) fn chance() -> impl FnMut(usize) -> usize {
     }
 }
 
+/// The words in `text` that are `h1x`, `v2x` and so on, also where nothing is between them.
+pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive('x').filter_map(|piece| {
+        let number = piece.strip_suffix('x')?;
+        let before = number.trim_end_matches(|c: char| c.is_ascii_digit());
+        let is_one = before.len() < number.len() && before.ends_with(['w', 'h', 'v']);
+        is_one.then(|| &piece[before.len() - 1..])
+    })
+}
+
 /// The words of a message as an app shows it that are `w1x`, `w2x` and so on, also those in
 /// the address of a link: those that are hidden, and those that are not.
 pub(crate) fn told(html: &str) -> [Vec<String>; 2] {
@@ -56,10 +66,7 @@ pub(crate) fn told(html: &str) -> [Vec<String>; 2] {
                 (_, false) => open.push(attribute(tag, "data-mx-spoiler").is_some()),
             }
         }
-        let words = said.split(|c: char| !c.is_ascii_alphanumeric());
-        let words =
-            words.filter(|w| w.starts_with(['w', 'h', 'v']) && w.ends_with('x') && w.len() > 2);
-        told[usize::from(!open.contains(&true))].extend(words.map(str::to_owned));
+        told[usize::from(!open.contains(&true))].extend(words(said).map(str::to_owned));
     }
     told
 }
@@ -69,6 +76,9 @@ pub(crate) fn told(html: &str) -> [Vec<String>; 2] {
 pub(crate) struct Made<F> {
     one_of: F,
     words: usize,
+    /// Whether this message has marks in marks, which have no meaning of their own: then with
+    /// spaces beside them, and with nothing else in it that leaves in doubt which are the pairs.
+    nested: bool,
     /// The addresses that links refer to, which come last.
     addresses: String,
 }
@@ -78,6 +88,7 @@ impl<F: FnMut(usize) -> usize> Made<F> {
         Self {
             one_of,
             words: 0,
+            nested: false,
             addresses: String::new(),
         }
     }
@@ -107,7 +118,7 @@ impl<F: FnMut(usize) -> usize> Made<F> {
             8 => format!("「{word}」"),
             9 => format!("ヤス{word}です"),
             10 => format!("{word}, {other}!"),
-            11 => format!("if {word} || {other}"),
+            11 if !self.nested || kind == 'v' => format!("if {word} || {other}"),
             12 => format!("`{word} || {other}`"),
             _ => word,
         }
@@ -115,21 +126,32 @@ impl<F: FnMut(usize) -> usize> Made<F> {
 
     /// Something hidden among words, with marks around it.
     fn hidden(&mut self) -> String {
-        let words = self.plain('h');
-        match (self.one_of)(9) {
+        let way = (self.one_of)(12);
+        let words = match way {
+            // (With an "or" in it too, what comes after that is told: `||a || b ||and`. It is
+            // not to be told from `||a || and ||b||`.)
+            2 | 6 => self.word('h'),
+            _ => self.plain('h'),
+        };
+        match way {
             0 => format!("<span data-mx-spoiler>{words}</span>"),
-            1 => {
+            1 | 4 => {
                 let more = self.plain('h');
-                format!("||{words}\n{more}||")
+                let lines = if way == 1 { "\n" } else { "\n\n" };
+                format!("||{words}{lines}{more}||")
             }
-            2 => {
+            6 => format!("||{words}\n||{}||", self.plain('h')),
+            2 if self.nested => {
                 let (before, after) = (self.word('h'), self.word('h'));
                 format!("||{before} ||{words}|| {after}||")
             }
-            3 => {
+            3 if self.nested => {
                 let (before, after) = (self.word('h'), self.word('h'));
                 format!("||{before} (||{words}||) {after}||")
             }
+            2 => format!("||{words} ||"),
+            3 => format!("||{words}||{}", self.word('v')),
+            5 if !self.nested => format!("{}||{words}||", self.word('v')),
             _ => format!("||{words}||"),
         }
     }
@@ -149,7 +171,7 @@ impl<F: FnMut(usize) -> usize> Made<F> {
                 0 => write!(line, "({words})"),
                 1 => write!(line, "\"{words}\""),
                 2 => write!(line, "**{words}**"),
-                3 => write!(line, "犯人は{words}です"),
+                3 if !self.nested => write!(line, "犯人は{words}です"),
                 4 => write!(line, "{words}."),
                 _ => write!(line, "{words}"),
             };
@@ -183,9 +205,10 @@ impl<F: FnMut(usize) -> usize> Made<F> {
     /// A message of one to three of such things.
     pub(crate) fn message(&mut self) -> String {
         self.words = 0;
+        self.nested = (self.one_of)(2) == 0;
         let mut blocks: Vec<String> = Vec::new();
         for _ in 0..=(self.one_of)(3) {
-            let block = match (self.one_of)(6) {
+            let block = match (self.one_of)(11) {
                 0 => self.block('v'),
                 1 => format!("- {}\n- {}", self.line(), self.line()),
                 2 => format!("||\n{}\n||", self.block('h')),
@@ -193,6 +216,17 @@ impl<F: FnMut(usize) -> usize> Made<F> {
                     let lines = format!("||\n{}\n||\n{}", self.block('h'), self.line());
                     format!("> {}", lines.replace('\n', "\n> "))
                 }
+                // With words on the line of one of the two marks.
+                4 => format!("{} ||\n{}\n||", self.plain('v'), self.block('h')),
+                5 => format!("||\n{}\n|| {}", self.block('h'), self.plain('v')),
+                // Against a block of code, and right under a table.
+                6 => format!("||```\n{}\n```||", self.word('h')),
+                7 => format!(
+                    "| {} |\n|---|\n| {} |\n{}",
+                    self.word('v'),
+                    self.word('v'),
+                    self.line()
+                ),
                 _ => self.line(),
             };
             blocks.push(block);
@@ -206,29 +240,22 @@ impl<F: FnMut(usize) -> usize> Made<F> {
     }
 }
 
-/// The words that are not to be seen in this message and are, and the other way around, in
-/// its plain text too.
-pub(crate) fn wrong(typed: &str) -> Vec<String> {
+/// The words that were to be hidden in this message and are told: by its plain text, its HTML,
+/// or whoever is asked for a preview of a link. And how many others are hidden with them.
+pub(crate) fn told_and_lost(typed: &str) -> (Vec<String>, usize) {
     let (plain, formatted) = with_formatting(typed.to_owned(), typed, false);
     let html = safe_html(formatted.as_ref()).unwrap_or_default();
-    let mut wrong = Vec::new();
-    for word in typed.split(|c: char| !c.is_ascii_alphanumeric()) {
-        if !word.ends_with('x') || word.len() < 3 {
-            continue;
-        }
-        let in_plain = plain
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|other| other == word);
-        let hidden = word.starts_with('h');
-        if in_plain == hidden {
-            wrong.push(format!("{word} in the plain text"));
-        }
-        if formatted.is_some() || hidden {
-            let [as_hidden, seen] = told(&html).map(|words| words.contains(&word.to_owned()));
-            if seen == hidden || as_hidden != hidden {
-                wrong.push(format!("{word} in the HTML"));
-            }
+    let [hidden, seen] = told(&html);
+    let link = first_link_written(typed).unwrap_or_default();
+    let (mut wrong, mut lost) = (Vec::new(), 0);
+    for word in words(typed) {
+        let is_in = |text: &str| words(text).any(|other| other == word);
+        let is_one = |words: &[String]| words.iter().any(|other| other == word);
+        if !word.starts_with('h') {
+            lost += usize::from(is_one(&hidden) || !is_in(&plain));
+        } else if is_in(&plain) || is_in(&link) || is_one(&seen) || !is_one(&hidden) {
+            wrong.push(word.to_owned());
         }
     }
-    wrong
+    (wrong, lost)
 }

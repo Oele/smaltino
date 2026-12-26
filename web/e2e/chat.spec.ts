@@ -5141,7 +5141,7 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await conversationOpen(b);
 
   // The bar: after "Strikethrough", around what is selected, and away again when it is chosen
-  // again. A space at the end of what is selected stays outside: marks with one inside hide nothing.
+  // again. A space at the end of what is selected stays outside: it is none of the hidden words.
   await a.getByRole("button", { name: "Attach" }).click();
   await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Formatting" }).click();
   const bar = a.getByRole("toolbar", { name: "Text formatting" });
@@ -5166,12 +5166,14 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await expect(composer(a)).toHaveValue("- ash\n- bone");
   // Whatever is selected: with the marks in it they are taken away; around hidden words they
   // become one pair; the whole of a word of which a part is selected; and in a table, where
-  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.)
+  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.) With
+  // nothing selected, right after a word too, marks to write between.
   for (const [typed, start, end, then] of [
     ["😀 ||red pot||", 3, 14, "😀 red pot"],
     ["||red pot||", 0, 11, "red pot"],
     ['it was "||Fin||"', 0, 16, '||it was "Fin"||'],
     ["the red pot", 5, 6, "the ||red|| pot"],
+    ["the red pot", 11, 11, "the red pot||||"],
     ["| a |\n|---|\n| red |", 14, 17, "| a |\n|---|\n| <span data-mx-spoiler>red</span> |"],
   ] as const) {
     await composer(a).fill(typed);
@@ -10909,6 +10911,44 @@ test("a place is shared as it changes, and stopped", async ({ browser }) => {
   const own = messages(k).locator("figure.live-location");
   await expect(own).toContainText("No longer shared");
   await expect(own.getByRole("button", { name: "Stop sharing" })).toHaveCount(0);
+});
+
+// How long somebody shares their place is for their app to say, and it may say years. A
+// browser's timer of more than 24 days goes off at once: the page would draw the item again
+// and again for as long as it is in sight.
+test("a place shared for years does not keep the page busy", async ({ browser }) => {
+  const run = runId();
+  const mia = await register(`mia${run}`);
+  const noa = await register(`noa${run}`);
+  const miaToken = await apiToken(mia);
+  const noaToken = await apiToken(noa);
+  const walk = await createPlainRoom(noaToken, `Trek ${run}`, [mia]);
+  await joinRoom(miaToken, walk);
+  await sendState(noaToken, walk, "org.matrix.msc3672.beacon_info", noa.userId, {
+    live: true,
+    "org.matrix.msc3488.ts": Date.now(),
+    timeout: 9_000_000_000_000_000,
+    "org.matrix.msc3488.asset": { type: "m.self" },
+  });
+
+  const m = await openPage(browser);
+  // The timers asked for that a browser cannot keep.
+  await m.addInitScript(() => {
+    const real = window.setTimeout;
+    const counted = window as unknown as { tooLong: number };
+    counted.tooLong = 0;
+    window.setTimeout = ((what: TimerHandler, ms?: number, ...rest: unknown[]) => {
+      if ((ms ?? 0) > 2 ** 31 - 1) counted.tooLong += 1;
+      return real(what, ms, ...rest);
+    }) as typeof window.setTimeout;
+  });
+  await m.reload();
+  await signIn(m, mia);
+  await row(m, `Trek ${run}`).click();
+  await conversationOpen(m);
+  await expect(messages(m).locator("figure.live-location")).toContainText("Shared until");
+  await m.waitForTimeout(1_500);
+  expect(await m.evaluate(() => (window as unknown as { tooLong: number }).tooLong), "timers of more than 24 days").toBe(0);
 });
 
 // A conversation exported from its start, from the room's info: as text, each line with

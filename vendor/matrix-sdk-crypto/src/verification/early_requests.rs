@@ -1,6 +1,6 @@
 // (smaltino) Not in matrix-sdk-crypto 0.21.0: requests to verify from devices that we
-// do not know yet. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-// smaltino repository.
+// do not know yet, and what is remembered of those that are over. See vendor/README.md
+// and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -16,8 +16,17 @@ use super::{FlowId, event_enums::RequestContent};
 
 /// How many requests of one person wait at most, and of everybody but our user together. What
 /// is said of requests that are not here ([`EarlyRequests::over`]) is kept as sparingly.
-const FROM_ONE_AT_MOST: usize = 4;
-const KEPT_AT_MOST: usize = 32;
+const WAITING: AtMost = AtMost { of_one: 4, of_others: 32 };
+
+/// How many requests that were here and have ended are remembered.
+const ENDED: AtMost = AtMost { of_one: 8, of_others: 64 };
+
+/// How much is kept of one person, and of everybody but our user together.
+#[derive(Clone, Copy)]
+struct AtMost {
+    of_one: usize,
+    of_others: usize,
+}
 
 /// The requests to verify that came before the keys of the device they are from, which wait for
 /// them; and what a request that comes by again, or late, is told from a new one by.
@@ -118,18 +127,44 @@ impl Sent for Over {
     }
 }
 
+impl Sent for EndedRequest {
+    fn by(&self) -> &UserId {
+        &self.with
+    }
+
+    fn in_room(&self) -> bool {
+        self.flow_id.room_id().is_some()
+    }
+}
+
+/// A request that has ended and was removed, and who it was with.
+#[derive(Clone, Debug)]
+pub(super) struct EndedRequest {
+    pub with: OwnedUserId,
+    pub flow_id: FlowId,
+}
+
+impl EndedRequest {
+    /// Adds this to those that are remembered. However many requests somebody makes, those of
+    /// others stay known.
+    pub fn remember_in(self, ended: &mut VecDeque<Self>, own_user_id: &UserId) {
+        put(ended, self, ENDED, own_user_id);
+    }
+}
+
 /// Puts `new` last in `kept`, in the place of the oldest where there are enough: of the same
 /// person's, where they have their share; else of others', and of those first one that was not
 /// sent in a room, which cannot take the place of one that was. Our user's own make room for
 /// nobody else's.
-fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, own_user_id: &UserId) {
+fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, at_most: AtMost, own_user_id: &UserId) {
     let of_others = |kept: &T| kept.by() != own_user_id;
     let theirs = |kept: &T| kept.by() == new.by();
 
-    if kept.iter().filter(|kept| theirs(kept)).count() >= FROM_ONE_AT_MOST {
+    if kept.iter().filter(|kept| theirs(kept)).count() >= at_most.of_one {
         let oldest = kept.iter().position(theirs);
         kept.remove(oldest.unwrap_or_default());
-    } else if of_others(&new) && kept.iter().filter(|kept| of_others(kept)).count() >= KEPT_AT_MOST
+    } else if of_others(&new)
+        && kept.iter().filter(|kept| of_others(kept)).count() >= at_most.of_others
     {
         let stranger = kept.iter().position(|kept| of_others(kept) && !kept.in_room());
         let oldest = || new.in_room().then(|| kept.iter().position(of_others)).flatten();
@@ -157,7 +192,7 @@ impl EarlyRequests {
         self.waiting.retain(|kept| {
             kept.sender != request.sender || kept.device_id() != request.device_id()
         });
-        put(&mut self.waiting, request, &self.own_user_id);
+        put(&mut self.waiting, request, WAITING, &self.own_user_id);
     }
 
     /// Lets go of a request that is taken up. Whether it was kept.
@@ -216,7 +251,7 @@ impl EarlyRequests {
                 flow_id: flow_id.to_owned(),
                 heard: MilliSecondsSinceUnixEpoch::now(),
             };
-            put(&mut self.over, over, &self.own_user_id);
+            put(&mut self.over, over, WAITING, &self.own_user_id);
         }
     }
 
