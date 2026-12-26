@@ -2041,7 +2041,7 @@ async fn who_asks_to_verify_during_another_verification_has_a_turn() {
 
     // Abe first, then Bea; Thyra joins the conversation that each request begins.
     let mut askers = Vec::new();
-    for name in ["abe", "bea"] {
+    for name in ["abigail", "beatrijs"] {
         let name = format!("{name}{run}");
         let id = register(&lab, &name, "turn-secret-1").await;
         let (app, sub, rooms) = syncing(&store, &lab, &name, "turn-secret-1").await;

@@ -44,7 +44,7 @@ class RoomBarTest : AppTest() {
     private val dp get() = instrumentation.targetContext.resources.displayMetrics.density
 
     @After
-    fun usualFontScale() = fontScale(1f)
+    fun textAsItWas() = usualFontScale()
 
     private fun at(matcher: SemanticsMatcher): Rect =
         app.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInWindow

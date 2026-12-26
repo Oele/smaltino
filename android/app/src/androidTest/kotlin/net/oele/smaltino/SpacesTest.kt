@@ -468,7 +468,7 @@ class SpacesTest : AppTest() {
             app.onNodeWithContentDescription("Back").performClick()
             waitFor("the list", hasTestTag("space-info"))
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 }

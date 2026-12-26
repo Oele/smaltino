@@ -267,7 +267,7 @@ class OwnListsTest : AppTest() {
                 clearConversationFilters()
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 

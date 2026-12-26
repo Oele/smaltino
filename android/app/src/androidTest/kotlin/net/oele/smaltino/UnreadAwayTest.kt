@@ -429,7 +429,7 @@ class UnreadAwayTest : AppTest() {
             )
             dayUnder("going back at twice the size")
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
         assertTrue(over.joinToString("; "), over.isEmpty())
     }

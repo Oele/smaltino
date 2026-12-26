@@ -265,12 +265,22 @@ abstract class AppTest {
      * with it the account; what the app shows it has to know from what it kept on disk.
      */
     protected fun startAgain() {
+        closeScreen()
+        again = ActivityScenario.launch(MainActivity::class.java)
+        closed = false
+    }
+
+    /** Whether the app's window was closed, for [startAgain] to open a new one. */
+    private var closed = false
+
+    private fun closeScreen() {
+        if (closed) return
         // What the last touch or word set going goes on first, as it does within a frame outside
         // the tests: the rule's second version does it only when it is waited for, and what was
         // typed right before was lost with the screen, not kept as a draft.
         app.waitForIdle()
         (again ?: app.activityRule.scenario).close()
-        again = ActivityScenario.launch(MainActivity::class.java)
+        closed = true
     }
 
     /** A device of `name`, signed in and syncing, that is the core alone: no screen. */
@@ -543,9 +553,23 @@ abstract class AppTest {
 
     /**
      * Sets the device's font scale (2 is Android 14's largest): for the app as it starts again
-     * ([startAgain]). A test that sets it puts it back to 1 after itself.
+     * ([startAgain]). A test that sets it puts it back after itself ([usualFontScale]).
+     *
+     * The app's window is closed before it: Android makes an open one anew for another size of
+     * text, and the rule, waiting for the app in the middle of that, now and then waited for good
+     * (nothing went on in the app: twice on 26 December 2026).
      */
     protected fun fontScale(scale: Float) {
+        closeScreen()
+        setFontScale(scale)
+        val until = SystemClock.uptimeMillis() + 5_000
+        while (instrumentation.targetContext.resources.configuration.fontScale != scale && SystemClock.uptimeMillis() < until) Thread.sleep(50)
+    }
+
+    /** The size of text the device came with, at the end of a test that set another. */
+    protected fun usualFontScale() = setFontScale(1f)
+
+    private fun setFontScale(scale: Float) {
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("settings put system font_scale $scale"))
             .use { it.readBytes() }
     }
@@ -621,7 +645,7 @@ abstract class AppTest {
                 }
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 
