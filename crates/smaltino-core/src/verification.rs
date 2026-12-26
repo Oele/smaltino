@@ -191,6 +191,14 @@ impl Verification {
     }
 }
 
+/// Whether a code or a comparison of `request` that ended so was ended by the SDK, because the
+/// other device began something in the same instant: by this device, with the request left as
+/// it is. The other device's end of it, and what is refused here, end the request too, which
+/// says why; what follows a request can hear of that end before it hears of the beginning.
+fn given_up_by_the_sdk(request: &VerificationRequest, info: &CancelInfo) -> bool {
+    !request.is_cancelled() && info.cancelled_by_us() && *info.cancel_code() == CancelCode::User
+}
+
 /// What a QR code is for, by how it begins: both kinds that these apps show and scan are
 /// told apart here, for each to say what the other is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1878,7 +1886,8 @@ impl Verifier {
             flow_id = request.flow_id(),
             "both devices began the comparison at once"
         );
-        self.flow().told = Some(Verification::collided());
+        // (What was said already stays: a code refused here right as it is ending looks the same.)
+        self.flow().told.get_or_insert_with(Verification::collided);
         if let Err(e) = request.cancel().await {
             tracing::warn!("could not end a verification in which both devices began: {e}");
         }
@@ -1954,7 +1963,9 @@ impl Verifier {
                         // SDK ends one that it made in the instant the other device began
                         // the comparison, with that comparison.
                         Begun::QrV1(qr) => {
-                            if qr.is_cancelled() {
+                            if let QrVerificationState::Cancelled(info) = qr.state()
+                                && given_up_by_the_sdk(&request, &info)
+                            {
                                 this.end_collided(&request).await;
                             }
                             continue;
@@ -1980,7 +1991,9 @@ impl Verifier {
                         // all: the SDK has ended both here, the request stays as it is
                         // and the other device waits. Nothing would follow; the flow is
                         // ended, with the reason, for both.
-                        SasState::Cancelled(_) => this.end_collided(&request).await,
+                        SasState::Cancelled(info) if given_up_by_the_sdk(&request, &info) => {
+                            this.end_collided(&request).await;
+                        }
                         // Our own arrives here too, with nothing to answer; `compare`
                         // already has it.
                         _ => {}
@@ -2059,7 +2072,7 @@ impl Verifier {
         if request.is_cancelled() {
             return;
         }
-        if info.cancelled_by_us() && *info.cancel_code() == CancelCode::User {
+        if given_up_by_the_sdk(request, info) {
             // With a comparison that the other device began (see `follow_request`).
             self.end_collided(request).await;
             return;
@@ -2075,7 +2088,7 @@ impl Verifier {
             self.set(said);
             return;
         }
-        self.flow().told = Some(said);
+        self.flow().told.get_or_insert(said);
         if let Err(e) = request.cancel_with_code(info.cancel_code().clone()).await {
             tracing::warn!("could not end a verification whose code was refused: {e}");
         }
