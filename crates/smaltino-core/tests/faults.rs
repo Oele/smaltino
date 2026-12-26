@@ -2562,7 +2562,7 @@ async fn an_identity_reset_left_unfinished_is_finished_at_the_next_start() {
     let deletion = json!({
         "method": "DELETE", "path": "/room_keys/version/", "action": "fail", "times": 2,
     });
-    let Some(mut reset) = started_over_with("tess", deletion).await else {
+    let Some(mut reset) = started_over_with("thirza", deletion).await else {
         return;
     };
     assert!(reset.confirmed.is_err(), "{:?}", reset.confirmed);
