@@ -153,6 +153,8 @@ pub struct App {
     pub(crate) announcer: Announcer,
     pub(crate) ringer: Ringer,
     pub(crate) parental: Guard,
+    /// Whether the invitations are folded away in the list (`invites.rs`).
+    pub(crate) invitations: Arc<crate::invites::Invitations>,
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
     pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
@@ -705,6 +707,7 @@ impl App {
         let (restrictions, restrictions_task) =
             crate::restricted::Restrictions::watch(&client).await;
         Ok(Self {
+            invitations: crate::invites::Invitations::load(&client).await,
             client,
             sync,
             session,

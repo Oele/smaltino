@@ -25,6 +25,7 @@ import {
   inviteToRoom,
   joinedRooms,
   joinRoom,
+  leaveRoom,
   knownIssue,
   LAB,
   mailTo,
@@ -2374,6 +2375,50 @@ test("shields and an identity that changed", async ({ browser }) => {
   await expect(notice).toContainText(`${wout.name}'s identity has changed.`, { timeout: 30_000 });
   await notice.getByRole("button", { name: "OK" }).click();
   await expect(notice).toHaveCount(0);
+});
+
+// The invitations stand open by themselves, so that one that came is seen; folded away by the user
+// they stay so, over a new start too, until another one comes (the core's `invites.rs`).
+test("invitations stand open until they are folded away, and again for a new one", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`foldada${run}`);
+  const bo = await register(`foldbo${run}`);
+  const boToken = await apiToken(bo);
+  await createEncryptedRoom(boToken, `Kiln ${run}`, [ada]);
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const shelf = page.getByRole("button", { name: /^Invites\b/ });
+  await expect(shelf).toHaveAttribute("aria-expanded", "true", { timeout: 30_000 });
+  await expect(row(page, `Kiln ${run}`)).toBeVisible();
+  await designShot(page, "invites-open");
+  await shelf.click();
+  await expect(shelf).toHaveAttribute("aria-expanded", "false");
+  await expect(row(page, `Kiln ${run}`)).toHaveCount(0);
+
+  // After a new start too; the other sections as they were.
+  await page.reload();
+  await expect(shelf).toBeVisible({ timeout: 30_000 });
+  await expect(shelf).toHaveAttribute("aria-expanded", "false");
+  await expect(row(page, `Kiln ${run}`)).toHaveCount(0);
+
+  // Another one: open again by itself, with both. Folded away again, one that is declined
+  // elsewhere leaves it so.
+  const glaze = await createEncryptedRoom(boToken, `Glaze ${run}`, [ada]);
+  await expect(row(page, `Glaze ${run}`)).toBeVisible({ timeout: 30_000 });
+  await expect(row(page, `Kiln ${run}`)).toBeVisible();
+  await expect(shelf).toHaveAttribute("aria-expanded", "true");
+  await shelf.click();
+  await expect(row(page, `Glaze ${run}`)).toHaveCount(0);
+  await expect(shelf).toContainText("2");
+  await leaveRoom(await apiToken(ada), glaze);
+  await expect(shelf).toContainText("1", { timeout: 30_000 });
+  await expect(shelf).toHaveAttribute("aria-expanded", "false");
+
+  // Opened by the user, it stays open over a new start.
+  await shelf.click();
+  await expect(row(page, `Kiln ${run}`)).toBeVisible();
+  await page.reload();
+  await expect(row(page, `Kiln ${run}`)).toBeVisible({ timeout: 30_000 });
 });
 
 // Nothing leaves for somebody the user had verified and whose identity is another since, until the
@@ -17048,6 +17093,7 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   const nav = page.getByRole("navigation", { name: "Rooms" });
   const names = nav.locator(".room-row .list-row-headline");
   const pressed = roomFilters(page).getByRole("button", { pressed: true });
+  await nav.getByTitle("Hide Invites").click();
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
   await expect(filterChip(page, "Clear")).toHaveCount(0);
   const edge = page.getByRole("separator", { name: "Width of the list" });
@@ -17128,6 +17174,7 @@ test("conversation filters keep recent chats together and respect the selected s
   const quick = (name: ConversationFilter) => chooseFilter(page, name);
   const nav = page.getByRole("navigation", { name: "Rooms" });
   await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveText([...filterChips]);
+  await nav.getByTitle("Hide Invites").click();
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
   await expandSection(page, "Invites");

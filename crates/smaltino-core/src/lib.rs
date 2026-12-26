@@ -46,6 +46,7 @@ mod hide_selected;
 mod http;
 mod identities;
 mod ignored;
+mod invites;
 mod joins;
 mod key_queries;
 mod knocks;

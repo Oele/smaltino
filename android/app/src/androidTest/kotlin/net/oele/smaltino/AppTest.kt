@@ -230,11 +230,11 @@ abstract class AppTest {
         instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
     }
 
-    /** Most scenarios open invitations as setup. They start with that section explicitly unfolded. */
+    /** The sections of the list folded as they come (the invitations open, by the core's word), whatever a test before left. */
     @Before
-    fun unfoldedInvites() {
+    fun sectionsAsTheyCome() {
         instrumentation.targetContext.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
-            .edit().putStringSet("rooms-folded", setOf("Low priority")).commit()
+            .edit().remove("rooms-folded").commit()
     }
 
     /** How the sign-in form is known to be there; by its words in the app's language, unless a test says otherwise. */

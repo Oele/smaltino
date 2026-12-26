@@ -397,11 +397,9 @@ class RoomsLookTest : AppTest() {
             app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
                 app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top
         }
-        waitFor("a compact invitation", hasText("${t("Invites")} (1)"))
-        gone("Invitation only")
-        app.onNodeWithTag("section-Invites").performClick()
-        waitFor("the invitation opens", hasText("Invitation only"))
-
+        // The invitations stand open by themselves, until they are folded away.
+        waitFor("the invitations", hasText("${t("Invites")} (1)"))
+        waitFor("the invitation, in sight by itself", hasText("Invitation only"))
         app.onNodeWithTag("section-Invites").performClick()
         gone("Invitation only")
         toggleConversationFilter("DMs")

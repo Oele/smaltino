@@ -196,7 +196,10 @@ private val conversationSections: List<Pair<String, (RoomSummary) -> Boolean>> =
     "Low priority" to { it.membership != Membership.INVITED && it.isLowPriority },
 )
 
-/** Where the sections that are folded away are kept. */
+/**
+ * Where the sections that are folded away are kept; but for the invitations, which stand open until
+ * the user folds them and again once a new one comes: the core says so (`invites.rs`).
+ */
 private const val FOLDED = "rooms-folded"
 
 private val conversationFilters = listOf(
@@ -406,7 +409,7 @@ fun RoomsScreen(
             // The room a long press asked about, while what can be done about it is shown.
             var tended by remember(client) { mutableStateOf<RoomSummary?>(null) }
             var folded by remember {
-                mutableStateOf(settings.getStringSet(FOLDED, setOf(INVITES, "Low priority")).orEmpty().toSet())
+                mutableStateOf(settings.getStringSet(FOLDED, setOf("Low priority")).orEmpty().toSet())
             }
             // Spaces are groups of rooms, not conversations: they are not in the list
             // themselves. One of them can be chosen above it, and the list then holds its
@@ -643,7 +646,8 @@ fun RoomsScreen(
                             // A section can be folded away under its heading, as in Element;
                             // not while a room is looked for by name, which is then not seen.
                             val header = title != CONVERSATIONS
-                            val closed = header && title in folded && sought.isBlank()
+                            val closed = header && sought.isBlank() &&
+                                if (title == INVITES) shown?.invitationsFolded == true else title in folded
                             val unread = section.sumOf {
                                 when {
                                     it.membership == Membership.INVITED -> 1L
@@ -663,8 +667,13 @@ fun RoomsScreen(
                                     count = section.size.takeIf { closed || title == INVITES },
                                     expanded = !closed,
                                     onFold = {
-                                        folded = if (closed) folded - title else folded + title
-                                        settings.edit().putStringSet(FOLDED, folded).apply()
+                                        if (title == INVITES) {
+                                            // (Where it cannot be kept it holds as long as the core runs.)
+                                            scope.launch { runCatching { client.foldInvitations(!closed) } }
+                                        } else {
+                                            folded = if (closed) folded - title else folded + title
+                                            settings.edit().putStringSet(FOLDED, folded).apply()
+                                        }
                                     },
                                     badge = if (closed && unread > 0 && title != INVITES) {
                                         { UnreadBadge(unread, mention = false) }

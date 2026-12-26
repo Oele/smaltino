@@ -2058,6 +2058,14 @@ export class Client {
     return this.call<void>("leaveRoom", [roomId]).then(() => forgetLaidReady(this.userId, roomId));
   }
 
+  /**
+   * Folds the invitations in the list away, or opens them again: `RoomList` says so, and has them
+   * open again once a new one comes.
+   */
+  foldInvitations(folded: boolean): Promise<void> {
+    return this.call("foldInvitations", [folded]);
+  }
+
   invite(roomId: string, userId: string): Promise<void> {
     return this.call("invite", [roomId, userId]);
   }

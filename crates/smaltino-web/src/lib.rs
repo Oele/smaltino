@@ -1352,6 +1352,13 @@ impl Client {
         self.app.leave_room(&room_id).await.map_err(js_error)
     }
 
+    /// Folds the invitations in the list away, or opens them again: `RoomList` says so, and has
+    /// them open again once a new one comes.
+    #[wasm_bindgen(js_name = foldInvitations)]
+    pub async fn fold_invitations(&self, folded: bool) -> Result<(), JsError> {
+        self.app.fold_invitations(folded).await.map_err(js_error)
+    }
+
     /// Resolves to a `matrix.to` link to a room, to give to others.
     #[wasm_bindgen(js_name = roomLink)]
     pub async fn room_link(&self, room_id: String) -> Result<String, JsError> {

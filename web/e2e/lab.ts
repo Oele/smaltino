@@ -209,6 +209,11 @@ export async function joinRoom(token: string, roomId: string): Promise<void> {
   await call("POST", `/join/${encodeURIComponent(roomId)}`, {}, token);
 }
 
+/** Leaves a room, or declines an invitation to it, over the API. */
+export async function leaveRoom(token: string, roomId: string): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/leave`, {}, token);
+}
+
 /** Invites `user` to a room, over the API, as whoever `token` belongs to. */
 export async function inviteToRoom(token: string, roomId: string, user: User): Promise<void> {
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/invite`, { user_id: user.userId }, token);
