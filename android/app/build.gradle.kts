@@ -504,7 +504,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
 
     // Calls: the media, which is LiveKit's (the Matrix side is vermiculatum's, in the core).
-    implementation("io.livekit:livekit-android:2.30.0")
+    implementation("io.livekit:livekit-android:2.32.0")
     // Videos made smaller before they are sent (Attachments.kt): Android's own encoders, driven.
     implementation("androidx.media3:media3-transformer:1.11.1")
     implementation("androidx.media3:media3-effect:1.11.1")
