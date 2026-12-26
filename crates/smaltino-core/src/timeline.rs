@@ -5077,11 +5077,13 @@ impl TimelineHandle {
     /// line after that event from now on, and `left_at` names it: it is where what is new
     /// begins when the reader is back. (Before, the line stayed where it was when the
     /// conversation was opened, the evening before, and the way to what is new led there:
-    /// far above what came in the night, 25 November 2026.)
+    /// far above what came in the night, 25 November 2026.) At once, whatever the server says:
+    /// on a slow connection the reader may be back before it has heard.
     pub async fn mark_left_at(&self, event_id: &str) -> Result<()> {
         self.pausing.over().await;
         let event = <&EventId>::try_from(event_id)?.to_owned();
         let timeline = self.timeline();
+        self.left.moved_to(event.clone());
         self.left.tell_read_to(&timeline, event.clone()).await?;
         let room = timeline.room();
         LEFT_AT
@@ -5089,9 +5091,8 @@ impl TimelineHandle {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
                 (room.own_user_id().to_owned(), room.room_id().to_owned()),
-                event.clone(),
+                event,
             );
-        self.left.moved_to(event);
         Ok(())
     }
 }

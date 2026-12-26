@@ -168,11 +168,15 @@ class UnreadAwayTest : AppTest() {
             app.onNodeWithTag("accept").performClick()
             waitFor("the first message", hasText("the glaze is mixed"))
             // (Come in before her eyes: nothing here is new to her as she leaves.)
+            // (The app has a moment to say that she looks: what is there by then did not come in
+            // before her eyes.)
+            Thread.sleep(2_000)
             says("before the break")
             waitFor("what came before her eyes", hasText("before the break"))
+            waitUntil("that she saw it, on its way") { waiting() > 0 }
+            // (That she left there is the same place: it may go in a request of its own, or wait
+            // for the one that is under way.)
             app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            // (Told as she leaves at the latest; in a room she had already read in, as she sees it.)
-            waitUntil("where she left, on its way") { waiting() > 0 }
             for (n in 1..3) says("during $n of three")
             // (What came before she looks again is told from what comes after it by their times: the
             // server's and this device's, and an emulator's clock was half a second behind.)
