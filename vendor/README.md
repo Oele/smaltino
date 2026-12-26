@@ -2065,3 +2065,25 @@ and its neighbours), and `tests/faults.rs`
 
 When it can go: when ruma-html bounds what it makes of a string, and takes it apart without
 calling itself.
+
+## matrix-sdk-base 0.21.0 + the OlmMachine made anew waits for nobody without end
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`BaseClient::regenerate_olm` in `src/client.rs`, some
+twelve lines). Not reported upstream yet; the code there was the same in 0.21.0.
+
+Why it is needed: when another process had the key store (on iOS the extension that is woken for a
+notification), the app reads its keys anew as soon as it has the store back: `regenerate_olm`
+takes the write lock on the `OlmMachine`. Several functions of the SDK hold a read guard of it
+while they ask the server something, and take a second one to put the answer away
+(`Encryption::request_user_identity`, `query_own_keys`, `ensure_initial_key_query` and
+`ensure_device_keys_upload` among them). Tokio's lock is fair: once a writer waits, no reader gets
+in any more. So the second guard waited for the writer and the writer for the first guard, for
+good, and until the app was ended nothing encrypted was sent or read.
+
+What it does: the writer waits a quarter of a second at a time, and gives up its place in the
+queue in between, in which who holds a guard gets the second one and is done. One place, and not
+every function that holds a guard too long: the next one would be forgotten.
+
+`crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
+
+When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.

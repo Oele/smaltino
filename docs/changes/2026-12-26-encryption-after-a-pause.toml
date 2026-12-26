@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Coming back to the app no longer leaves, now and then, new messages unreadable until it is started again."
+nl = "Als je terugkomt in de app blijven nieuwe berichten niet meer soms onleesbaar tot je hem opnieuw start."
+es = "Al volver a la aplicación, los mensajes nuevos ya no quedan a veces ilegibles hasta reiniciarla."
