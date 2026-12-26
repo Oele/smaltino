@@ -604,6 +604,111 @@ async fn a_file_is_forwarded_over_a_slow_connection_and_a_lost_one() {
     assert_eq!(names, ["slow.png", "held.png"]);
 }
 
+/// What was forwarded and could not go up yet is in the queue's keeping, not in that of the app
+/// that forwarded it: started again it sends it, once to each room, encrypted where the room is,
+/// with its small version and all that was said of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_file_that_waits_goes_after_a_new_start() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let proxy = Proxy::start(&lab);
+    let (from, to) = (format!("wiebe{run}"), format!("yrsa{run}"));
+    let mut two = Two::new(&lab, proxy.url(), &from, &to).await;
+    let first = two.room("First", false).await;
+    let rooms = [
+        two.room("Plain", false).await,
+        two.room("Sealed", true).await,
+    ];
+    let said = json!({
+        "msgtype": "m.image", "filename": "kiln.png", "body": "the hot one",
+        "info": {
+            "w": 64, "h": 48, "mimetype": "image/png", "size": PICTURE.len(),
+            "org.example.focus": { "x": 3, "y": [4] },
+            "thumbnail_info": { "w": 60, "h": 45, "mimetype": "image/png", "size": PICTURE.len() },
+        },
+        "page.codeberg.everypizza.msc4193.spoiler": true,
+    });
+    let file = put_up(&two.to, PICTURE, "image/png", false, "").await;
+    let small = put_up(&two.to, PICTURE, "image/png", false, "thumbnail_").await;
+    let mut content = with(said.clone(), file);
+    content["info"] = with(content["info"].clone(), small);
+    let written = send(&two.to, &first, &content).await;
+
+    // At hand, and with no way up: it waits in both rooms.
+    let (timeline, mut items) = open(&two.from, &first).await;
+    let chosen = shown(&mut items, std::slice::from_ref(&written)).await;
+    let (_, _, whole, small) = files(&items.borrow())[0].clone();
+    two.from.media(&whole).await.unwrap();
+    two.from.media(&small.unwrap()).await.unwrap();
+    let up = json!({ "path": UPLOAD, "token": token(&two.from), "action": "fail" });
+    let up = proxy.add(&up).await;
+    let mut going = Box::pin(timeline.forward_to_rooms(&chosen, &rooms, Box::new(|_| {})));
+    let soon = timeout(Duration::from_secs(1), going.as_mut()).await;
+    assert!(soon.is_err(), "{soon:?} without a connection");
+    let waiting = |items: &Vec<TimelineItem>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: None,
+                body: EventBody::Media { filename, .. },
+                ..
+            } => (filename == "kiln.png").then_some(()),
+            _ => None,
+        })
+    };
+    for room in &rooms {
+        let (_open, mut items) = open(&two.from, room).await;
+        wait_for(&mut items, "it waiting in the room", waiting).await;
+    }
+
+    // The app goes, and is started again with a connection.
+    drop(going);
+    drop(timeline);
+    let Two {
+        from,
+        to,
+        _subscriptions: [from_sub, _to_sub],
+        _dir,
+        ..
+    } = two;
+    let session = from.session().clone();
+    drop(from_sub);
+    from.put_away().await.unwrap();
+    drop(from);
+    proxy.remove(up).await;
+    let from = App::restore(session, None).await.unwrap();
+    from.start_sync().await;
+
+    let mut everywhere: BTreeSet<_> = addresses(content).1.into_iter().map(|own| own.0).collect();
+    for (room, room_sealed) in rooms.iter().zip([false, true]) {
+        let (read, mut items) = open(&to, room).await;
+        let (event, _, source, small) = wait_for(&mut items, "it, in the room", |items| {
+            files(items).first().cloned()
+        })
+        .await;
+        let mut came = self::content(&read, &event).await;
+        let mark = came.as_object_mut().unwrap().remove(MARK);
+        assert_eq!(mark.expect("the mark")["event_id"], written.as_str());
+        let (rest, own) = addresses(came);
+        assert_eq!(rest, said, "sealed: {room_sealed}");
+        assert_eq!(own.len(), 2, "{own:?}");
+        for (address, sealed) in own {
+            assert_eq!(sealed, room_sealed, "{address}");
+            assert!(everywhere.insert(address.clone()), "{address} once more");
+        }
+        for source in [source, small.unwrap()] {
+            assert!(to.media(&source).await.unwrap() == PICTURE);
+        }
+        // (Words after it: had it gone twice, the second would be there before them.)
+        let (after, _items) = open(&from, room).await;
+        after.send_text("and that was it").await.unwrap();
+        wait_for(&mut items, "the words after it", |items| {
+            has_text(items, "and that was it")
+        })
+        .await;
+        assert_eq!(files(&items.borrow()).len(), 1, "sealed: {room_sealed}");
+    }
+}
+
 /// A file that is larger than the server takes, or than is held here at once, is refused by
 /// what its message says of it: it is not fetched, and nothing is queued in any room.
 #[tokio::test(flavor = "multi_thread")]
