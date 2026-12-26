@@ -2295,7 +2295,7 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val bytes = picture(96, 48)
-        val url = runBlocking { hal.uploadForPack("image/png", bytes) }
+        val url = runBlocking { hal.uploadForPack("picture", bytes).url }
         fun file(kind: String, type: String, name: String) = JSONObject().put(kind, type).put("body", name).put("url", url)
             .put("info", JSONObject().put("size", bytes.size).put("w", 96).put("h", 48).put("mimetype", "image/png"))
         var sent = 0
