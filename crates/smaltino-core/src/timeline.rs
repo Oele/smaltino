@@ -4687,8 +4687,8 @@ pub(crate) fn formatted_without_end<T: Send + 'static>(
     made: fn(&matrix_sdk::ruma::events::AnySyncTimelineEvent) -> T,
 ) -> Vec<T> {
     let deep = "<b>".repeat(15_000);
-    let many: String = (0..400).map(|n| format!("<i a={n}>")).collect();
-    let repeated = format!("<p>{many}{}", "<p>x".repeat(5_000));
+    let many: Vec<String> = (0..400).map(|n| format!("<i a={n}>")).collect();
+    let repeated = format!("<p>{}{}", many.concat(), "<p>x".repeat(5_000));
     on_a_small_stack(move || {
         let mut all = Vec::new();
         for html in [deep, repeated] {
