@@ -1208,6 +1208,7 @@
   "Importing emoji, {n} of {total}…": "Importando emojis, {n} de {total}…",
   "Could not finish importing. Check the room’s emoji before trying again.": "No se pudo completar la importación. Comprueba los emojis de la sala antes de volver a intentarlo.",
   "Add emoji": "Añadir emoji",
+  "Erase": "Borrar",
   "Checking emoji permissions…": "Comprobando permisos para emojis…",
   "Could not check emoji permissions in this room.": "No se pudieron comprobar tus permisos para emojis en esta sala.",
   "You need permission to manage this room’s emoji packs to import pictures or a ZIP.": "Para importar imágenes o un ZIP necesitas permiso para gestionar los paquetes de emojis de esta sala.",

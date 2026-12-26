@@ -298,6 +298,16 @@ class ComposerTest : AppTest() {
         assertTrue("smaller again: $low lower than $opened, at least 30% of the window", low < opened - 1 && low >= 0.3f * window - 2)
         act("Larger")
         assertEquals("larger: as it opens", opened, pickerHeight(), 2f)
+
+        // The keyboard is not there to take anything away: a key in the picker does, an emoji
+        // of several characters whole.
+        app.onNodeWithTag("composer").performTextReplacement("cone 10 👩🏽‍🎨")
+        touchUntil("the picker's own key", hasContentDescription("Emoji"), hasTestTag("erase"))
+        app.onNodeWithTag("erase").performClick()
+        waitFor("the emoji gone, and nothing else", hasTestTag("composer") and hasText("cone 10 "))
+        app.onNodeWithTag("erase").performClick()
+        app.onNodeWithTag("erase").performClick()
+        waitFor("a character at a time", hasTestTag("composer") and hasText("cone 1"))
     }
 
     private fun token(name: String, password: String): String = JSONObject(

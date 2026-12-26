@@ -19,12 +19,15 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
@@ -266,6 +269,67 @@ class WideTest : AppTest() {
         waitFor("the list by itself", hasContentDescription(t("New chat, room or space")))
         assertTrue("nothing lit in a list by itself", !shownNow(hasText("Clay orders") and isSelected()))
         for ((_, timeline) in rooms.values) timeline.close()
+    }
+
+    /**
+     * A sheet comes up whole where half of it says too little: on a device held sideways, the
+     * attach panel with all its buttons in one row, and beside the list on a tablet, a message's
+     * actions down to the last. The room's info and the account's pages are no wider there
+     * than a page.
+     */
+    @Test
+    fun sheetsComeUpWholeAndPagesStayNarrow() {
+        // (Android is not asked for the photos here: RecentPhotosTest does that.)
+        instrumentation.targetContext.getSharedPreferences("photos", Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
+        register("ott$run", "ott-secret-1")
+        signIn("ott$run", "ott-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val name = "Low and wide $run"
+        runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("composer").performTextReplacement("the kiln is lit")
+        send()
+        waitFor("the message", hasText("the kiln is lit"))
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+
+        // As high as a device held sideways: 914 by 411dp.
+        screen("2400x1080")
+        waitFor("the plus", hasContentDescription(t("Attach")) and isEnabled())
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
+        val buttons = listOf("gallery", "photo", "video", "files", "poll", "location", "formatting").map { "attach-$it" }
+        waitFor("the panel's last button", hasTestTag(buttons.last()))
+        app.waitForIdle()
+        val tops = buttons.map { app.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+        assertTrue("all in one row: $tops", tops.all { abs(it.top - tops[0].top) < 1f })
+        val foot = app.activity.window.decorView.height
+        assertTrue("their names above the screen's foot, $foot: $tops", tops.all { it.bottom <= foot + 1 })
+        shot("low-attach")
+        back()
+        waitUntil("the panel gone") { !shownNow(hasTestTag("attach-panel")) }
+
+        // A tablet held sideways.
+        screen("2400x1500")
+        waitFor("the list in a pane of its own", hasTestTag("list-pane"))
+        waitFor("the message", hasText("the kiln is lit") and inDetail)
+        app.onNode(hasText("the kiln is lit") and inDetail).performTouchInput { longClick() }
+        waitFor("the last of its actions", hasText(t("Delete")) and hasClickAction())
+        app.waitForIdle()
+        app.onNode(hasText(t("Delete")) and hasClickAction()).assertIsDisplayed()
+        shot("wide-actions")
+        back()
+        waitUntil("the actions gone") { !shownNow(hasText(t("Delete")) and hasClickAction()) }
+
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText(t("Room info")))
+        waitFor("one of its rows", hasText(t("Files")) and hasClickAction())
+        val row = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
+        assertTrue("a row of the info $row wide", row <= 641f)
+        shot("wide-info")
+        back()
+        waitFor("the conversation again", hasTestTag("composer"))
+        screen(null)
     }
 
     /** A room's picture in the compact list, by its name (said first, then what waits in it). */

@@ -55,6 +55,17 @@ final class ComposerHand {
             selected: NSRange(location: from + (text as NSString).length, length: 0))
     }
 
+    /// Takes away what is selected, or the character before the cursor (an emoji whole, however
+    /// many it is made of), as the keyboard's key does.
+    func erase() {
+        guard let view else { return }
+        let all = (view.text ?? "") as NSString
+        let end = min(selected.location, all.length)
+        let chosen = NSRange(location: end, length: min(selected.length, all.length - end))
+        let gone = chosen.length > 0 || end == 0 ? chosen : all.rangeOfComposedCharacterSequence(at: end - 1)
+        set(all.replacingCharacters(in: gone, with: ""), selected: NSRange(location: gone.location, length: 0))
+    }
+
     /// Puts `text` in the box, with `selected` selected in it.
     func set(_ text: String, selected: NSRange) {
         guard let view else { return }

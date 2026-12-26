@@ -1,5 +1,6 @@
 package net.oele.smaltino.ui
 
+import android.icu.text.BreakIterator
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -88,6 +89,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.delete
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.border
@@ -5075,6 +5077,14 @@ private fun Composer(
                 onEmoji = { emoji ->
                     box.edit {
                         replace(selection.min, selection.max, emoji)
+                    }
+                },
+                onErase = {
+                    box.edit {
+                        // (An emoji can be several characters that belong together.)
+                        val whole = BreakIterator.getCharacterInstance().apply { setText(asCharSequence().toString()) }
+                        val from = if (selection.collapsed && selection.min > 0) whole.preceding(selection.min) else selection.min
+                        delete(from, selection.max)
                     }
                 },
                 onSticker = { pickedStickers = pickedStickers + it },

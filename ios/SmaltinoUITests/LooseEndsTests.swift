@@ -199,7 +199,7 @@ final class LooseEndsTests: FurnitureTest {
         touch(element("files-row"), until: files.firstMatch, "the room's files")
         try await eventually("both files") { files.count == 2 }
         let shown = app.buttons.matching(identifier: "file-in-conversation")
-        XCTAssertEqual(shown.count, 2, "a way to the conversation under each")
+        XCTAssertEqual(shown.count, 2, "a way to the conversation at the end of each")
         XCTAssertTrue(shown.element(boundBy: 1).label.contains("ash-glaze.txt"), shown.element(boundBy: 1).label)
         shot("files-to-conversation")
         // The older one: the info is left, and the conversation goes up to it.

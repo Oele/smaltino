@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -438,7 +437,7 @@ private fun HomePage(
     val ids = remember(home) { home?.rooms.orEmpty().map { it.id } }
     val standing = if (ids.isEmpty()) null else key(ids) { rememberStanding(client, ids) }
 
-    LazyColumn(modifier.testTag("space-home"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-home")) {
         item(key = "head") {
             SpaceHead(client, id, picture, name, topic) {
                 address?.let { words ->
@@ -667,7 +666,7 @@ private fun PeoplePage(
     var looking by rememberSaveable { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     val settled = filled(details != null)
-    LazyColumn(modifier.testTag("space-people"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-people")) {
         people(client, details, space.memberCount, sought, { sought = it }, t("Find someone"), failed ?: problem, settled) { looking = it }
     }
     looking?.let { userId ->
@@ -715,7 +714,7 @@ private fun SettingsPage(client: Client, space: RoomSummary, details: RoomDetail
             }
         }
     }
-    LazyColumn(modifier.testTag("space-settings-page"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-settings-page")) {
         item {
             SpaceHead(
                 client,
@@ -767,7 +766,7 @@ private fun RoomsPage(
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val home = reading.home
-    LazyColumn(modifier.testTag("space-rooms"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-rooms")) {
         if (mayAdd) item(key = "add") { PageRow(Drawing.Plus, t("Add a room"), null, "space-add") { onGo(SpacePage.ADD) } }
         for ((title, held) in listOf(t("Spaces") to home?.subspaces.orEmpty(), t("Rooms") to home?.rooms.orEmpty())) {
             if (held.isEmpty()) continue
@@ -867,7 +866,7 @@ private fun AddRoomPage(client: Client, space: RoomSummary, onAdded: () -> Unit,
     val choices = if (there == null || now == null) null else now.rooms.filter {
         it.membership == Membership.JOINED && !it.isDirect && !it.isSpace && it.replacedBy == null && it.id !in there
     }
-    LazyColumn(modifier.imePadding().testTag("space-add-rooms"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.imePadding().testTag("space-add-rooms")) {
         item(key = "search") {
             SearchField(rooms.sought, rooms::find, t("Search rooms"), "space-add-search", Modifier.padding(horizontal = Space.l, vertical = Space.xs))
         }

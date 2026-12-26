@@ -7,13 +7,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -166,9 +164,10 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
     val shown = held?.packs
     val mayChange = held?.mayChange == true
     val save = if (joined) rememberPackZip(client, roomId, personal = false) else null
-    LazyColumn(
+    PageList(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("room-packs"),
-        contentPadding = PaddingValues(vertical = Space.s),
+        top = Space.s,
+        bottom = Space.s,
     ) {
         problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { problem = null; asked += 1 }) } }
         if (isSpace) {

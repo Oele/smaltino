@@ -1208,6 +1208,7 @@
   "Importing emoji, {n} of {total}…": "Emoji importeren, {n} van {total}…",
   "Could not finish importing. Check the room’s emoji before trying again.": "Het importeren is niet voltooid. Controleer de emoji in de kamer voordat je het opnieuw probeert.",
   "Add emoji": "Emoji toevoegen",
+  "Erase": "Wissen",
   "Checking emoji permissions…": "Rechten voor emoji controleren…",
   "Could not check emoji permissions in this room.": "Kan je rechten voor emoji in deze kamer niet controleren.",
   "You need permission to manage this room’s emoji packs to import pictures or a ZIP.": "Je kunt alleen afbeeldingen of een ZIP-bestand importeren als je de emojipakketten van deze kamer mag beheren.",
