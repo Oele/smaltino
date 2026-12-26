@@ -44,7 +44,7 @@ use matrix_sdk::{
         UserId,
         api::{
             client::{
-                config::get_global_account_data,
+                config::{get_global_account_data, set_global_account_data},
                 context::get_context,
                 membership::leave_room,
                 message::get_message_events,
@@ -54,7 +54,7 @@ use matrix_sdk::{
             error::ErrorKind,
         },
         events::{
-            AnyStateEvent, AnyTimelineEvent, GlobalAccountDataEventType, StateEventType,
+            AnyStateEvent, AnyTimelineEvent, StateEventType,
             room::power_levels::{RoomPowerLevels, RoomPowerLevelsSource},
         },
         serde::{Base64, Raw},
@@ -1082,11 +1082,11 @@ impl Own<'_> {
     }
 
     async fn keep_there(&self, kind: &str, content: &Value) -> Result<()> {
+        let me = self.0.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let raw = Raw::from_json_string(content.to_string()).map_err(|_| Error::NoSuchPack)?;
-        self.0
-            .account()
-            .set_account_data_raw(GlobalAccountDataEventType::from(kind), raw)
-            .await?;
+        let request = set_global_account_data::v3::Request::new_raw(me, kind.into(), raw);
+        let request = self.0.send(request).with_request_config(soon());
+        request.await?;
         Ok(())
     }
 
@@ -1134,15 +1134,18 @@ impl Own<'_> {
         let states = join_all(rooms.iter().map(|room| self.state(room))).await;
         let mut held = Vec::new();
         for (room, state) in rooms.into_iter().zip(states) {
+            // (One that this device does not know may be shared with someone, and is on the
+            // list because the user wants it there.)
+            let left = listed.contains(&room) && self.0.get_room(&room).is_some();
             match state {
                 Ok(state) => match Held::read(&room, &state, me) {
                     Some(one) => held.push(one),
-                    None if listed.contains(&room) => there.gone.push(room),
+                    None if left => there.gone.push(room),
                     None => {}
                 },
                 // Left, and not to be seen any more: on another device a moment ago, perhaps.
                 Err(e) if is_refused(&e) => {
-                    if listed.contains(&room) && self.0.get_room(&room).is_some() {
+                    if left {
                         there.gone.push(room);
                     }
                 }
@@ -1759,13 +1762,15 @@ mod tests {
     };
 
     use super::{
-        Held, MOVED, PACK_PICTURES, PICTURES_AT_MOST, Picture, Places, ROOM_TYPE, SEAL, Shelf,
+        Held, MOVED, Own, PACK_PICTURES, PICTURES_AT_MOST, Picture, Places, ROOM_TYPE, SEAL, Shelf,
         Whole, Wish, Written, copy_of, emptied, hidden, overwritten, pictures_in, refuses_rooms,
         switched, take_old, written_after,
     };
     use crate::{
         Error,
-        stickers::{EMOTICON, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in},
+        stickers::{
+            EMOTICON, EVERYWHERE, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in,
+        },
     };
 
     fn entry(id: &str) -> Value {
@@ -2381,6 +2386,50 @@ mod tests {
         out_of_sight.sort();
         assert_eq!(client.rooms().len(), 8);
         assert_eq!(out_of_sight, ["!left:example.org", "!mine:example.org"]);
+    }
+
+    /// A room that the user let someone else into stays on the list for every room, also with a
+    /// device that was signed in a moment ago and does not know it yet; one that they left goes.
+    #[tokio::test]
+    async fn only_a_room_that_was_left_goes_off_the_list() {
+        let (server, client) = signed_in().await;
+        let mine = created_by("@me:example.org", ROOM_TYPE, 5);
+        let member = |who: &str, is: &str| state("m.room.member", who, &json!({"membership": is}));
+        let rooms = json!({"leave": {"!left:example.org": {"state": {"events": [mine]}}}});
+        sync(&server, &client, &rooms, &json!([])).await;
+        let list =
+            json!({"rooms": {"!left:example.org": {"": {}}, "!shared:example.org": {"": {}}}});
+        let left = json!([mine, member("@me:example.org", "leave")]);
+        let shared = json!([
+            mine,
+            member("@me:example.org", "join"),
+            member("@ada:example.org", "join"),
+        ]);
+        for (path, answer) in [
+            (format!("/account_data/{EVERYWHERE}$"), list),
+            ("/rooms/!left:example.org/state$".to_owned(), left),
+            ("/rooms/!shared:example.org/state$".to_owned(), shared),
+            (
+                "/rooms/!shared:example.org/state/m.room.create/?$".to_owned(),
+                json!({"room_version": "11", "type": ROOM_TYPE}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path_regex(path))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+        }
+        let nothing = json!({"errcode": "M_NOT_FOUND", "error": "Nothing"});
+        Mock::given(method("GET"))
+            .and(path_regex("/account_data/im.ponies"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(nothing))
+            .mount(&server)
+            .await;
+        let there = Own(&client).read().await.unwrap();
+        assert!(there.unsure.is_none(), "{:?}", there.unsure);
+        assert!(there.chosen.is_none() && there.others.is_empty());
+        assert_eq!(there.gone, ["!left:example.org"]);
     }
 
     /// The picker opens with the own pack first and once, from what sync brought: the server is
