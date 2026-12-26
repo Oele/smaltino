@@ -392,7 +392,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_is_asked_once_and_what_it_says_is_put_in_words() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(true).unwrap();
         let name = server.address().to_string();
         let answers = async |answer: ResponseTemplate| {

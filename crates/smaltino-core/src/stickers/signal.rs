@@ -477,7 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pack_is_asked_for_by_its_id_alone() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(true).unwrap();
         let link = Link {
             store: server.uri(),

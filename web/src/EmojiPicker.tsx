@@ -14,7 +14,7 @@ import { ListRow } from "./ListRow";
 import { AddLinkedPacks } from "./LinkedPacks";
 import { ServerEmojiDialog } from "./OutsidePacks";
 import { SectionHeader } from "./SectionHeader";
-import { readFile } from "./media";
+import { readForPack } from "./media";
 import { keepOwnList, ownList } from "./emojiKept";
 import { ErrorText } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
@@ -456,7 +456,7 @@ function folderPictures(files: FileList) {
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [source, setSource] = useState<ImportSource>();
   const [elsewhere, setElsewhere] = useState<"link" | "server">();
-  const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
+  const [picture, setPicture] = useState<Uint8Array>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
   const [usage, setUsage] = useState<PackUse>("emoji");
@@ -484,9 +484,8 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const pick = async (file: File | undefined) => {
     if (!file) return;
     setProblem(undefined);
-    const read = await readFile(file);
-    if (!read.mime.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: file.name }));
-    setPicture(read);
+    if (!file.type.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: file.name }));
+    setPicture(await readForPack(file));
     if (!name) setName(emojiName(file.name.replace(/\.[^.]*$/, "")));
   };
   const add = async () => {
@@ -494,17 +493,10 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     setBusy(true);
     setProblem(undefined);
     try {
-      if (forWhom === "room" && packKey != null) {
-        await client.addToPack(roomId, packKey, { name: written, ...picture }, usage);
-      } else {
-        const size = picture.bytes.byteLength;
-        const url = await client.uploadForPack(picture.mime, picture.bytes);
-        await client.putInOwnPack(
-          [{ name: written, url, body: written, mime: picture.mime, width: picture.width ?? null, height: picture.height ?? null, size }],
-          undefined,
-          usage,
-        );
-      }
+      // (A copy goes to the core's worker: what was chosen is still here if this fails.)
+      const chosen = { name: written, bytes: picture.slice() };
+      if (forWhom === "room" && packKey != null) await client.addToPack(roomId, packKey, chosen, usage);
+      else await client.putInOwnPack([await client.uploadForPack(chosen)], undefined, usage);
       onAdded();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));

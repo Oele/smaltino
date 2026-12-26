@@ -19,11 +19,11 @@ use matrix_sdk::{
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
     ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
-    Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
-    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings, RoomSummary,
-    SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status,
-    StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle,
-    TimelineItem, Verification, Woken, announcement_for, pictures_for,
+    Member, Membership, Mention, NotTaken, Notifying, PackUse, Person, Presence, Privacy,
+    RecoveryStatus, Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings,
+    RoomSummary, SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing,
+    Status, StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange,
+    TimelineHandle, TimelineItem, Verification, Woken, announcement_for, pictures_for,
 };
 use tokio::sync::watch;
 
@@ -10548,27 +10548,15 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
             &room,
             "",
             "wave hello.png",
-            "image/png",
             PICTURE.to_vec(),
-            Some(2),
-            Some(2),
             PackUse::Sticker,
         )
         .await
         .unwrap();
     assert_eq!(name, "wave_hello_png");
     assert!(matches!(
-        abel.add_to_pack(
-            &room,
-            "",
-            " … ",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Both,
-        )
-        .await,
+        abel.add_to_pack(&room, "", " … ", PICTURE.to_vec(), PackUse::Both,)
+            .await,
         Err(smaltino_core::Error::StickerNeedsAName)
     ));
     let packs = room_packs(&bente, &room).await;
@@ -10577,7 +10565,7 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
     let sticker = packs[0].images[0].clone();
     assert_eq!(sticker.name, "wave_hello_png");
     assert_eq!(sticker.mime.as_deref(), Some("image/png"));
-    assert_eq!((sticker.width, sticker.height), (Some(2), Some(2)));
+    assert_eq!((sticker.width, sticker.height), (Some(64), Some(48)));
     assert!(sticker.url.starts_with("mxc://"));
 
     // Sent, it is a picture in the conversation, for both.
@@ -10715,15 +10703,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
             .await
             .map(|_| ()),
         guest
-            .fill_pack(
-                &room,
-                &key,
-                "ash",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-            )
+            .fill_pack(&room, &key, "ash", PICTURE.to_vec())
             .await
             .map(|_| ()),
         guest.delete_pack(&room, &key).await,
@@ -10737,15 +10717,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // Two pictures in the first: emoji, as the pack is for emoji. Files of one name both stay.
     for called in ["celadon", "celadon_2"] {
         let name = keeper
-            .fill_pack(
-                &room,
-                &key,
-                "celadon",
-                "image/png",
-                PICTURE.to_vec(),
-                Some(2),
-                Some(2),
-            )
+            .fill_pack(&room, &key, "celadon", PICTURE.to_vec())
             .await
             .unwrap();
         assert_eq!(name, called);
@@ -10771,7 +10743,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         .unwrap();
     assert!(matches!(
         keeper.upload_pack_picture(&room, b"<svg/>".to_vec()).await,
-        Err(Error::BadEmojiZip)
+        Err(Error::PictureRefused(_, NotTaken::Kind))
     ));
     let changed = PackDetails {
         name: "Glazes, all of them".to_owned(),
@@ -10820,16 +10792,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         keeper.delete_pack(&room, &key).await,
         keeper.change_pack(&room, &key, glazes).await,
         keeper
-            .add_to_pack(
-                &room,
-                &key,
-                "late",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, &key, "late", PICTURE.to_vec(), PackUse::Both)
             .await
             .map(|_| ()),
     ];
@@ -10858,16 +10821,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // The first pack, deleted, is made again by the next picture for it.
     for name in ["first", "again"] {
         keeper
-            .add_to_pack(
-                &room,
-                "",
-                name,
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, "", name, PICTURE.to_vec(), PackUse::Both)
             .await
             .unwrap();
         let seen = guest.room_packs(&room).await.unwrap().packs;
@@ -10907,16 +10861,7 @@ async fn packs_behind_a_link_are_looked_at_first_and_added_in_a_room_that_was_jo
     })
     .await;
     keeper
-        .add_to_pack(
-            &room,
-            "",
-            "celadon",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Both,
-        )
+        .add_to_pack(&room, "", "celadon", PICTURE.to_vec(), PackUse::Both)
         .await
         .unwrap();
     let home = finder
@@ -11399,16 +11344,7 @@ async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy:
 
     // The single upload before confirmation belongs to the existing pack.
     owner
-        .add_to_pack(
-            room,
-            "",
-            "blue_cup",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Emoji,
-        )
+        .add_to_pack(room, "", "blue_cup", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     assert!(matches!(
@@ -11491,16 +11427,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     ivo.join_room(&room).await.unwrap();
     wait_until_known(&hilde, &ivo).await;
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "blobcat",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Emoji,
-        )
+        .add_to_pack(&room, "", "blobcat", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     // An emoji only: not among the stickers.
@@ -11522,16 +11449,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     // stickers alike; only who may change the room may change them. A room that holds
     // none lists none.
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "wave",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Sticker,
-        )
+        .add_to_pack(&room, "", "wave", PICTURE.to_vec(), PackUse::Sticker)
         .await
         .unwrap();
     let held = ivo.room_packs(&room).await.unwrap().packs;
@@ -12197,6 +12115,77 @@ async fn the_new_line_stands_where_the_reader_left() {
         },
     )
     .await;
+}
+
+/// What the reader sees come in is read, at the server too, without their leaving: an app that
+/// ends without a word, or another device of theirs, has no line above it. Where the server is
+/// slow, what came in the meantime is told in one request, for the last of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_at_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ella_name, fred_name) = (format!("seenella{run}"), format!("seenfred{run}"));
+    register(&lab, &ella_name, "ella-secret-1").await;
+    let fred_id = register(&lab, &fred_name, "fred-secret-1").await;
+    let (ella, _ella_sub, _ella_rooms) = syncing(&store, &lab, &ella_name, "ella-secret-1").await;
+    let (fred, _fred_sub, mut fred_rooms) =
+        syncing(&store, proxy.url(), &fred_name, "fred-secret-1").await;
+    let room = ella
+        .create_room(Some("Seen here"), &[fred_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut fred_rooms, "fred's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    fred.join_room(&room).await.unwrap();
+    let (on_ella, _ella_items) = channel::<Vec<TimelineItem>>();
+    let ella_timeline = ella.open_timeline(&room, on_ella).await.unwrap();
+    let (on_fred, mut fred_items) = channel::<Vec<TimelineItem>>();
+    let fred_timeline = fred.open_timeline(&room, on_fred).await.unwrap();
+    ella_timeline.send_text("one").await.unwrap();
+    let one = wait_for(&mut fred_items, "the first message at fred", |items| {
+        sent_as(items, "one")
+    })
+    .await;
+    fred_timeline.mark_left_at(&one).await.unwrap();
+    wait_for_fully_read(&lab, &fred, &room, &one).await;
+
+    // Back at the end of it, he sees three come in, the first of them noted slowly.
+    let noting = serde_json::json!({ "path": "/receipt/m.fully_read/" });
+    let before = proxy.log(&noting).await.len();
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/receipt/m.fully_read/" }))
+        .await;
+    fred_timeline.watching(true);
+    ella_timeline.send_text("two").await.unwrap();
+    proxy
+        .wait_for("the second message noted", &noting, |noted| {
+            (noted.len() > before).then_some(())
+        })
+        .await;
+    for text in ["three", "four"] {
+        ella_timeline.send_text(text).await.unwrap();
+    }
+    let four = wait_for(&mut fred_items, "all of it, under no line", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "four"]).then_some(())?;
+        sent_as(items, "four")
+    })
+    .await;
+    proxy.remove(slow).await;
+    wait_for_fully_read(&lab, &fred, &room, &four).await;
+    let noted = proxy.log(&noting).await;
+    assert_eq!(
+        noted.len() - before,
+        2,
+        "for the first and the last: {noted:#?}"
+    );
 }
 
 /// Leaving a conversation without closing it, as an app that is put away with it open
@@ -15261,18 +15250,15 @@ async fn ones_own_pack_of_stickers_goes_everywhere() {
     assert!(own.room_id.is_none() && own.may_change && own.everywhere);
     assert_eq!((own.name.as_str(), own.images.len()), ("My stickers", 0));
 
-    let url = lot
-        .upload_for_pack("image/png", PICTURE.to_vec())
-        .await
-        .unwrap();
-    assert!(url.starts_with("mxc://"));
+    let wave = lot.upload_for_pack("wave", PICTURE.to_vec()).await.unwrap();
+    assert!(wave.url.starts_with("mxc://"));
     let wave = smaltino_core::PackImage {
+        url: wave.url,
         name: "wave".to_owned(),
-        url,
         body: "A hand waving".to_owned(),
         mime: Some("image/png".to_owned()),
-        width: Some(2),
-        height: Some(2),
+        width: Some(64),
+        height: Some(48),
         size: Some(PICTURE.len() as u64),
     };
     lot.put_in_own_pack(vec![wave.clone()], Some("Drawn by Lot"), PackUse::Both)

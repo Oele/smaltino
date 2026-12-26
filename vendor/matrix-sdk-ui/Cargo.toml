@@ -113,6 +113,10 @@ default-features = false
 version = "2.1.1"
 default-features = false
 
+# smaltino: the version that ruma-html has. See vendor/README.md (messages whose HTML is without end).
+[dependencies.html5ever]
+version = "0.39.0"
+
 [dependencies.imbl]
 version = "7.0.2"
 features = ["serde"]

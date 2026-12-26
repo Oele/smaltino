@@ -4405,7 +4405,7 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
 diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thread_count.rs
 --- a/src/event_cache/caches/thread_count.rs
 +++ b/src/event_cache/caches/thread_count.rs
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,134 @@
 +// Made for smaltino on 2026-12-26, under the licence of the rest of this crate (Apache-2.0). See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 +
@@ -4422,13 +4422,25 @@ diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thre
 +    },
 +    linked_chunk::Position,
 +};
++use matrix_sdk_common::serde_helpers::extract_timestamp;
 +use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, events::relation::RelationType};
 +
 +use super::Result;
 +
-+/// When each of a thread's replies that are held was sent.
-+fn sent_at(held: &[(Event, Option<Position>)]) -> Vec<MilliSecondsSinceUnixEpoch> {
-+    held.iter().filter_map(|(reply, _)| reply.timestamp()).collect()
++/// When each of a thread's replies that are held was sent. The one that the
++/// server named as the latest was sent when it said so: what an event says of
++/// it is no later than when it was taken in, which can differ (a clock ahead).
++fn sent_at(
++    said: Option<&ThreadFromServer>,
++    held: &[(Event, Option<Position>)],
++) -> Vec<MilliSecondsSinceUnixEpoch> {
++    let latest = said.and_then(|said| Some((said.latest_event.as_deref()?, said.latest_at)));
++    held.iter()
++        .filter_map(|(reply, _)| match latest {
++            Some((id, at)) if reply.event_id() == Some(id) => Some(at),
++            _ => reply.timestamp(),
++        })
++        .collect()
 +}
 +
 +/// Keeps what the server says of the thread under `root`, an event it just
@@ -4439,8 +4451,11 @@ diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thre
 +    root: &Event,
 +    latest: &Event,
 +) -> Result<()> {
++    // (Of its JSON: the bundled event itself says that it was sent no later than
++    // the root, by which every reply that is held would be newer.)
++    let latest_at = extract_timestamp(latest.raw(), MilliSecondsSinceUnixEpoch::now());
 +    let (Some(root_id), Some(summary), Some(latest_at)) =
-+        (root.event_id(), root.thread_summary(), latest.timestamp())
++        (root.event_id(), root.thread_summary(), latest_at)
 +    else {
 +        return Ok(());
 +    };
@@ -4496,7 +4511,7 @@ diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thre
 +    }
 +    let held =
 +        store.find_event_relations(room_id, root_id, Some(&[RelationType::Thread])).await?;
-+    info.number_of_replies = info.count_replies(&sent_at(&held));
++    info.number_of_replies = info.count_replies(&sent_at(info.from_server.as_ref(), &held));
 +    let newest = held
 +        .iter()
 +        .filter_map(|(reply, _)| Some((reply.timestamp()?, reply.event_id()?)))
@@ -4517,7 +4532,7 @@ diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thre
 +    info: &ThreadInfo,
 +    held: &[(Event, Option<Position>)],
 +) -> (u32, Option<ruma::OwnedEventId>) {
-+    let held = sent_at(held);
++    let held = sent_at(info.from_server.as_ref(), held);
 +    let latest = info
 +        .from_server
 +        .as_ref()
@@ -4696,12 +4711,18 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape is a latest
-+// event, as the first form is (`rtc_invitation`). See vendor/README.md and vendor/matrix-sdk.patch
-+// in the smaltino repository.
++// event, as the first form is (`rtc_invitation`); on 2026-12-26: so is a request to verify. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::{
      collections::HashMap,
-@@ -35,6 +39,7 @@
+@@ -30,11 +34,12 @@
+         relation::Replacement,
+         room::{
+             member::MembershipChange,
+-            message::{MessageType, Relation, RoomMessageEventContent},
++            message::{Relation, RoomMessageEventContent},
+             power_levels::RoomPowerLevels,
              redaction::RoomRedactionEventContent,
          },
      },
@@ -4760,6 +4781,32 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
  fn filter_any_message_like_event_content(
      event: AnyMessageLikeEventContent,
      current_value_event_id: Option<&OwnedEventId>,
+@@ -743,14 +785,11 @@
+     match event {
+         // `m.room.message`
+         AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent {
+-            msgtype,
+             relates_to,
+             ..
+         }) => {
+-            // Don't show incoming verification requests.
+-            if let MessageType::VerificationRequest(_) = msgtype {
+-                return filter_continue();
+-            }
++            // (smaltino: a request to verify is one too. It counts as an unread
++            // message, and the timeline shows it.)
+ 
+             // Not all relations are accepted. Let's filter them.
+             match relates_to {
+@@ -1401,7 +1440,7 @@
+                     )))
+                     .into_event()
+             }
+-            is not a candidate
++            is a candidate
+         );
+     }
+ }
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs

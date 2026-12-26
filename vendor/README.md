@@ -2079,6 +2079,46 @@ where its sender is the message's, and it is encrypted if the room is.
 When it can go: when a release of matrix-sdk-ui applies corrections to an embedded event and
 does not take an event from before a gap for what it is now (the tests pass without the change).
 
+## matrix-sdk-ui 0.21.0 + a message whose formatting is without end is taken without it
+
+Ours, 2026-12-26: `matrix-sdk-ui.patch` (`src/html_bounds.rs`, a file of ours, and its calls in
+`src/timeline/event_item/content/message.rs` and `src/notification_client.rs`; and `html5ever`
+in its `Cargo.toml`, the version that ruma-html has). Not reported upstream.
+
+Why it is needed: matrix-sdk-ui sanitizes the HTML of every message with ruma-html, whose tree is
+taken apart by functions that call themselves for every level. An event has room for fifteen
+thousand `<b>`, which took the app out of its stack: in WebAssembly from some ten thousand levels
+on, and natively from some twenty thousand for each megabyte of stack. And as HTML has formatting
+go on in the paragraphs after it, four hundred elements and five thousand paragraphs made two
+million.
+
+What it does: where the number of tags cannot say that it is all right, the same parser is run
+once without making the tree, and what is deeper than five hundred or larger than an event can be
+by itself is dropped: the message has its plain text. The core asks the same before it reads the
+HTML of a caption (`safe_html`).
+
+`crates/smaltino-core/src/timeline.rs` has it (`a_message_too_deep_to_be_read_has_no_formatting`
+and its neighbours), and `tests/faults.rs`
+(`a_message_formatted_without_end_is_shown_in_plain_words`).
+
+When it can go: when ruma-html bounds what it makes of a string, and takes it apart without
+calling itself.
+
+## matrix-sdk 0.21.0 + a request to verify is a room's latest event
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`filter_any_message_like_event_content` in
+`src/latest_events/latest_event/builder.rs`, and the crate's own test of it). Not reported upstream.
+
+Why it is needed: matrix-sdk passes over an `m.key.verification.request` when it looks for a
+room's latest event, while the room counts it as unread and the timeline has it. In the list a
+conversation with nothing else in it said "Room updated" with an unread message beside it, and any
+other showed the message before it as if that were the unread one.
+
+`crates/smaltino-core/tests/faults.rs` has it:
+`two_who_share_no_encrypted_room_see_each_other_verified`.
+
+When it can go: when a release of matrix-sdk takes it for a latest event too.
+
 ## matrix-sdk 0.21.0 + whether a person's identity is the one remembered
 
 Ours, 2026-12-26: `matrix-sdk.patch` (`UserIdentity::has_pin_violation` in
@@ -2110,7 +2150,8 @@ server and the new one: "2 replies" where there were four.
 
 What it does: what the server said (how many, which was the latest and when that was sent) is kept
 in the thread's `ThreadInfo`, and the answers that are newer count with it; where more are held
-than that, those are counted, as before. An answer that is deleted goes off it, where this device
+than that, those are counted, as before. (When the latest was sent is read from its JSON: the
+event that matrix-sdk-common makes of it says that it was sent no later than the thread's root.) An answer that is deleted goes off it, where this device
 holds that answer; else it does with the next word of the server. An answer from a device whose
 clock is behind counts with the next word of the server too: it seems older than the latest one.
 

@@ -41,6 +41,7 @@ use serde_json::{Map, Value, json};
 use crate::{App, Error, Result, timeline::TimelineHandle, words::t};
 
 mod brought;
+mod by_hand;
 mod emoji_zip;
 mod linked;
 mod manage;
@@ -49,6 +50,7 @@ mod own;
 mod signal;
 mod spaces;
 pub use brought::{Bringing, Brought};
+pub use by_hand::NotTaken;
 pub(crate) use emoji_zip::Looked;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 pub use linked::LinkedPacks;
@@ -898,9 +900,26 @@ impl App {
             .await
     }
 
-    /// Uploads a picture, for a pack: resolves to its `mxc://` address. Not encrypted,
-    /// as nothing in a pack is.
-    pub async fn upload_for_pack(&self, mime: &str, bytes: Vec<u8>) -> Result<String> {
+    /// Uploads a picture that the user chose for a pack, called `name`: resolves to what a pack
+    /// is to hold of it, for [`App::put_in_own_pack`]. A large one is made smaller here, and what
+    /// not every app can show is refused ([`Error::PictureRefused`]). Not encrypted, as nothing
+    /// in a pack is.
+    pub async fn upload_for_pack(&self, name: &str, bytes: Vec<u8>) -> Result<PackImage> {
+        let picture = by_hand::for_pack(name, bytes)?;
+        let size = picture.bytes.len() as u64;
+        Ok(PackImage {
+            name: name.to_owned(),
+            url: self.put_up(picture.mime, picture.bytes).await?,
+            body: name.to_owned(),
+            mime: Some(picture.mime.to_owned()),
+            width: Some(picture.width),
+            height: Some(picture.height),
+            size: Some(size),
+        })
+    }
+
+    /// Uploads a picture as it is: resolves to its `mxc://` address.
+    async fn put_up(&self, mime: &str, bytes: Vec<u8>) -> Result<String> {
         let parsed = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
         let uploaded = self.client.media().upload(&parsed, bytes, None).await?;
         Ok(uploaded.content_uri.to_string())
@@ -938,44 +957,48 @@ impl App {
     /// Uploads a picture and adds it to a pack of a room, under a name made of `name`,
     /// for `usage`; a picture that had that name is replaced. The room's first pack (key
     /// `""`) is made if it is not there yet. Returns the name it got. For those who may
-    /// change the room; the picture is not encrypted, as nothing in a pack is.
-    #[allow(clippy::too_many_arguments)]
+    /// change the room; the picture is made smaller or refused as
+    /// [`App::upload_for_pack`] does, and is not encrypted, as nothing in a pack is.
     pub async fn add_to_pack(
         &self,
         room_id: &str,
         key: &str,
         name: &str,
-        mime: &str,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
+        usage: PackUse,
+    ) -> Result<String> {
+        let picture = by_hand::for_pack(name, bytes)?;
+        self.put_in_pack(room_id, key, name, picture, usage).await
+    }
+
+    async fn put_in_pack(
+        &self,
+        room_id: &str,
+        key: &str,
+        name: &str,
+        picture: emoji_zip::Picture,
         usage: PackUse,
     ) -> Result<String> {
         let room = <&RoomId>::try_from(room_id)?.to_owned();
         let name = pack_name(name)?;
-        let parsed = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
-        let size = bytes.len();
         let (event_type, mut content) = match self.packs().pack_of(&room, key).await? {
             // (The first pack is made again where it was deleted; another is not.)
             Some(found) if key.is_empty() || is_pack(&found.1) => found,
             None if key.is_empty() => (PACK, json!({ "images": {} })),
             _ => return Err(Error::NoSuchPack),
         };
-        let uploaded = self.client.media().upload(&parsed, bytes, None).await?;
-        let mut info = Map::new();
-        info.insert("mimetype".to_owned(), json!(mime));
-        info.insert("size".to_owned(), json!(size));
-        if let (Some(width), Some(height)) = (width, height) {
-            info.insert("w".to_owned(), json!(width));
-            info.insert("h".to_owned(), json!(height));
-        }
+        let info = json!({
+            "mimetype": picture.mime, "size": picture.bytes.len(),
+            "w": picture.width, "h": picture.height,
+        });
+        let url = self.put_up(picture.mime, picture.bytes).await?;
         let whole = content.as_object_mut().ok_or(Error::NoSuchPack)?;
         let images = whole
             .entry("images")
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .ok_or(Error::NoSuchPack)?;
-        let mut added = json!({ "url": uploaded.content_uri, "info": info });
+        let mut added = json!({ "url": url, "info": info });
         if let Some(uses) = usage.written() {
             added["usage"] = uses;
         }
@@ -1106,7 +1129,7 @@ mod tests {
             authentication::matrix::MatrixSession,
             ruma::{api::MatrixVersion, owned_user_id},
         };
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let client = Client::builder()
             .homeserver_url(server.uri())
             .server_versions([MatrixVersion::V1_11])

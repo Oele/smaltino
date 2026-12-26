@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.backOnMain
-import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EmojiFile
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackDetails
 import net.oele.smaltino.t
@@ -62,7 +62,7 @@ internal fun PackDialog(
     var usage by rememberSaveable { mutableStateOf(pack?.usage ?: packUses().first().first) }
     // The picture it has, or one chosen now, which goes up when it is saved.
     var kept by rememberSaveable { mutableStateOf(pack?.picture) }
-    var chosen by remember { mutableStateOf<Attachment?>(null) }
+    var chosen by remember { mutableStateOf<EmojiFile?>(null) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val picking = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -70,8 +70,7 @@ internal fun PackDialog(
         problem = null
         scope.launch {
             try {
-                val read = readPicked(context, uri)
-                if (read.mime.startsWith("image/")) chosen = read else problem = t("{name} is not a picture.", "name" to read.filename)
+                chosen = readForPack(context, uri)
             } catch (_: java.io.IOException) {
                 problem = t("That picture could not be read.")
             }
@@ -117,7 +116,7 @@ internal fun PackDialog(
                         },
                         enabled = !busy,
                         modifier = Modifier.testTag("pack-picture-pick").semantics { stateDescription = packPictureNotice },
-                    ) { Text(chosen?.filename ?: t("Picture (optional)")) }
+                    ) { Text(chosen?.name ?: t("Picture (optional)")) }
                     if (chosen != null || kept != null) {
                         TextButton(
                             onClick = {

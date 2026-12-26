@@ -756,7 +756,7 @@ mod tests {
                 true,
             ),
         ] {
-            let server = MockServer::start().await;
+            let server = MockServer::builder().start().await;
             Mock::given(method("GET"))
                 .and(path("/_matrix/client/versions"))
                 .respond_with(
@@ -871,7 +871,7 @@ mod tests {
         use matrix_sdk::{
             SessionMeta, SessionTokens, authentication::matrix::MatrixSession, config::SyncSettings,
         };
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let state = |what: &str| {
             path_regex(format!(
                 "/rooms/[^/]+/state/{}(/|$)",

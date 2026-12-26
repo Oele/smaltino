@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
-import { accountData, apiToken, createPlainRoom, createSpace, joinedRooms, joinRoom, LAB, rawEvents, register, runId, sendState, setAccountData, type User } from "./lab";
+import { accountData, apiToken, createPlainRoom, createSpace, downloadMedia, joinedRooms, joinRoom, LAB, rawEvents, register, roomInfo, runId, sendState, setAccountData, type User } from "./lab";
 
 // Packs of emoji and stickers that come from somewhere else than the room itself: from the
 // space it belongs to, and from other services. (A room's own packs, and those behind a link
@@ -133,6 +133,93 @@ const packsOf = async (token: string, room: string) =>
   (await rawEvents(token, room))
     .filter((e) => e.type === "m.room.image_pack")
     .map((e) => e.content as { pack?: { display_name?: string; attribution?: string }; images?: Record<string, { url: string; body?: string }> });
+
+/** The pictures in the one pack of a room that has any: what it says of each, and what is at its address. */
+async function heldPictures(token: string, room: string) {
+  type Held = { images?: Record<string, { url: string; info: { mimetype: string; w: number; h: number; size: number } }> };
+  const state = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state`, { headers: { authorization: `Bearer ${token}` } });
+  const packs = ((await state.json()) as { type: string; content: Held }[])
+    .filter((e) => e.type === "m.room.image_pack")
+    .map((e) => Object.entries(e.content.images ?? {}))
+    .filter((images) => images.length > 0);
+  expect(packs).toHaveLength(1);
+  return Object.fromEntries(
+    await Promise.all(packs[0]!.map(async ([name, { url, info }]) => [name, { info, bytes: await downloadMedia(token, url) }] as const)),
+  );
+}
+
+test("pictures added to a pack go up as every app can show them, and one that cannot is named", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packpicsada${run}`);
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const room = await createPlainRoom(token, name, []);
+  await sendState(token, room, "m.room.image_pack", "glazes", { pack: { display_name: "Glazes" }, images: {} });
+  const page = await signIn(browser, ada);
+  await openRoom(page, name);
+  // Photos of 3000 by 2000, and of 1200 by 900 with a note that says to turn it.
+  const [photo, turned] = await page.evaluate(async () => {
+    const jpeg = async (width: number, height: number) => {
+      const canvas = Object.assign(document.createElement("canvas"), { width, height });
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#3a6";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#c33";
+      ctx.fillRect(0, 0, width / 2, height / 2);
+      const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), "image/jpeg", 0.9));
+      return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+    };
+    return [await jpeg(3000, 2000), await jpeg(1200, 900)];
+  }).then((both) => both.map((one) => Buffer.from(one, "base64")));
+  // (An EXIF segment with nothing but "turn it a quarter clockwise".)
+  const quarter = Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000600000000000000", "hex");
+  const upright = Buffer.concat([turned!.subarray(0, 2), quarter, turned!.subarray(2)]);
+  const drawing = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>');
+  const moving = readFileSync(new URL("../../tests/fixtures/metadata/moving.png", import.meta.url));
+
+  // To the room's pack, all at once: the drawing is said not to be in it, the rest is.
+  await (await roomInfo(page)).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const packs = page.getByRole("complementary", { name: "Emoji and stickers" });
+  const glazes = packs.getByRole("region", { name: "Glazes" });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), glazes.getByRole("button", { name: "Add pictures" }).click()]);
+  await chooser.setFiles([
+    { name: "field.jpg", mimeType: "image/jpeg", buffer: photo! },
+    { name: "drawing.svg", mimeType: "image/svg+xml", buffer: drawing },
+    { name: "standing.jpg", mimeType: "image/jpeg", buffer: upright },
+    { name: "moving.png", mimeType: "image/png", buffer: moving },
+    { name: "celadon.png", mimeType: "image/png", buffer: PICTURE },
+  ]);
+  await expect(packs.getByRole("alert")).toHaveText(
+    "Pictures added: 4 of 5. drawing cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",
+  );
+  await expect(glazes.getByRole("listitem")).toHaveText([":celadon:", ":field:", ":moving:", ":standing:"]);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-pictures-refused.png" });
+  const held = await heldPictures(token, room);
+  expect(held.field!.info).toEqual({ mimetype: "image/jpeg", w: 512, h: 341, size: held.field!.bytes.length });
+  expect(held.standing!.info).toEqual({ mimetype: "image/jpeg", w: 384, h: 512, size: held.standing!.bytes.length });
+  for (const { info, bytes } of Object.values(held)) expect(bytes.length).toBe(info.size);
+  // What moves still does (an APNG's own part is there), and a small one is as it was.
+  expect(held.moving!.info.mimetype).toBe("image/png");
+  expect(held.moving!.bytes.includes("acTL")).toBe(true);
+  expect(held.celadon!.bytes.equals(PICTURE)).toBe(true);
+
+  // To one's own, as a sticker: a photo alone, and then a drawing alone, which is refused in
+  // its own words.
+  const picker = await openPicker(page, "Stickers");
+  const mine = picker.getByRole("group", { name: "My stickers" });
+  const add = async (file: { name: string; mimeType: string; buffer: Buffer }) => {
+    const [chosen] = await Promise.all([page.waitForEvent("filechooser"), mine.getByRole("button", { name: "Add", exact: true }).click()]);
+    await chosen.setFiles(file);
+  };
+  await add({ name: "bowl.jpg", mimeType: "image/jpeg", buffer: photo! });
+  await expect(mine.getByRole("button", { name: "Send sticker: bowl" })).toBeVisible();
+  await add({ name: "drawing.svg", mimeType: "image/svg+xml", buffer: drawing });
+  await expect(picker.getByRole("alert")).toHaveText("drawing cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.");
+  const everywhere = (await accountData(token, ada.userId, "m.image_pack.rooms")) as { rooms: Record<string, object> };
+  const own = await heldPictures(token, Object.keys(everywhere.rooms)[0]!);
+  expect(Object.keys(own)).toEqual(["bowl"]);
+  expect(own.bowl!.info).toEqual({ mimetype: "image/jpeg", w: 512, h: 341, size: own.bowl!.bytes.length });
+});
 
 test("the emoji of a Mastodon server are looked through, and those chosen go into a pack", async ({ browser }) => {
   const run = runId();
@@ -386,6 +473,8 @@ test("a sticker pack of Signal's is shown by its link, and taken along", async (
   await dialog.getByRole("radio", { name: "Everyone in this room" }).check();
   await expect(dialog.getByLabel("Pack name")).toHaveValue("Clay cups");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  // (Closed before that, it ends the import, with nothing written.)
+  await expect(dialog.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 2. 1 could not be had or used.");
   await dialog.getByRole("button", { name: "Close" }).last().click();
   await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
   for (const one of asked) expect(one).toContain(id);

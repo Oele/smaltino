@@ -10,7 +10,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::{
-    EMOTICON, ImagePack, PACK, PACK_BEFORE, PackUse, STICKER, emoji_zip, pack_name, uploaded_image,
+    EMOTICON, ImagePack, PACK, PACK_BEFORE, PackUse, STICKER, by_hand, emoji_zip, pack_name,
+    uploaded_image,
 };
 use crate::{App, Error, Result, bidi};
 
@@ -176,38 +177,27 @@ impl App {
     /// is larger than one; not encrypted, as nothing in a pack is.
     pub async fn upload_pack_picture(&self, room_id: &str, bytes: Vec<u8>) -> Result<String> {
         self.room_to_change_packs(room_id).await?;
-        let (mime, bytes) = emoji_zip::pack_face(bytes)?;
-        self.upload_for_pack(mime, bytes).await
+        let picture = by_hand::face(bytes)?;
+        self.put_up(picture.mime, picture.bytes).await
     }
 
     /// Uploads a picture into a pack of a room, beside those that are there: a name that is
     /// taken gets a number, where `add_to_pack` puts the picture in the other's place. Meant
     /// for pictures named after their files; resolves to the name it got.
-    #[allow(clippy::too_many_arguments)]
     pub async fn fill_pack(
         &self,
         room_id: &str,
         key: &str,
         name: &str,
-        mime: &str,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
     ) -> Result<String> {
         let room = self.room_to_change_packs(room_id).await?;
         let found = self.packs().pack_of(room.room_id(), key).await?;
+        // (Refused under the name of its file, and not that with a number.)
+        let picture = by_hand::for_pack(name, bytes)?;
         let name = free_name(name, found.as_ref().map(|(_, content)| content));
-        self.add_to_pack(
-            room_id,
-            key,
-            &name,
-            mime,
-            bytes,
-            width,
-            height,
-            PackUse::Both,
-        )
-        .await
+        self.put_in_pack(room_id, key, &name, picture, PackUse::Both)
+            .await
     }
 
     /// Changes what a pack of a room says of itself: its name, credit, picture and use. Its
