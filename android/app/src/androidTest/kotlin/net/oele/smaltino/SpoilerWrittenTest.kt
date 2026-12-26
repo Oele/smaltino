@@ -131,7 +131,7 @@ class SpoilerWrittenTest : AppTest() {
         app.onNodeWithText(t("Edit")).performClick()
         waitUntil("its words with the marks") { typed() == "it ends well: ||the **red pot** survives|| at last" }
         app.onNodeWithTag("composer").performTextReplacement("it ends well: ||the **blue pot** survives|| at last")
-        send()
+        app.onNodeWithContentDescription(t("Save")).performClick()
         got("corrected, and hidden still", "it ends well: [Spoiler] at last", "it ends well: <span data-mx-spoiler=\"\">the <strong>blue pot</strong> survives</span> at last")
 
         // The command, for all of a message.

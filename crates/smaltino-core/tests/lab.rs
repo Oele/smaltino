@@ -2032,14 +2032,14 @@ async fn who_asks_to_verify_during_another_verification_has_a_turn() {
         key: None,
     };
     let run = common::run();
-    let nora_id = register(&lab, &format!("nora{run}"), "turn-secret-1").await;
-    let (nora, _nora_sub, mut nora_rooms) =
-        syncing(&store, &lab, &format!("nora{run}"), "turn-secret-1").await;
-    let (_nora_security_sub, mut nora_security) = security(&nora);
-    wait_for(&mut nora_security, "nora's device trusted", is_trusted).await;
-    let (_nora_stage_sub, mut nora_stage) = verification(&nora);
+    let thyra_id = register(&lab, &format!("thyra{run}"), "turn-secret-1").await;
+    let (thyra, _thyra_sub, mut thyra_rooms) =
+        syncing(&store, &lab, &format!("thyra{run}"), "turn-secret-1").await;
+    let (_thyra_security_sub, mut thyra_security) = security(&thyra);
+    wait_for(&mut thyra_security, "thyra's device trusted", is_trusted).await;
+    let (_thyra_stage_sub, mut thyra_stage) = verification(&thyra);
 
-    // Abe first, then Bea; Nora joins the conversation that each request begins.
+    // Abe first, then Bea; Thyra joins the conversation that each request begins.
     let mut askers = Vec::new();
     for name in ["abe", "bea"] {
         let name = format!("{name}{run}");
@@ -2047,24 +2047,24 @@ async fn who_asks_to_verify_during_another_verification_has_a_turn() {
         let (app, sub, rooms) = syncing(&store, &lab, &name, "turn-secret-1").await;
         let (security_sub, mut trust) = security(&app);
         wait_for(&mut trust, "the asker's device trusted", is_trusted).await;
-        app.request_verification_of_person(nora_id.as_str())
+        app.request_verification_of_person(thyra_id.as_str())
             .await
             .unwrap();
-        let dm = wait_for(&mut nora_rooms, "the invitation to nora", |rooms| {
+        let dm = wait_for(&mut thyra_rooms, "the invitation to thyra", |rooms| {
             rooms
                 .iter()
                 .find(|r| r.membership == Membership::Invited)
                 .map(|r| r.id.clone())
         })
         .await;
-        nora.join_room(&dm).await.unwrap();
-        wait_for(&mut nora_rooms, "nora in the conversation", |rooms| {
+        thyra.join_room(&dm).await.unwrap();
+        wait_for(&mut thyra_rooms, "thyra in the conversation", |rooms| {
             let here = rooms.iter().find(|r| r.id == dm)?;
             (here.membership == Membership::Joined).then_some(())
         })
         .await;
         let (on_items, mut items) = channel::<Vec<TimelineItem>>();
-        let timeline = nora.open_timeline(&dm, on_items).await.unwrap();
+        let timeline = thyra.open_timeline(&dm, on_items).await.unwrap();
         wait_for(&mut items, "the request in the conversation", |items| {
             items
                 .iter()
@@ -2085,28 +2085,28 @@ async fn who_asks_to_verify_during_another_verification_has_a_turn() {
     let [(abe, abe_id, _abe_kept), (bea, bea_id, _bea_kept)] = &askers[..] else {
         unreachable!("two of them")
     };
-    let first = wait_for(&mut nora_stage, "the first request at nora's", asked_by).await;
+    let first = wait_for(&mut thyra_stage, "the first request at thyra's", asked_by).await;
     assert_eq!(first, abe_id.as_str());
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
-        asked_by(&nora_stage.borrow()).as_deref(),
+        asked_by(&thyra_stage.borrow()).as_deref(),
         Some(abe_id.as_str()),
         "abe's request stays on screen"
     );
 
     // No to Abe: then Bea's is there, and goes on as any other.
     let (_bea_stage_sub, mut bea_stage) = verification(bea);
-    nora.end_verification().await;
-    wait_for(&mut nora_stage, "bea's request at nora's", |stage| {
+    thyra.end_verification().await;
+    wait_for(&mut thyra_stage, "bea's request at thyra's", |stage| {
         (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(())
     })
     .await;
-    let (on_nora, on_bea) = accept_until_comparing(&nora, &mut nora_stage, &mut bea_stage).await;
-    assert_eq!(on_nora, on_bea);
-    nora.confirm_verification().await.unwrap();
+    let (on_thyra, on_bea) = accept_until_comparing(&thyra, &mut thyra_stage, &mut bea_stage).await;
+    assert_eq!(on_thyra, on_bea);
+    thyra.confirm_verification().await.unwrap();
     bea.confirm_verification().await.unwrap();
     for (stage, what) in [
-        (&mut nora_stage, "done at nora's"),
+        (&mut thyra_stage, "done at thyra's"),
         (&mut bea_stage, "done at bea's"),
     ] {
         wait_for(stage, what, |stage| {
@@ -2114,28 +2114,30 @@ async fn who_asks_to_verify_during_another_verification_has_a_turn() {
         })
         .await;
     }
-    nora.end_verification().await;
+    thyra.end_verification().await;
     bea.end_verification().await;
     abe.end_verification().await;
 
     // The other way about, and Abe thinks better of it while he waits: nobody is asked about.
-    bea.request_verification_of_person(nora_id.as_str())
+    bea.request_verification_of_person(thyra_id.as_str())
         .await
         .unwrap();
-    wait_for(&mut nora_stage, "bea's second request at nora's", |stage| {
-        (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(())
-    })
+    wait_for(
+        &mut thyra_stage,
+        "bea's second request at thyra's",
+        |stage| (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(()),
+    )
     .await;
-    abe.request_verification_of_person(nora_id.as_str())
+    abe.request_verification_of_person(thyra_id.as_str())
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_secs(5)).await;
     abe.end_verification().await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    nora.end_verification().await;
+    thyra.end_verification().await;
     for _ in 0..30 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(*nora_stage.borrow(), Verification::Idle);
+        assert_eq!(*thyra_stage.borrow(), Verification::Idle);
     }
 }
 

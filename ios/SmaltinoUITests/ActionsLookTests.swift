@@ -513,7 +513,9 @@ final class ActionsLookTests: RoomTest {
     }
 
     /// One pinned message here, on a plain row. Compare the two most frequent
-    /// exact sRGB colours before any rounding, ignoring isolated edge pixels.
+    /// exact sRGB colours before any rounding, ignoring isolated edge pixels. (Those
+    /// within two steps of the ground are the ground: half the screen high, the sheet is
+    /// glass, and what is behind it makes one grey of it here and the next one there.)
     private func checkUnpinContrast(_ look: String) {
         guard auditing else { return }
         let matches = app.buttons.matching(identifier: "pinned-unpin")
@@ -549,8 +551,13 @@ final class ActionsLookTests: RoomTest {
             let rgb = Int(bytes[i]) << 16 | Int(bytes[i + 1]) << 8 | Int(bytes[i + 2])
             counts[rgb, default: 0] += 1
         }
-        let ranked = counts.sorted { $0.value > $1.value }
-        guard drawn, ranked.count >= 2, ranked[0].value * 2 > w * h, ranked[1].value >= 32,
+        let sorted = counts.sorted { $0.value > $1.value }
+        let isGround = { (rgb: Int) in
+            [16, 8, 0].allSatisfy { abs((rgb >> $0) & 0xff - (sorted[0].key >> $0) & 0xff) <= 2 }
+        }
+        let ground = sorted.filter { isGround($0.key) }.map(\.value).reduce(0, +)
+        let ranked = Array(sorted.prefix(1)) + sorted.filter { !isGround($0.key) }
+        guard drawn, ranked.count >= 2, ground * 2 > w * h, ranked[1].value >= 32,
               ranked.count == 2 || ranked[1].value > ranked[2].value else {
             XCTFail("\(look) ambiguous ground or ink for Unpin in \(frame)")
             return

@@ -143,6 +143,7 @@ class UnreadAwayTest : AppTest() {
         ).getString("event_id")
         says("the glaze is mixed")
         signIn("umb$run", "umb-secret-1", server = proxy!!)
+        waitFor("the invitation", hasText("Slow road"))
 
         // Up to where she has read waits at the proxy, this device's alone.
         val here = JSONObject(account.everyone().single().session()).getString("access_token")
@@ -162,7 +163,6 @@ class UnreadAwayTest : AppTest() {
         val jump = hasTestTag("jump-unread")
         fun offered() = app.onAllNodes(jump).fetchSemanticsNodes().isNotEmpty()
         try {
-            waitFor("the invitation", hasText("Slow road"))
             app.onNodeWithText("Slow road").performClick()
             waitFor("the offer to join", hasTestTag("accept"))
             app.onNodeWithTag("accept").performClick()
