@@ -43,7 +43,7 @@ pub(crate) struct Hiding {
 /// `text`, typed as Markdown, with what stands between marks hidden, or all of it (`all`,
 /// which is what `/spoiler` asks for); `None` where it hides nothing.
 pub(crate) fn hiding(text: &str, all: bool) -> Option<Hiding> {
-    if !all && !text.contains(MARK) && !text.contains("data-mx-spoiler") {
+    if !all && !text.contains(MARK) && !names_the_element(text) {
         return None;
     }
     let (ended, added) = crate::quotes::ended_where(text);
@@ -65,10 +65,17 @@ pub(crate) fn hiding(text: &str, all: bool) -> Option<Hiding> {
         });
     }
     let parts = outermost(found);
-    if parts.is_empty() {
+    // An element typed as HTML that ends elsewhere than in its own paragraph, or nowhere, hides
+    // what an app makes of it: the plain text says nothing of the message then.
+    let open_ended = tags.open_ended(&events);
+    if parts.is_empty() && !open_ended {
         return None;
     }
     let html = written(&hidden(&ended, events, &tags, &cuts, &parts));
+    if open_ended {
+        let parts = std::iter::once(0..text.len()).collect();
+        return Some(Hiding { html, parts });
+    }
     let typed = |at: usize| {
         at - added
             .iter()
@@ -115,6 +122,14 @@ pub(crate) fn replaced(text: &str, parts: &[Range<usize>], cuts: &[Range<usize>]
     }
     out.push_str(&text[done..]);
     out
+}
+
+/// Whether a tag, or any of `text`, may be of the element that hides something.
+fn names_the_element(text: &str) -> bool {
+    const NAME: &[u8] = b"data-mx-spoiler";
+    text.as_bytes()
+        .windows(NAME.len())
+        .any(|some| some.eq_ignore_ascii_case(NAME))
 }
 
 /// Something of the message as Markdown reads it, with where that was typed.
@@ -188,11 +203,11 @@ fn marks(text: &str, events: &[Placed], found: &mut Vec<Part>) -> Vec<Range<usiz
     let mut cuts = Vec::new();
     // Where the last thing that was hidden ends.
     let mut done = 0;
-    for Range { start, end } in runs(text, events) {
+    for (Range { start, end }, since) in runs(text, events) {
         let opens = text[end..].starts_with(|c: char| !c.is_whitespace());
         let closes = !open.is_empty() && text[..start].ends_with(|c: char| !c.is_whitespace());
         // An address that is no link to Markdown is made one by the app that shows it.
-        let word = text[done..start]
+        let word = text[done.max(since)..start]
             .rsplit(char::is_whitespace)
             .next()
             .unwrap_or_default();
@@ -223,11 +238,16 @@ fn marks(text: &str, events: &[Placed], found: &mut Vec<Part>) -> Vec<Range<usiz
 
 /// The rows of `|` in the words of the message, in order: not in code, in a picture's name, in
 /// a table or in an address written as a link (`<https://…>`), and none that has a `\` before it.
-fn runs(text: &str, events: &[Placed]) -> Vec<Range<usize>> {
-    let mut all: Vec<Range<usize>> = Vec::new();
+/// With each, since where there have been only words before it.
+fn runs(text: &str, events: &[Placed]) -> Vec<(Range<usize>, usize)> {
+    let mut all: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut since = 0;
     let mut passed_over = 0_usize;
     let mut words_end = 0;
     for (event, at) in events {
+        if matches!(event, Event::End(_) | Event::Code(_) | Event::InlineHtml(_)) {
+            since = at.end;
+        }
         match event {
             Event::Start(tag) if is_passed_over(tag) => passed_over += 1,
             Event::End(TagEnd::CodeBlock | TagEnd::Image | TagEnd::Table) => {
@@ -246,8 +266,8 @@ fn runs(text: &str, events: &[Placed]) -> Vec<Range<usize>> {
                         continue;
                     }
                     match all.last_mut() {
-                        Some(run) if run.end == place => run.end += 1,
-                        _ => all.push(place..place + 1),
+                        Some((run, _)) if run.end == place => run.end += 1,
+                        _ => all.push((place..place + 1, since)),
                     }
                 }
                 words_end = at.end;
@@ -319,8 +339,7 @@ impl Tags {
             let Event::InlineHtml(tag) = event else {
                 continue;
             };
-            if tag.starts_with("<span ")
-                && tag.contains(" data-mx-spoiler")
+            if begins_hiding(tag)
                 && let Some(other) = self.0.get(&n)
             {
                 let end = &events[*other].1;
@@ -335,6 +354,24 @@ impl Tags {
         cuts.sort_by_key(|cut| cut.start);
         found
     }
+
+    /// Whether a tag that hides something was typed without its end in the same paragraph.
+    fn open_ended(&self, events: &[Placed]) -> bool {
+        events
+            .iter()
+            .enumerate()
+            .any(|(n, (event, _))| match event {
+                Event::Html(tags) => names_the_element(tags),
+                Event::InlineHtml(tag) => begins_hiding(tag) && !self.0.contains_key(&n),
+                _ => false,
+            })
+    }
+}
+
+/// Whether a tag that was typed as HTML is the first of the element that hides something.
+fn begins_hiding(tag: &str) -> bool {
+    let name = name_of(tag.trim_start_matches('<').trim_end_matches('>'));
+    name.eq_ignore_ascii_case("span") && !tag.starts_with("</") && names_the_element(tag)
 }
 
 /// The message without what is in `cuts`, and each of `parts` in the element that hides it: in
@@ -538,6 +575,12 @@ mod tests {
                 "[Spoiler] b",
                 "[https://example.org/a] b",
             ),
+            // Right after a link, which has its own end.
+            (
+                "[a](https://example.org)||b||",
+                "[a](https://example.org)[Spoiler]",
+                "<a href=\"https://example.org\">a</a>[b]",
+            ),
             ("||5 < 6 & 7||", "[Spoiler]", "[5 &lt; 6 &amp; 7]"),
             // One `|` is of the words: there is no way to give a reason.
             ("||yes|no||", "[Spoiler]", "[yes|no]"),
@@ -710,7 +753,22 @@ mod tests {
             ("[Spoiler] d", "[a b c] d")
         );
         assert_eq!(sent("`<span data-mx-spoiler>` hides it"), None);
-        assert_eq!(sent("<span data-mx-spoiler>never closed"), None);
+    }
+
+    /// Where such an element ends elsewhere, or nowhere, each app makes of it what it can: the
+    /// plain text tells nothing at all then.
+    #[test]
+    fn an_element_with_no_end_of_its_own_leaves_nothing_in_the_plain_text() {
+        for text in [
+            "a <span data-mx-spoiler>never closed",
+            "a <SPAN DATA-MX-SPOILER>b\n\nc</SPAN>",
+            "<span data-mx-spoiler>\nlines\n</span>",
+            "a ||b|| <span\ndata-mx-spoiler='why'>c",
+        ] {
+            let (plain, html) = sent(text).unwrap();
+            assert_eq!(plain, "[Spoiler]", "{text}");
+            assert!(html.to_lowercase().contains("data-mx-spoiler"), "{text}");
+        }
     }
 
     #[test]

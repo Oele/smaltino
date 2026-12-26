@@ -74,14 +74,15 @@ impl Shape {
                         ("img", _) => attribute(tag, "alt").unwrap_or_default(),
                         ("p" | "br" | "div" | "a", _) => continue,
                         ("span", true) => {
-                            if spans.pop() == Some(true) {
+                            if spans.pop() == Some(true) && !spans.contains(&true) {
                                 shape.all.push_str("</||>");
                             }
                             continue;
                         }
                         ("span", false) => {
                             let hides = attribute(tag, "data-mx-spoiler").is_some();
-                            if hides {
+                            // (One in another is hidden with it.)
+                            if hides && !spans.contains(&true) {
                                 shape.all.push_str("<||>");
                             }
                             spans.push(hides);
@@ -252,7 +253,8 @@ impl<'a> Writer<'a> {
             return;
         };
         let (tag, name) = (element.tag, name_of(element.tag));
-        let hides = name == "span" && attribute(tag, "data-mx-spoiler").is_some();
+        // (One in another is hidden with it: marks have no pairs in pairs.)
+        let hides = is_hidden(tag) && !self.open.iter().any(|element| is_hidden(element.tag));
         if among_words(tag) && element.blocks.is_empty() {
             let words = &element.line;
             if self.is_in(&["pre"]) {
@@ -271,8 +273,15 @@ impl<'a> Writer<'a> {
                 // (The mark would be the end of the cell.)
                 around(words, "<span data-mx-spoiler>", "</span>")
             } else {
-                self.among(tag, words)
+                self.among(tag, words, hides)
             };
+            if words.starts_with('[')
+                && let Some(before) = self.open.last_mut().map(|e| &mut e.line)
+                && before.ends_with('!')
+            {
+                // (With that before it a link would be a picture.)
+                before.insert(before.len() - 1, '\\');
+            }
             return self.add(&words);
         }
         match name {
@@ -367,7 +376,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Words in an element that stands among others, with the marks for it.
-    fn among(&self, tag: &str, words: &str) -> String {
+    fn among(&self, tag: &str, words: &str, hides: bool) -> String {
         match name_of(tag) {
             "strong" | "b" => around(words, "**", "**"),
             "em" | "i" if self.way == Way::Plain => around(words, "_", "_"),
@@ -397,8 +406,8 @@ impl<'a> Writer<'a> {
                     around(words, "[", &format!("]({to})"))
                 }
             }
-            "span" if attribute(tag, "data-mx-spoiler").is_some() => around(words, MARK, MARK),
-            "span" if tag == "span" => words.to_owned(),
+            "span" if hides => around(words, MARK, MARK),
+            "span" if tag == "span" || is_hidden(tag) => words.to_owned(),
             // What Markdown has no mark for is written as what it is.
             name => around(words, &format!("<{tag}>"), &format!("</{name}>")),
         }
@@ -407,6 +416,11 @@ impl<'a> Writer<'a> {
 
 fn among_words(tag: &str) -> bool {
     AMONG_WORDS.contains(&name_of(tag))
+}
+
+/// Whether an element with this tag hides what is in it.
+fn is_hidden(tag: &str) -> bool {
+    name_of(tag) == "span" && attribute(tag, "data-mx-spoiler").is_some()
 }
 
 fn is(element: &Element, name: &str) -> bool {
@@ -478,10 +492,15 @@ fn kept(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use matrix_sdk::ruma::events::room::message::FormattedBody;
 
-    use super::as_typed;
-    use crate::timeline::{made_of, safe_html};
+    use super::{as_typed, is_hidden};
+    use crate::{
+        one_line::{Part, name_of, parts},
+        timeline::{made_of, safe_html, with_formatting},
+    };
 
     /// The message of what comes back into the box is the one that was sent.
     fn back(typed: &str) -> String {
@@ -577,6 +596,15 @@ mod tests {
                 "<span data-mx-spoiler=\"\"> a </span>b<strong> c</strong>",
                 "||a|| b **c**",
             ),
+            // One in another, and what would make a picture of a link.
+            (
+                "<span data-mx-spoiler=\"\">a <span data-mx-spoiler=\"\">b</span></span>",
+                "||a b||",
+            ),
+            (
+                "<span data-mx-spoiler=\"\">a</span>!<a href=\"https://example.org\">b</a>",
+                r"||a||\![b](https://example.org)",
+            ),
             (
                 "<b>a</b><b>b</b> <span data-mx-spoiler=\"\">c*d*</span>",
                 r"**a****b** ||c\*d\*||",
@@ -641,5 +669,129 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The words of a message as an app shows it that are `w1x`, `w2x` and so on, also those in
+    /// the address of a link: those that are hidden, and those that are not.
+    fn told(html: &str) -> [Vec<String>; 2] {
+        let mut told = [Vec::new(), Vec::new()];
+        let mut open: Vec<bool> = Vec::new();
+        for part in parts(html) {
+            let (Part::Words(said) | Part::Tag(said)) = part;
+            if let Part::Tag(tag) = part {
+                match (name_of(tag), tag.starts_with('/')) {
+                    ("br" | "hr" | "img", _) => {}
+                    (_, true) => drop(open.pop()),
+                    (_, false) => open.push(is_hidden(tag)),
+                }
+            }
+            let words = said.split(|c: char| !c.is_ascii_alphanumeric());
+            let words = words.filter(|w| w.starts_with('w') && w.ends_with('x'));
+            told[usize::from(!open.contains(&true))].extend(words.map(str::to_owned));
+        }
+        told
+    }
+
+    /// Whatever is typed, and however odd: no word that is hidden is in the plain text, and what
+    /// goes back into the box hides the same words. (Always the same messages, made up of these
+    /// pieces by chance; `W` is another word each time.)
+    #[test]
+    fn no_word_that_is_hidden_is_told() {
+        const PIECES: [&str; 47] = [
+            "||",
+            "||",
+            "||",
+            "||",
+            "||",
+            "|",
+            " ",
+            " ",
+            " ",
+            "W",
+            "W",
+            "W",
+            "W",
+            "W",
+            "*",
+            "**",
+            "_",
+            "`",
+            "~~",
+            "\n",
+            "\n\n",
+            "\n||\n",
+            "\n- ",
+            "\n> ",
+            "\n1. ",
+            "\n# ",
+            "\\",
+            "&",
+            "&amp;",
+            "é",
+            "!",
+            "@room",
+            "  \n",
+            "\n---\n",
+            "\n```\n",
+            "\n    W",
+            "<u>",
+            "</u>",
+            "<b>",
+            "</b>",
+            "</span>",
+            "<span data-mx-spoiler>",
+            " https://e.org/W ",
+            "<https://e.org/W>",
+            "[W](https://e.org/W)",
+            "[W||W](https://e.org/a||b)",
+            "\n| W | W |\n|---|---|\n| W | W |\n",
+        ];
+        let mut chance: u64 = 88_172_645_463_325_252;
+        let mut one_of = |many: u64| {
+            chance ^= chance << 13;
+            chance ^= chance >> 7;
+            chance ^= chance << 17;
+            usize::try_from(chance % many).unwrap()
+        };
+        let (mut hiding, mut lost) = (0, 0);
+        for _ in 0..10_000 {
+            let mut words = 0;
+            let mut typed = String::new();
+            for _ in 0..2 + one_of(14) {
+                for (n, piece) in PIECES[one_of(47)].split('W').enumerate() {
+                    if n > 0 {
+                        words += 1;
+                        let _ = write!(typed, "w{words}x");
+                    }
+                    typed.push_str(piece);
+                }
+            }
+            let (plain, formatted) = with_formatting(typed.clone(), &typed, false);
+            let html = safe_html(formatted.as_ref()).unwrap_or_default();
+            if !html.contains("data-mx-spoiler") {
+                continue;
+            }
+            hiding += 1;
+            let [hidden, seen] = told(&html);
+            for word in hidden.iter().filter(|word| !seen.contains(word)) {
+                assert!(
+                    !plain.contains(word.as_str()),
+                    "{typed:?}: {plain:?}, {html}"
+                );
+            }
+            match as_typed(&html) {
+                // (Two hidden words may have become one.)
+                Some(back) => {
+                    let again = told(&made_of(&back))[0].concat();
+                    assert_eq!(again, hidden.concat(), "{typed:?}: {back:?}");
+                }
+                None => lost += 1,
+            }
+        }
+        assert!(hiding > 2_000, "{hiding}");
+        assert!(
+            lost * 50 < hiding,
+            "{lost} of {hiding} cannot be written back"
+        );
     }
 }
