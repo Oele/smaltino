@@ -51,13 +51,13 @@ fn requests(items: &[TimelineItem]) -> Vec<String> {
 /// Waits until both are done, having seen the same emoji and said so.
 async fn verify(
     (asker, asker_stage): (&App, &mut watch::Receiver<Verification>),
-    (asked, asked_stage): (&App, &mut watch::Receiver<Verification>),
+    (accepter, accepter_stage): (&App, &mut watch::Receiver<Verification>),
 ) {
-    let (one, other) = accept_until_comparing(asked, asked_stage, asker_stage).await;
+    let (one, other) = accept_until_comparing(accepter, accepter_stage, asker_stage).await;
     assert_eq!(one, other);
     asker.confirm_verification().await.unwrap();
-    asked.confirm_verification().await.unwrap();
-    for stage in [asker_stage, asked_stage] {
+    accepter.confirm_verification().await.unwrap();
+    for stage in [asker_stage, accepter_stage] {
         wait_for(stage, "done", |stage| {
             (*stage == Verification::Done).then_some(())
         })
@@ -85,9 +85,9 @@ async fn stands(app: &App, user: &UserId, verified: bool) {
 }
 
 async fn started_over(lab: &str, proxy: &Proxy, dirs: &[tempfile::TempDir; 2]) -> StartedOver {
-    let run = common::run();
     // (Another pair for each test of the program: they run side by side.)
     static PAIRS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let run = common::run();
     let pair = PAIRS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (ada_name, ben_name) = (
         format!("earlyada{pair}{run}"),
