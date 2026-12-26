@@ -328,6 +328,48 @@ final class RoomHeadTests: RoomTest {
         _ = looking
     }
 
+    /// Who asks to verify is answered from the conversation that is open, where the list, and what
+    /// it says over itself, is out of sight; afterwards that conversation shows again, with a line
+    /// that says who asked.
+    func testWhoAsksToVerifyIsAnsweredFromTheConversation() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("Jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        _ = try await jan.client.startDirectChat(userId: mine.userId)
+
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        acceptTheInvitation()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation")
+
+        try await jan.client.requestVerificationOfPerson(userId: mine.userId)
+        let respond = element("notice Respond")
+        XCTAssertTrue(respond.waitForExistence(timeout: 60), "word over the conversation that jan asks")
+        XCTAssertTrue(showing("jan\(run) asks to verify with you.").exists, "naming jan")
+        XCTAssertTrue(element("composer").exists, "the conversation, not the list")
+        shot("verify-asked-in-conversation")
+        tap(respond, until: element("verification-accept"), "the request")
+        element("verification-accept").tap()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+        try await eventually("the emoji at jan") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 30), "the security screen, gone by itself")
+        XCTAssertTrue(element("composer").exists, "the conversation again")
+        XCTAssertTrue(showing("jan\(run) asked to verify").waitForExistence(timeout: 30), "the line that says who asked")
+        XCTAssertFalse(showing("Unsupported message").exists, "no unsupported message")
+        shot("verify-line-in-conversation")
+    }
+
     /// The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,
     /// only where it holds any; behind it each pack under its name, how many pictures and whom
     /// they are owed to, the switch that takes it along, and its pictures with their names.

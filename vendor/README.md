@@ -2075,3 +2075,19 @@ where its sender is the message's, and it is encrypted if the room is.
 
 When it can go: when a release of matrix-sdk-ui applies corrections to an embedded event and
 does not take an event from before a gap for what it is now (the tests pass without the change).
+
+## matrix-sdk 0.21.0 + whether a person's identity is the one remembered
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`UserIdentity::has_pin_violation` in
+`src/encryption/identities/users.rs`). Not reported upstream.
+
+Why it is needed: a person who was verified and no longer is (`has_verification_violation`) may
+have another identity, or the user may have one: a new identity of one's own never vouched for
+them. matrix-sdk tells the two not apart, so the app said "Alice's identity has changed since you
+verified them" of everybody the user had verified, after starting over themselves. That theirs is
+not the one remembered is known to matrix-sdk-crypto (`identity_needs_user_approval`), and this
+hands it on.
+
+`crates/smaltino-core/tests/lab.rs` has it: `shields_and_identities_that_changed`.
+
+When it can go: when a release of matrix-sdk tells the pin violation of an identity.

@@ -163,7 +163,8 @@ fun AccountScreen(
     onParental: (Parental) -> Unit = {},
     /**
      * Opened at a setting: [PICTURES_SETTING], when pictures show (from the offer of that choice,
-     * MediaOffer.kt); or at the devices, [DEVICES_PAGE] (the account's new identity is not the user's, Replaced.kt).
+     * MediaOffer.kt); at the devices, [DEVICES_PAGE] (the account's new identity is not the user's, Replaced.kt);
+     * or for a verification that goes on, [VERIFYING_PAGE]: over with it, back to where it was opened from.
      */
     at: String? = null,
 ) {
@@ -210,6 +211,14 @@ fun AccountScreen(
         onBack()
     }
 
+    // Opened for a verification, there is nothing to stay for once that is over. (It may not have
+    // been told of yet as this opens.)
+    var verifying by rememberSaveable { mutableStateOf(false) }
+    val left by rememberUpdatedState(onBack)
+    LaunchedEffect(verification is Verification.Idle) {
+        if (verification !is Verification.Idle) verifying = true else if (verifying && at == VERIFYING_PAGE) left()
+    }
+
     BackHandler(onBack = ::leave)
     Scaffold(
         topBar = {
@@ -234,7 +243,7 @@ fun AccountScreen(
         // One thing at a time, each under its own tab. The first look is at what asks for
         // attention: at Security while this device is not vouched for or nothing would
         // bring the messages back, else at who is signed in.
-        var chosen by rememberSaveable { mutableStateOf(if (at == DEVICES_PAGE) DEVICES else if (at != null) SETTINGS else null) }
+        var chosen by rememberSaveable { mutableStateOf(if (at == DEVICES_PAGE) DEVICES else if (at == PICTURES_SETTING) SETTINGS else null) }
         LaunchedEffect(state != null) {
             if (chosen == null && state != null) chosen = if (advice(state) != null) SECURITY else PROFILE
         }
@@ -788,6 +797,10 @@ const val PICTURES_SETTING = "pictures"
 
 /** The account's devices, as a place its screen opens at. */
 const val DEVICES_PAGE = "devices"
+
+/** A verification that goes on, as a place the account's screen opens at, and closes with. */
+const val VERIFYING_PAGE = "verifying"
+
 private val TABS = listOf(t("Profile"), t("Settings"), t("Security"), t("Devices"))
 private const val PROFILE = 0
 private const val SETTINGS = 1

@@ -961,7 +961,10 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByText("verified each other").waitFor();
   await a.screenshot({ path: `${SHOTS}/verify-done.png` });
   await a.getByRole("button", { name: "Continue" }).click();
-  // The account's devices, both vouched for now, and the question before signing one out.
+  // The account's devices, both vouched for now, and the question before signing one out. (The
+  // dialog, opened to answer the request, went with it.)
+  await a.getByRole("dialog").waitFor({ state: "detached" });
+  await a.locator("button.me").click();
   await a.getByRole("tab", { name: "Devices" }).click({ timeout: 15_000 });
   const vouched = a.getByRole("list", { name: "Verified devices" });
   await vouched.getByRole("listitem").first().waitFor({ timeout: 15_000 });

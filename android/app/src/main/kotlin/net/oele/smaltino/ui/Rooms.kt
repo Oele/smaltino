@@ -919,21 +919,7 @@ private fun Me(client: Client, onClick: () -> Unit, compact: Boolean = false) {
 @Composable
 fun ListNotices(trust: Trust, onAccount: (String?) -> Unit) {
     val security by trust.security.collectAsStateWithLifecycle()
-    val verification by trust.verification.collectAsStateWithLifecycle()
-    // Someone wants to compare emoji: a new sign-in asking a verified device, a
-    // verified device offering to a new one, or another person.
-    BandOf(verification as? Verification.Requested) { request ->
-        Banner(
-            Tone.Info,
-            when {
-                !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
-                security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
-                else -> t("Another device offers to verify this one.")
-            },
-            icon = Drawing.Verified,
-            actions = listOf(BannerAction(t("Respond"), { onAccount(null) }, main = true)),
-        )
-    }
+    VerificationNotice(trust, onAccount)
     // The account's identity was replaced on another device: was that the user?
     BandOf(security?.replaced) { replaced ->
         ReplacedBanner(replaced, onYes = { onAccount(null) }, onNo = { onAccount(DEVICES_PAGE) })
@@ -965,6 +951,29 @@ fun ListNotices(trust: Trust, onAccount: (String?) -> Unit) {
             Modifier.testTag("notify-offer"),
             actions = listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
             onDismiss = { notifier.want(false) },
+        )
+    }
+}
+
+/**
+ * That someone wants to compare emoji: a new sign-in asking a verified device, a verified device
+ * offering to a new one, or another person. Over the list with the rest of [ListNotices], and by
+ * itself over a conversation in a narrow window, where the list is out of sight: they are waiting.
+ */
+@Composable
+fun VerificationNotice(trust: Trust, onAccount: (String?) -> Unit) {
+    val security by trust.security.collectAsStateWithLifecycle()
+    val verification by trust.verification.collectAsStateWithLifecycle()
+    BandOf(verification as? Verification.Requested) { request ->
+        Banner(
+            Tone.Info,
+            when {
+                !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
+                security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
+                else -> t("Another device offers to verify this one.")
+            },
+            icon = Drawing.Verified,
+            actions = listOf(BannerAction(t("Respond"), { onAccount(VERIFYING_PAGE) }, main = true)),
         )
     }
 }

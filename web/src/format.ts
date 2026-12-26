@@ -178,6 +178,8 @@ export function narration(body: EventBody, sender: string, own = false): string 
       return held(STATE, body.event_type)?.(sender);
     case "call":
       return callLine(body.standing, sender);
+    case "verification_request":
+      return own ? t("You asked to verify") : t("{who} asked to verify", { who: sender });
     default:
       return undefined;
   }
@@ -301,6 +303,7 @@ const ONE_LINERS: Record<string, () => string> = {
   "Waiting for this message": () => t("Waiting for this message"),
   "Room updated": () => t("Room updated"),
   Call: () => t("Call"),
+  "Verification request": () => t("Verification request"),
   "Unsupported message": () => t("Unsupported message"),
   // What a notification says of a sticker, a poll, or a message this device cannot read yet.
   Sticker: () => t("Sticker"),

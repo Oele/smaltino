@@ -36,7 +36,7 @@ import net.oele.smaltino.t
 fun shieldText(shield: Shield): String = when (shield) {
     Shield.UNVERIFIED_DEVICE -> t("Sent from a device its owner has not verified.")
     Shield.UNKNOWN_DEVICE -> t("Sent from a device this one does not know, or one that was removed.")
-    Shield.IDENTITY_CHANGED -> t("The sender's identity has changed since you verified them.")
+    Shield.IDENTITY_CHANGED -> t("You had verified the sender, and that no longer holds.")
     Shield.WRONG_SENDER -> t("The device it came from belongs to someone other than its sender.")
     Shield.NOT_ENCRYPTED -> t("Not encrypted.")
     Shield.NOT_PROVEN -> t("Where its key came from cannot be proven on this device.")
@@ -146,13 +146,14 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
     var busy by remember(first) { mutableStateOf(false) }
     var problem by remember(first) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val serious = first.wasVerified
+    // (Not where it is the user's own identity that is new: nobody else did anything.)
+    val serious = first.wasVerified && !first.ownIsNew
     val settle = {
         busy = true
         problem = null
         scope.launch {
             try {
-                if (serious) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId)
+                if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId)
             } catch (e: ClientException) {
                 problem = e.message
             }
@@ -163,16 +164,16 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
     // Wrong now where they had been verified; else something to know.
     Banner(
         if (serious) Tone.Error else Tone.Info,
-        if (serious) {
-            t("Their messages carry a warning until you withdraw the verification or verify them again.")
-        } else {
-            t("If you are not sure it was them, ask them some other way.")
+        when {
+            serious -> t("Their messages carry a warning until you withdraw the verification or verify them again.")
+            first.ownIsNew -> t("Verify them again to be sure that it is them.")
+            else -> t("If you are not sure it was them, ask them some other way.")
         },
         Modifier.testTag("identity-notice"),
-        title = if (serious) {
-            t("{name}'s identity has changed since you verified them.", "name" to name)
-        } else {
-            t("{name}'s identity has changed.", "name" to name)
+        title = when {
+            serious -> t("{name}'s identity has changed since you verified them.", "name" to name)
+            first.ownIsNew -> t("You have a new identity, so {name} is no longer verified.", "name" to name)
+            else -> t("{name}'s identity has changed.", "name" to name)
         },
         icon = Drawing.Unverified,
         actions = listOf(

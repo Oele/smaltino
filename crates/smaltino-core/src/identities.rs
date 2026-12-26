@@ -26,6 +26,9 @@ pub struct IdentityChange {
     /// holds, which the user withdraws ([`App::withdraw_verification`]) or makes again;
     /// otherwise they take note of it ([`App::accept_identity`]).
     pub was_verified: bool,
+    /// Whether theirs is the identity the user verified, and it is the user who has another one
+    /// since: it did not vouch for them, so that they are to be verified again.
+    pub own_is_new: bool,
 }
 
 impl App {
@@ -61,9 +64,14 @@ impl App {
                 }
                 let mut listed = Vec::with_capacity(now.len());
                 for (user, was_verified) in &now {
+                    let encryption = room.client().encryption();
+                    let own_is_new = *was_verified
+                        && matches!(encryption.get_user_identity(user).await,
+                            Ok(Some(identity)) if !identity.has_pin_violation());
                     listed.push(IdentityChange {
                         person: Person::in_room(&room, user).await,
                         was_verified: *was_verified,
+                        own_is_new,
                     });
                 }
                 on_update(listed);

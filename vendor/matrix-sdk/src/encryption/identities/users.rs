@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-26: `UserIdentity::has_pin_violation` (vendor/README.md).
 
 use std::collections::BTreeMap;
 
@@ -430,6 +432,15 @@ impl UserIdentity {
     /// Was this identity previously verified, and is no longer?
     pub fn has_verification_violation(&self) -> bool {
         self.inner.has_verification_violation()
+    }
+
+    /// Is this identity another one than the one remembered for this user, and not verified?
+    /// `false` for the own identity.
+    pub fn has_pin_violation(&self) -> bool {
+        match &self.inner {
+            CryptoUserIdentity::Own(_) => false,
+            CryptoUserIdentity::Other(identity) => identity.identity_needs_user_approval(),
+        }
     }
 
     /// Remember this identity, ensuring it does not result in a pin violation.

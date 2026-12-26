@@ -16523,6 +16523,7 @@ async fn shields_and_identities_that_changed() {
     })
     .await;
     assert!(!ugo_change.was_verified, "{ugo_change:?}");
+    assert!(!ugo_change.own_is_new, "{ugo_change:?}");
     tamsin.accept_identity(ugo_id.as_str()).await.unwrap();
     wait_for(
         &mut identity_changes,
@@ -16572,6 +16573,7 @@ async fn shields_and_identities_that_changed() {
     )
     .await;
     assert!(ugo_change.was_verified, "{ugo_change:?}");
+    assert!(!ugo_change.own_is_new, "{ugo_change:?}");
     // The SDK judges a message key once, as it arrives: one Ugo made before starting over
     // keeps the verdict it had. Someone who starts over has new devices with new keys; here
     // the device is the same, so its key is made anew.
@@ -16604,6 +16606,42 @@ async fn shields_and_identities_that_changed() {
         "the verification withdrawn",
         |changed| changed.is_empty().then_some(()),
     )
+    .await;
+
+    // Verified once more; and now it is Tamsin who starts over. Ugo is no longer verified, as her
+    // new identity never vouched for him; his own is what it was.
+    let ugo_identity = tamsin.client().encryption();
+    let ugo_identity = async || {
+        ugo_identity
+            .get_user_identity(&ugo_id)
+            .await
+            .unwrap()
+            .expect("ugo's identity known")
+    };
+    ugo_identity().await.verify().await.unwrap();
+    let started = std::time::Instant::now();
+    while !ugo_identity().await.is_verified() {
+        assert!(started.elapsed() < TIMEOUT, "ugo never held as verified");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    start_over(&tamsin, "tamsin-secret-1").await;
+    let ugo_change = wait_for(
+        &mut identity_changes,
+        "ugo no longer verified by tamsin's new identity",
+        |changed| {
+            changed
+                .iter()
+                .find(|change| change.person.user_id == ugo_id.as_str())
+                .cloned()
+        },
+    )
+    .await;
+    assert!(ugo_change.was_verified, "{ugo_change:?}");
+    assert!(ugo_change.own_is_new, "{ugo_change:?}");
+    tamsin.withdraw_verification(ugo_id.as_str()).await.unwrap();
+    wait_for(&mut identity_changes, "that settled too", |changed| {
+        changed.is_empty().then_some(())
+    })
     .await;
 
     for app in [second, ugo, tamsin] {

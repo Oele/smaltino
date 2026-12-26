@@ -224,6 +224,9 @@ pub enum EventBody {
         /// Whether the poll has ended; no more votes are taken then.
         ended: bool,
     },
+    /// The word that its sender asks another person to verify (`m.key.verification.request`), in
+    /// the conversation with them. How that goes on is told apart ([`crate::Verification`]).
+    VerificationRequest,
     Unsupported {
         event_type: Option<String>,
     },
@@ -368,6 +371,7 @@ impl EventBody {
             }
             Self::Call { .. } => "Call".into(),
             Self::Poll { question, .. } => format!("Poll: {question}"),
+            Self::VerificationRequest => "Verification request".into(),
             Self::Unsupported { .. } => "Unsupported message".into(),
         }
     }
@@ -1150,6 +1154,7 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
             }),
         ),
         MessageType::Location(c) => crate::places::body(c, text),
+        MessageType::VerificationRequest(_) => EventBody::VerificationRequest,
         other => unknown_msgtype(other, text),
     }
 }

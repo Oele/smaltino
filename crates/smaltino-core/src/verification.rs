@@ -309,6 +309,33 @@ async fn nudge(client: &Client) {
     }
 }
 
+/// Asks the server for the keys of a person who was just verified, until they say so here too: the
+/// signature that this device puts under them is known to it only once the server gives it back.
+/// The SDK asks by itself for those it shares an encrypted room with; someone else was still to be
+/// verified in all that is shown of them, for good (seen on 26 December 2026, in a conversation
+/// without encryption). Who is verified is also who the user knows from then on: said of them later
+/// that they are no longer verified, it can be told whether their identity changed since, or the
+/// user's own ([`crate::IdentityChange::own_is_new`]).
+async fn seen_verified(client: &Client, user: &UserId) {
+    let encryption = client.encryption();
+    // (The signature itself goes out a moment after the verification is done.)
+    for wait in [500, 1_000, 2_000, 5_000, 10_000] {
+        sleep(Duration::from_millis(wait)).await;
+        match encryption.get_user_identity(user).await {
+            Ok(Some(identity)) if identity.is_verified() => {
+                if let Err(e) = identity.pin().await {
+                    tracing::warn!("could not take note of the identity of {user}: {e}");
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Err(e) = encryption.request_user_identity(user).await {
+            tracing::debug!("could not ask for the keys of {user}, just verified: {e}");
+        }
+    }
+}
+
 /// Tells the other side, in the room, that the flow `flow_id` cannot go on here because a
 /// message of it could not be read when it arrived.
 async fn say_unread(room: &Room, flow_id: &EventId) {
@@ -1470,6 +1497,10 @@ impl Verifier {
                     } else {
                         this.set(Verification::cancelled(&info));
                     }
+                }
+                VerificationRequestState::Done if !request.is_self_verification() => {
+                    let (client, user) = (this.client.clone(), request.other_user_id().to_owned());
+                    matrix_sdk::executor::spawn(async move { seen_verified(&client, &user).await });
                 }
                 _ => {}
             }

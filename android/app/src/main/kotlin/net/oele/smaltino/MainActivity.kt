@@ -106,6 +106,9 @@ import net.oele.smaltino.ui.rememberTrust
 import net.oele.smaltino.ui.ListBeside
 import net.oele.smaltino.ui.FoldedListNotices
 import net.oele.smaltino.ui.ListNotices
+import net.oele.smaltino.ui.VERIFYING_PAGE
+import net.oele.smaltino.ui.VerificationNotice
+import net.oele.smaltino.ui.listFoldedAway
 import net.oele.smaltino.ui.NothingOpen
 import net.oele.smaltino.ui.besideChange
 import net.oele.smaltino.ui.wideWindow
@@ -773,7 +776,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                     found = null
                     go(it)
                 },
-                onVerifying = { openAccount() },
+                onVerifying = { openAccount(VERIFYING_PAGE) },
                 onChanged = { made += 1 },
                 onLeft = { left, departure ->
                     if (open in departure.left) open = null
@@ -795,7 +798,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 onOpenRoom = ::go,
                 onVerifying = {
                     details = false
-                    openAccount()
+                    openAccount(VERIFYING_PAGE)
                 },
                 onJump = { eventId ->
                     found = showing.room!!.id to eventId
@@ -885,9 +888,15 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                         searching = true
                     },
                     onOpenRoom = ::go,
-                    onVerifying = { openAccount() },
+                    onVerifying = { openAccount(VERIFYING_PAGE) },
                     backToRooms = !wide || searching,
-                    listNotices = { ListNotices(trust) { openAccount(it) } },
+                    listNotices = {
+                        if (listFoldedAway()) {
+                            ListNotices(trust) { openAccount(it) }
+                        } else if (!wide) {
+                            VerificationNotice(trust) { openAccount(it) }
+                        }
+                    },
                 )
             }
             Kind.OPENING -> {

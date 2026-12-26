@@ -758,6 +758,34 @@ diff -ruN a/src/encryption/backups/mod.rs b/src/encryption/backups/mod.rs
      /// Does a backup exist on the server?
      ///
      /// This method is identical to [`Self::fetch_exists_on_server`] except that
+diff -ruN a/src/encryption/identities/users.rs b/src/encryption/identities/users.rs
+--- a/src/encryption/identities/users.rs
++++ b/src/encryption/identities/users.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: `UserIdentity::has_pin_violation` (vendor/README.md).
+ 
+ use std::collections::BTreeMap;
+ 
+@@ -432,6 +434,15 @@
+         self.inner.has_verification_violation()
+     }
+ 
++    /// Is this identity another one than the one remembered for this user, and not verified?
++    /// `false` for the own identity.
++    pub fn has_pin_violation(&self) -> bool {
++        match &self.inner {
++            CryptoUserIdentity::Own(_) => false,
++            CryptoUserIdentity::Other(identity) => identity.identity_needs_user_approval(),
++        }
++    }
++
+     /// Remember this identity, ensuring it does not result in a pin violation.
+     ///
+     /// When we first see a user, we assume their cryptographic identity has not
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs

@@ -325,7 +325,7 @@ fun RoomScreen(
     /**
      * What the list says over itself about the account ([ListNotices]): over the conversation,
      * under the connection and a call elsewhere, where the list beside it is compact or hidden
-     * ([listFoldedAway]), as on the web.
+     * ([listFoldedAway]), as on the web; and in a narrow window, of that only who asks to verify.
      */
     listNotices: @Composable () -> Unit = {},
 ) {
@@ -619,8 +619,8 @@ fun RoomScreen(
             BandOf(inCall?.takeIf { !callScreen && it.roomId != room.id }) { going ->
                 CallBar(client, going, emptyList(), elsewhere = true, onOpen = { onOpenRoom(going.roomId) })
             }
-            // Beside a list that is compact or hidden, what it would say over itself.
-            if (listFoldedAway()) listNotices()
+            // Where the list is compact, hidden or out of sight, what it would say over itself.
+            listNotices()
             // Who is in a call here, if anyone is, and the way into it.
             BandOf(inCallLine(room.inCall, client.userId())?.takeIf { here == null }) { line ->
                 Banner(

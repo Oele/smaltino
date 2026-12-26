@@ -634,6 +634,8 @@ function Conversations({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow]);
   const [verifyingPerson, setVerifyingPerson] = useState(false);
+  // Whether the account's dialog was opened to answer another device's request: it goes with it.
+  const [answering, setAnswering] = useState(false);
   // The account's own picture, for the top left corner. Looked up again when the account
   // dialog closes, where it may just have been changed.
   const [me, setMe] = useState<Person>();
@@ -672,8 +674,14 @@ function Conversations({
   // sidebar first, so that nothing pops up on its own.
   useEffect(() => {
     if (verification.stage === "waiting" && !verification.is_self) setVerifyingPerson(true);
-    if (verification.stage === "idle") setVerifyingPerson(false);
-  }, [verification]);
+    if (verification.stage === "idle") {
+      setVerifyingPerson(false);
+      if (answering) {
+        setAnswering(false);
+        setShowingSecurity(false);
+      }
+    }
+  }, [verification, answering]);
 
   useEffect(() => {
     try {
@@ -869,13 +877,20 @@ function Conversations({
   // safety asks for (to verify this device, to set up recovery), and the offer of
   // notifications. Over the list while it is whole; over what stands beside it while it is
   // compact or hidden (`paneNotices`); never over both. As Android's ListNotices.
+  const verificationNotice = (
+    <VerificationBanner
+      verification={verification}
+      verified={security?.device === "verified"}
+      onOpen={() => {
+        if (person) return setVerifyingPerson(true);
+        setAnswering(true);
+        setShowingSecurity(true);
+      }}
+    />
+  );
   const accountNotices = (
     <>
-      <VerificationBanner
-        verification={verification}
-        verified={security?.device === "verified"}
-        onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
-      />
+      {verificationNotice}
       {security && (
         <SecurityBanner
           security={security}
@@ -890,7 +905,8 @@ function Conversations({
   );
   // Over what stands beside the list (the conversation `here`, or in its place the search or
   // nothing open: `.room-notices`): whether the server is reached and a call elsewhere; and
-  // while the list is compact or hidden, what it says over itself about the account too.
+  // while the list is compact or hidden, what it says over itself about the account too. In a
+  // narrow window, where the list is out of sight, of that only who asks to verify: they wait.
   // (Until 2026-12-22, over a conversation only: nothing was said beside the rail or the
   // hidden list where none was open.)
   const paneNotices = (here: string | undefined) => (
@@ -899,7 +915,7 @@ function Conversations({
       {callState && callState.roomId !== here && !calls.screen && (
         <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
       )}
-      {folding !== "full" && accountNotices}
+      {narrow ? verificationNotice : folding !== "full" && accountNotices}
     </>
   );
   // Locked by the server's admin: nothing else works, and nothing else is shown.
@@ -1351,6 +1367,7 @@ function Conversations({
           onClose={() => {
             setShowingSecurity(false);
             setSecurityAt(undefined);
+            setAnswering(false);
           }}
           onSignOut={onSignOut}
         />

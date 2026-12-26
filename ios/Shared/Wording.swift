@@ -15,7 +15,7 @@ func localpart(_ userId: String) -> String {
 /// same few forms every time; what a person wrote is left as it is.
 func oneLine(_ text: String) -> String {
     switch text {
-    case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
+    case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Verification request", "Unsupported message": return t(text)
     // What a notification says of a sticker, a poll, or a message this device cannot read yet.
     case "Sticker", "Poll", "New message", "Message with a spoiler": return t(text)
     case "[Location]": return "[\(t("Location"))]"

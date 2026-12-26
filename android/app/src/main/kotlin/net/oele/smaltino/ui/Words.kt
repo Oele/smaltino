@@ -176,6 +176,7 @@ fun narration(body: EventBody, sender: String, own: Boolean = false): String? = 
         else -> null
     }
     is EventBody.Call -> callLine(body.standing, sender)
+    is EventBody.VerificationRequest -> if (own) t("You asked to verify") else t("{who} asked to verify", "who" to sender)
     else -> null
 }
 
@@ -293,7 +294,7 @@ fun fileSize(bytes: Long): String = when {
  */
 fun oneLine(text: String): String {
     when (text) {
-        "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message" -> return t(text)
+        "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Verification request", "Unsupported message" -> return t(text)
         // What a notification says of a sticker, a poll, or a message this device cannot read yet.
         "Sticker", "Poll", "New message", "Message with a spoiler" -> return t(text)
         "[Live location]" -> return "[${t("Live location")}]"

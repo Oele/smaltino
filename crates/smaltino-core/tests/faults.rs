@@ -7155,6 +7155,104 @@ async fn a_pin_deleted_or_corrected_in_a_gap_of_the_sync_is_listed_as_it_is() {
     assert_eq!(proxy.log(&events).await.len(), asked);
 }
 
+/// Two people verify each other in a conversation without encryption, and share no other room.
+/// Each is then verified in the other's view of it: the SDK asks for the keys of those one
+/// shares an encrypted room with, and nobody else's, so that for these two nothing changed. And
+/// what the conversation, the list and a notification say of the request is that it is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_who_share_no_encrypted_room_see_each_other_verified() {
+    use reqwest::Method;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (ursa_name, vito_name) = (format!("ursa{run}"), format!("vito{run}"));
+    let ursa_id = register(&lab, &ursa_name, "ursa-secret-1").await;
+    let vito_id = register(&lab, &vito_name, "vito-secret-1").await;
+    let (ursa, _ursa_sub, mut ursa_rooms) =
+        syncing(&store, &lab, &ursa_name, "ursa-secret-1").await;
+    let (vito, _vito_sub, mut vito_rooms) =
+        syncing(&store, &lab, &vito_name, "vito-secret-1").await;
+    for app in [&ursa, &vito] {
+        let (_sub, mut state) = security(app);
+        wait_for(&mut state, "the device trusted", is_trusted).await;
+    }
+    let (_ursa_stage_sub, mut ursa_stage) = verification(&ursa);
+    let (_vito_stage_sub, mut vito_stage) = verification(&vito);
+
+    let access = token(&ursa);
+    let made = json!({ "preset": "trusted_private_chat", "is_direct": true, "invite": [vito_id] });
+    let room = api(&lab, &access, Method::POST, "createRoom", made).await["room_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let direct = format!("user/{ursa_id}/account_data/m.direct");
+    let these = json!({ vito_id.as_str(): [room] });
+    api(&lab, &access, Method::PUT, &direct, these).await;
+    wait_for(&mut vito_rooms, "the invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    vito.join_room(&room).await.unwrap();
+    wait_for(&mut ursa_rooms, "the conversation of two", |rooms| {
+        find(rooms, &room).filter(|room| room.is_direct).map(|_| ())
+    })
+    .await;
+    let (on_ursa, mut at_ursa) = channel::<Option<smaltino_core::RoomDetails>>();
+    let _ursa_details = ursa
+        .subscribe_room_details(&room, Box::new(move |d| on_ursa(Some(d))))
+        .unwrap();
+    let (on_vito, mut at_vito) = channel::<Option<smaltino_core::RoomDetails>>();
+    let _vito_details = vito
+        .subscribe_room_details(&room, Box::new(move |d| on_vito(Some(d))))
+        .unwrap();
+    let is = |details: &Option<smaltino_core::RoomDetails>, who: &UserId, verified: bool| {
+        let member = details
+            .as_ref()?
+            .members
+            .iter()
+            .find(|m| m.user_id == who.as_str())?;
+        (member.verified == Some(verified)).then_some(())
+    };
+    wait_for(&mut at_ursa, "vito, not verified", |d| {
+        is(d, &vito_id, false)
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = vito.open_timeline(&room, on_items).await.unwrap();
+
+    ursa.request_verification_of_person(vito_id.as_str())
+        .await
+        .unwrap();
+    let asked_by = wait_for(&mut items, "the request in the conversation", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::VerificationRequest,
+                sender,
+                ..
+            } => Some(sender.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    assert_eq!(asked_by, ursa_id.as_str());
+    wait_for(&mut vito_rooms, "the request in the list", |rooms| {
+        latest_is(rooms, &room, "Verification request")
+    })
+    .await;
+    accept_until_comparing(&vito, &mut vito_stage, &mut ursa_stage).await;
+    ursa.confirm_verification().await.unwrap();
+    vito.confirm_verification().await.unwrap();
+    for stage in [&mut ursa_stage, &mut vito_stage] {
+        wait_for(stage, "done", |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    wait_for(&mut at_ursa, "vito, verified", |d| is(d, &vito_id, true)).await;
+    wait_for(&mut at_vito, "ursa, verified", |d| is(d, &ursa_id, true)).await;
+}
+
 /// Sends `text` to a room as an answer to a message, without the app's own way of sending, and
 /// what its quote says in the conversation is told by [`quoted`].
 async fn answer(lab: &str, access: &str, room: &str, to: &str, text: &str) {

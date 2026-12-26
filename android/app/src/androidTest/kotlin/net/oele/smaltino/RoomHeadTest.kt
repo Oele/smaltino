@@ -403,14 +403,77 @@ class RoomHeadTest : AppTest() {
         waitFor("the outcome", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
 
-        // Back in the conversation, its info says that jan is verified, with nothing to ask.
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        // Back in the conversation by itself, which says in a line of its own who asked; its info
+        // says that jan is verified, with nothing to ask.
         waitFor("the conversation", hasTestTag("composer"))
+        waitFor("the line that says who asked", hasText(t("You asked to verify")))
         openInfo("the conversation")
         waitFor("Verified, under the name", hasTestTag("mark-verified"))
         waitFor("Verified, in the row about him", hasTestTag("direct-person") and hasText(t("Verified"), substring = true))
         assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
         looking.close()
+        subscriptions.forEach { it.cancel() }
+    }
+
+    /**
+     * Who asks to verify is answered from the conversation that is open, where the list, and what
+     * it says over itself, is out of sight; afterwards that conversation shows again, with a line
+     * that says who asked.
+     */
+    @Test
+    fun whoAsksToVerifyIsAnsweredFromTheConversation() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        val hisRooms = AtomicReference<List<RoomSummary>>(emptyList())
+        val subscriptions = listOf(
+            jan.subscribeSecurity(
+                object : SecurityListener {
+                    override fun onChange(security: Security) = hisSecurity.set(security)
+                },
+            ),
+            jan.subscribeVerification(
+                object : VerificationListener {
+                    override fun onChange(verification: Verification) = hisVerification.set(verification)
+                },
+            ),
+            jan.subscribeRooms(
+                object : RoomListListener {
+                    override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
+                },
+            ),
+        )
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
+        waitFor("the invitation", hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true))
+        app.onNode(hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true)).performClick()
+        waitFor("the offer to join", hasText(t("Accept")))
+        app.onNodeWithText(t("Accept")).performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        runBlocking { jan.requestVerificationOfPerson(ida) }
+        waitFor("word over the conversation that jan asks", hasText(t("{name} asks to verify with you.", "name" to "jan$run")))
+        assertTrue("the conversation, not the list", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isNotEmpty())
+        shot("verify-asked-in-conversation")
+        app.onNodeWithText(t("Respond")).performClick()
+        waitFor("the request", hasText(t("Accept")))
+        app.onNodeWithText(t("Accept")).performScrollTo().performClick()
+        toTheEmoji()
+        waitFor("the emoji", hasText(t("Do you and {name} see these, in the same order? Compare over a call, or in person.", "name" to "jan$run"), substring = true))
+        waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText(t("They match")).performScrollTo().performClick()
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+        app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the line that says who asked", hasText(t("{who} asked to verify", "who" to "jan$run")))
+        assertTrue("no unsupported message", app.onAllNodes(hasText(t("Unsupported message"))).fetchSemanticsNodes().isEmpty())
+        shot("verify-line-in-conversation")
+        waitUntil("the request in jan's list") { hisRooms.get().any { it.id == talk && it.latest?.text == "Verification request" } }
         subscriptions.forEach { it.cancel() }
     }
 

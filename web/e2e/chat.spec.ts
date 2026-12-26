@@ -16326,7 +16326,8 @@ test("devices: grouped by whether they are verified, a new sign-in vouched for, 
   await expect(vouched.getByRole("listitem")).toHaveCount(1);
   await expect(vouched.locator(".list-row-mark.good")).toHaveCount(1);
   await expect(others).toHaveCount(0);
-  await second.getByRole("button", { name: "Close" }).click();
+  // (Opened to answer the first, the second's dialog went with the verification.)
+  await expect(second.getByRole("dialog")).toHaveCount(0);
   await expect(second.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
 
   // A third sign-in, not verified. All that are not verified are chosen at once, and the
@@ -27875,6 +27876,10 @@ test("the other person of a conversation of two is verified from its info", asyn
   // Under the row about him, before his people.
   await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText(`Verify ${otto.name}`);
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  // Otto has the conversation open in a narrow window, where the list, and what it says over
+  // itself, is out of sight: he is asked over the conversation.
+  await o.setViewportSize({ width: 390, height: 844 });
+  await expect(o.getByRole("navigation", { name: "Rooms" })).toBeHidden();
   await verify.click();
   const iDialog = i.getByRole("dialog", { name: `Verify ${otto.name}` });
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
@@ -27889,7 +27894,16 @@ test("the other person of a conversation of two is verified from its info", asyn
   await o.getByRole("button", { name: "They match" }).click();
   await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
   await iDialog.getByRole("button", { name: "Continue" }).click();
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-answered-phone.png" });
   await oDialog.getByRole("button", { name: "Continue" }).click();
+
+  // Back in the conversation, which says in a line of its own who asked; so does the list.
+  await expect(oDialog).toHaveCount(0);
+  await expect(messages(o).getByText(`${ines.name} asked to verify`, { exact: true })).toBeVisible();
+  await expect(messages(i).getByText("You asked to verify", { exact: true })).toBeVisible();
+  await expect(messages(o).getByText("Unsupported message")).toHaveCount(0);
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
+  await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
 
   // Verified: said under his name, and in the row about him; nothing left to ask.
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();

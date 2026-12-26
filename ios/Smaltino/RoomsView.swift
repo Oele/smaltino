@@ -39,6 +39,8 @@ struct RoomsView: View {
     /// accepted invitation in about twenty-five in the UI tests, 2 December 2026).
     @State private var stack: [Opened] = []
     @State private var securing = false
+    /// Whether that was opened to answer who asks to verify: it goes with the verification.
+    @State private var answering = false
     /// Whether the account's screen is open (AccountView.swift).
     @State private var accounting = false
     /// Whether it opened at the choice of when pictures show (MediaOffer.swift).
@@ -140,6 +142,10 @@ struct RoomsView: View {
                             switch opened {
                             case let .room(roomId):
                                 conversation(roomId) { stack.append(.page($0)) }
+                                    // (The list is out of sight; who asks to verify waits.)
+                                    .modifier(FoldedNotices(session: session, shown: true, connection: false) {
+                                        verificationNotice(.top)
+                                    })
                             case .search:
                                 SearchView(session: session, pages: { stack.append(.page($0)) })
                             case let .page(page):
@@ -173,7 +179,12 @@ struct RoomsView: View {
             if let state = Calls.shared.state { CallScreen(session: session, state: state) }
         }
         // (Behind parental control's code, while that holds: Parental.swift.)
-        .sheet(isPresented: $securing) { ParentalGate(session: session) { SecurityView(session: session) } }
+        .sheet(isPresented: $securing, onDismiss: { answering = false }) {
+            ParentalGate(session: session) { SecurityView(session: session) }
+        }
+        .onChange(of: session.verification) { before, now in
+            if answering && now == .idle && before != .idle { securing = false }
+        }
         .sheet(isPresented: $accounting, onDismiss: {
             accountAtPictures = false
             accountAtDevices = false
@@ -480,12 +491,7 @@ struct RoomsView: View {
     /// "Not now" first and the main one last; over the list as cards, rows of it (`.card`), or
     /// under the bar beside a list that is compact or hidden (`.top`), never in both.
     @ViewBuilder private func notices(_ placement: BannerPlacement) -> some View {
-        if case let .requested(userId, userName, isSelf, _, _) = session.verification {
-            notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
-                   : session.security?.device == .verified ? t("Another device asks to be verified.")
-                   : t("Another device offers to verify this one."),
-                   symbol: "checkmark.shield", action: t("Respond"), placement: placement) { securing = true }
-        }
+        verificationNotice(placement)
         // What the safety of the account asks for: something to act on, in amber.
         // (The account's identity replaced on another device: first whether that was the user.)
         if let replaced = session.security?.replaced {
@@ -501,6 +507,20 @@ struct RoomsView: View {
         if Push.shared.asks {
             notice(.info, t("Hear of new messages while Smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
                    placement: placement, dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
+        }
+    }
+
+    /// That someone wants to compare emoji: over the list with the rest of `notices`, and by itself
+    /// over a conversation where the screen is narrow, and the list out of sight.
+    @ViewBuilder private func verificationNotice(_ placement: BannerPlacement) -> some View {
+        if case let .requested(userId, userName, isSelf, _, _) = session.verification {
+            notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
+                   : session.security?.device == .verified ? t("Another device asks to be verified.")
+                   : t("Another device offers to verify this one."),
+                   symbol: "checkmark.shield", action: t("Respond"), placement: placement) {
+                answering = true
+                securing = true
+            }
         }
     }
 

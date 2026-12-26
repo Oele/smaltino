@@ -129,6 +129,7 @@ async function keepWords(): Promise<void> {
       "Waiting for this message": t("Waiting for this message"),
       "Room updated": t("Room updated"),
       Call: t("Call"),
+      "Verification request": t("Verification request"),
       "Unsupported message": t("Unsupported message"),
       Sticker: t("Sticker"),
       Poll: t("Poll"),

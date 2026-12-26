@@ -138,6 +138,8 @@ func narration(_ body: EventBody, sender: String, own: Bool = false) -> String? 
         }
     case let .call(standing):
         return callLine(standing, sender: sender)
+    case .verificationRequest:
+        return own ? t("You asked to verify") : t("{who} asked to verify", ["who": sender])
     default:
         return nil
     }

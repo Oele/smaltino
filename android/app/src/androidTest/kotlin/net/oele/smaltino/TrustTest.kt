@@ -658,8 +658,7 @@ class TrustTest : AppTest() {
         shot("person-verified")
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
 
-        // Back in the room, its details say that jan is verified.
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        // Back in the room by itself; its details say that jan is verified.
         waitFor("the conversation", hasTestTag("composer"))
         app.onNode(hasText("Kiln")).performClick()
         waitFor("the room's info", hasTestTag("people-row"))

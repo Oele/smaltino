@@ -10,7 +10,7 @@ func shieldText(_ shield: Shield) -> String {
     switch shield {
     case .unverifiedDevice: t("Sent from a device its owner has not verified.")
     case .unknownDevice: t("Sent from a device this one does not know, or one that was removed.")
-    case .identityChanged: t("The sender's identity has changed since you verified them.")
+    case .identityChanged: t("You had verified the sender, and that no longer holds.")
     case .wrongSender: t("The device it came from belongs to someone other than its sender.")
     case .notEncrypted: t("Not encrypted.")
     case .notProven: t("Where its key came from cannot be proven on this device.")
@@ -139,14 +139,17 @@ struct IdentityBar: View {
 
     private func notice(_ first: IdentityChange) -> some View {
         let name = first.person.displayName ?? first.person.userId
-        let serious = first.wasVerified
+        // (Not where it is the user's own identity that is new: nobody else did anything.)
+        let serious = first.wasVerified && !first.ownIsNew
         let tone: BannerTone = serious ? .error : .info
         // (A banner: in the error tone for someone verified, else the info tone; what went
         // wrong under its words. Banner.swift.)
         return Banner(tone: tone,
                       text: serious ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
+                          : first.ownIsNew ? t("Verify them again to be sure that it is them.")
                           : t("If you are not sure it was them, ask them some other way."),
                       title: serious ? t("{name}'s identity has changed since you verified them.", ["name": name])
+                          : first.ownIsNew ? t("You have a new identity, so {name} is no longer verified.", ["name": name])
                           : t("{name}'s identity has changed.", ["name": name]),
                       symbol: "exclamationmark.shield", busy: busy, problem: problem, id: "identity-notice", wordsId: "identity-words",
                       actions: [BannerAction(title: serious ? t("Withdraw verification") : t("OK"), id: "identity-settle", main: true) {

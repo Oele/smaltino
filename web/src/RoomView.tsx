@@ -889,7 +889,7 @@ function shieldText(shield: Shield): string {
     case "unknown_device":
       return t("Sent from a device this one does not know, or one that was removed.");
     case "identity_changed":
-      return t("The sender's identity has changed since you verified them.");
+      return t("You had verified the sender, and that no longer holds.");
     case "wrong_sender":
       return t("The device it came from belongs to someone other than its sender.");
     case "not_encrypted":
@@ -937,6 +937,8 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
   // (It comes and goes as the bars over the conversation do.)
   if (!first) return <Unfold>{null}</Unfold>;
   const name = first.person.display_name ?? first.person.user_id;
+  // (Not where it is the user's own identity that is new: nobody else did anything.)
+  const serious = first.was_verified && !first.own_is_new;
   const settle = () => {
     setBusy(true);
     setProblem(undefined);
@@ -954,18 +956,24 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
   return (
     <Unfold>
       <Banner
-        tone={first.was_verified ? "error" : "info"}
+        tone={serious ? "error" : "info"}
         title={
-          first.was_verified ? t("{name}'s identity has changed since you verified them.", { name }) : t("{name}'s identity has changed.", { name })
+          serious
+            ? t("{name}'s identity has changed since you verified them.", { name })
+            : first.own_is_new
+              ? t("You have a new identity, so {name} is no longer verified.", { name })
+              : t("{name}'s identity has changed.", { name })
         }
         text={
-          first.was_verified
+          serious
             ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
-            : t("If you are not sure it was them, ask them some other way.")
+            : first.own_is_new
+              ? t("Verify them again to be sure that it is them.")
+              : t("If you are not sure it was them, ask them some other way.")
         }
         icon="unverified"
-        className={first.was_verified ? "identity-notice serious" : "identity-notice"}
-        actions={[{ label: first.was_verified ? t("Withdraw verification") : t("OK"), main: true, disabled: busy, onClick: settle }]}
+        className={serious ? "identity-notice serious" : "identity-notice"}
+        actions={[{ label: serious ? t("Withdraw verification") : t("OK"), main: true, disabled: busy, onClick: settle }]}
         problem={problem}
       />
     </Unfold>
