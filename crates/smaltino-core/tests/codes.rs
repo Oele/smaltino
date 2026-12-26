@@ -33,6 +33,7 @@ use other_app::another_app;
 
 const SYNC: &str = "(simplified_msc3575|client/v4)/sync";
 const ENCRYPTION: &str = r#""conn_id":"encryption""#;
+const ROOMS: &str = r#""conn_id":"room-list""#;
 const PASSWORD: &str = "code-secret-1";
 
 /// What somebody reads whose devices do not have the same keys, and what somebody reads
@@ -804,7 +805,7 @@ async fn has_heard(proxy: &Proxy, side: &Side, kind: &str) {
     let connection = if body.contains(ENCRYPTION) {
         ENCRYPTION
     } else {
-        r#""conn_id":"room-list""#
+        ROOMS
     };
     proxy
         .wait_for(
@@ -1046,11 +1047,25 @@ async fn a_scan_that_arrives_before_its_key_is_asked_again() {
     let held = proxy
         .add(&with(&key, json!({ "action": "hold", "times": 1 })))
         .await;
+    // (The sync that waits for the room's news now, or the next one, brings the word.)
+    let rooms = json!({ "path": SYNC, "body": ROOMS, "token": token(&two.other.app) });
+    let asked = proxy.log(&rooms).await;
+    let since = asked.last().map_or(0, |last| {
+        last.id - u64::from(last.state != "done" && last.state != "gone")
+    });
     assert!(two.asker.scan(&code).await);
     two.asker.at(Verification::WeScanned, "it worked").await;
     proxy
         .wait_for("the key, kept at the proxy", &key, |answers| {
             answers.iter().any(|a| a.state == "held").then_some(())
+        })
+        .await;
+    // Not before the word is there is the key let go: the server took seconds over it in a
+    // full run (2026-12-26), and with the key there first it is simply read.
+    let brings = json!({ "since": since, "response": r"m\.room\.encrypted" });
+    proxy
+        .wait_for("the word, unread", &with(&rooms, brings), |answers| {
+            answers.iter().any(|a| a.state == "done").then_some(())
         })
         .await;
     tokio::time::sleep(Duration::from_millis(700)).await;
