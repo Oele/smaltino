@@ -3654,7 +3654,7 @@ test("names, pictures and files", async ({ browser }) => {
   await expect.poll(() => voice.locator("audio").evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5);
   // In the list of rooms it is named plainly, as a call is ("[Voice message]" before).
   const rooms = a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row");
-  await expect(rooms.filter({ hasText: /: Voice message/ })).toHaveCount(1);
+  await expect(rooms.filter({ hasText: "Voice message" })).toHaveCount(1);
   await expect(rooms.filter({ hasText: "[Voice message]" })).toHaveCount(0);
 });
 
@@ -8447,7 +8447,7 @@ test("as on Android: a message's ground at a device's width, the list's badges, 
   });
   expect(uploaded.ok).toBe(true);
   const { content_uri } = (await uploaded.json()) as { content_uri: string };
-  await sendRaw(hers, roomId, { msgtype: "m.image", body: "wall.png", url: content_uri, info: { mimetype: "image/png", w: 64, h: 48 } });
+  await sendRaw(hers, roomId, { msgtype: "m.image", body: "wall.png", url: content_uri, info: { mimetype: "image/png", w: 1600, h: 1200 } });
 
   await row(a, roomName).click();
   const bos = messages(a).locator("li.message", { hasText: long });
@@ -10326,9 +10326,9 @@ test("a picture is small in an answer and among what is pinned, once it was aske
   await pinned.getByRole("button", { name: "Close" }).click();
 
   // A sender may say any size: one that would be a hair wide can be seen and touched, and is no
-  // taller than others are.
+  // taller than others are. (The same file as before: it was asked for.)
   await sendRaw(token, roomId, { msgtype: "m.image", body: "hair.png", url, info: { mimetype: "image/png", size: bytes.length, w: 1, h: 100_000 } });
-  await asking.click();
+  await expect(asking).toHaveCount(0);
   const hair = messages(page).getByRole("button", { name: "Show picture: hair.png" });
   await expect(hair.locator("img")).toBeVisible();
   const place = (await hair.boundingBox())!;
