@@ -331,7 +331,7 @@ fn pixels_end(coded: &[u8], bits: u8, pixels: usize) -> Option<usize> {
         return None;
     }
     let clear = 1_usize << bits;
-    let mut long = [1_usize; MOST];
+    let mut long = [1_u16; MOST];
     let (mut width, mut next, mut before) = (bits + 1, clear + 2, None);
     let (mut held, mut has) = (0_usize, 0);
     let mut drawn = 0;
@@ -360,7 +360,7 @@ fn pixels_end(coded: &[u8], bits: u8, pixels: usize) -> Option<usize> {
                     width += 1;
                 }
             }
-            drawn += long[code];
+            drawn += usize::from(long[code]);
             before = Some(code);
         }
     }

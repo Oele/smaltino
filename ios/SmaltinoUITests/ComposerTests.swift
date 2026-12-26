@@ -712,8 +712,9 @@ final class ComposerTests: RoomTest {
         _ = try await send("stray.jpg", .jpeg)
         UIPasteboard.general.setData(try MediaSamples.data("cut.webp"), forPasteboardType: UTType.webP.identifier)
         paste()
-        let refused = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "can't be sent: the file is damaged")).firstMatch
-        XCTAssertTrue(refused.waitForExistence(timeout: 30), "why it is not sent")
+        let toast = element("toast")
+        XCTAssertTrue(toast.waitForExistence(timeout: 30), "word that it is not sent")
+        XCTAssertTrue(toast.label.contains("can't be sent: the file is damaged"), toast.label)
         XCTAssertFalse(element("picked").exists, "it does not lie ready")
         // A turned photo goes upright, as it is shown, without even its orientation note.
         let (info, bytes) = try await send("turned.jpg", .jpeg)

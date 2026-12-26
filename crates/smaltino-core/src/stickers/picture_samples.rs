@@ -278,8 +278,8 @@ pub(super) fn enlarged(file: &[u8], length: usize) -> Vec<u8> {
                 .rposition(|at| at == [0x21, 0xF9, 4])
                 .unwrap()
                 + 8;
-            let bits = frame + 10 + super::picture::colours(file[frame + 9]);
-            let width = usize::from(file[bits]) + 1;
+            let pixels = frame + 11 + super::picture::colours(file[frame + 9]);
+            let width = usize::from(file[pixels - 1]) + 1;
             let codes = (0..8).fold(0_u128, |all, n| all | 1 << (n * width + width - 1));
             let codes = &codes.to_le_bytes()[..width];
             // (Each block takes a byte more: so many of them that it comes out even.)
@@ -294,7 +294,7 @@ pub(super) fn enlarged(file: &[u8], length: usize) -> Vec<u8> {
                 blocks.push(u8::try_from(here * width).unwrap());
                 blocks.extend(codes.repeat(here));
             }
-            file.splice(bits + 1..bits + 1, blocks);
+            file.splice(pixels..pixels, blocks);
         }
         ImageFormat::Png => {
             let mut parts = chunks(&file);

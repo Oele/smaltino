@@ -864,7 +864,8 @@ mod tests {
             + 60;
         let sent = as_it_was(&whole[..last]);
         assert!(samples::says_more(&whole[..last]) && !samples::says_more(&sent));
-        assert!(samples::frames(&sent) == frames[..2]);
+        assert_eq!(samples::frames(&sent).len(), 2);
+        assert!(frames.starts_with(&samples::frames(&sent)));
         let one = written(clear.clone(), ImageFormat::Gif);
         let (mime, sent) = anew(&one[..one.len() * 3 / 4]);
         assert_eq!(mime, "image/png");
@@ -893,10 +894,11 @@ mod tests {
         behind[last + 9] |= 7;
         let more = b"SECRET-PLACE".repeat(64);
         behind.splice(last + 10 + had..last + 10 + had, more[had..].to_vec());
-        assert!(samples::frames(&behind) == shown);
+        let same = |file: &[u8]| samples::frames(file) == shown;
+        assert!(same(&behind));
         let sent = as_it_was(&behind);
         assert!(samples::says_more(&behind) && !samples::says_more(&sent));
-        assert!(samples::frames(&sent) == shown);
+        assert!(same(&sent));
     }
 
     #[test]
@@ -995,10 +997,9 @@ mod tests {
             }
             let frames = samples::frames(&sent);
             assert_eq!(said["frames"], frames.len(), "{name}");
-            let turned = u8::from(samples::turn(&sent) == Orientation::Rotate90) * 6;
             assert_eq!(
-                turned.max(1),
-                said["orientation"].as_u64().unwrap_or(1) as u8,
+                samples::turn(&sent) == Orientation::Rotate90,
+                said["orientation"] == 6,
                 "{name}"
             );
             let mut picture = DynamicImage::from(frames[0].0.clone());
