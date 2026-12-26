@@ -3435,8 +3435,8 @@ impl App {
         )
         .await;
         let unplaced = match (&left, &focus) {
-            (None, Focus::Live) if !read_somewhere => newest_without_a_line(&items),
-            _ => None,
+            (None, Focus::Live) if !read_somewhere => Unplaced::among(&items),
+            _ => Unplaced::No,
         };
         let left = Left::opened(opened, left, &room, &focus, &self.pausing, unplaced);
         let changes = Arc::new(Mutex::new(VecDeque::with_capacity(REMEMBERED_CHANGES)));
@@ -3622,23 +3622,41 @@ fn receipt_known(room: &Room) -> bool {
     seen.latest_active.is_some() || !seen.pending.is_empty()
 }
 
-/// The newest event among `items`, those of a timeline that was opened where nothing said up to
-/// where the user had read the room (`receipt_known`, and no place where they left it). None
-/// where the SDK drew its line above what is new after all: a receipt came just in time.
-fn newest_without_a_line(items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
-    let line = |item: &Arc<SdkItem>| {
-        matches!(
-            item.kind(),
-            TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker)
-        )
-    };
-    if items.iter().any(line) {
-        return None;
+/// Whether a timeline's line above what is new is still to be placed under the reader's own
+/// latest event among what the room held as it was opened (`Left::under_own_latest`).
+#[derive(Debug)]
+enum Unplaced {
+    /// It has its place, or needs none.
+    No,
+    /// The room was opened before anything of it was there, as right after joining it, when
+    /// the sync's answer is still on its way: the first of it that comes is what it held.
+    /// (Until December 2026 it then had no place, and what the reader saw come in was told to
+    /// the server only once they left.)
+    NothingYet,
+    /// Among what goes up to this event, the newest it held.
+    UpTo(OwnedEventId),
+}
+
+impl Unplaced {
+    /// For a timeline with `items`, opened where nothing said up to where the user had read the
+    /// room (`receipt_known`, and no place where they left it). `No` where the SDK drew its line
+    /// above what is new after all: a receipt came just in time.
+    fn among(items: &Vector<Arc<SdkItem>>) -> Self {
+        let line = |item: &Arc<SdkItem>| {
+            matches!(
+                item.kind(),
+                TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker)
+            )
+        };
+        if items.iter().any(line) {
+            return Self::No;
+        }
+        items
+            .iter()
+            .rev()
+            .find_map(|item| item.as_event()?.event_id())
+            .map_or(Self::NothingYet, |newest| Self::UpTo(newest.to_owned()))
     }
-    items
-        .iter()
-        .rev()
-        .find_map(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
 }
 
 /// Where the reader left a room as sync last brought it.
@@ -3674,10 +3692,9 @@ struct Left {
     /// Told when the place moved, for the line to be drawn anew.
     moved: tokio::sync::Notify,
     /// Where nothing said up to where the reader had read as the timeline opened (no place
-    /// where they left it, no read receipt of theirs): the newest event the room held then,
-    /// until the line is placed under the reader's own latest event up to there
-    /// (`under_own_latest`).
-    own_latest_before: Mutex<Option<OwnedEventId>>,
+    /// where they left it, no read receipt of theirs): what the room held then, until the line
+    /// is placed under the reader's own latest event among it (`under_own_latest`).
+    unplaced: Mutex<Unplaced>,
     /// Since when the reader has the end of the conversation before them (milliseconds since
     /// the Unix epoch), as the app says (`TimelineHandle::watching`); None while they do not.
     watching_since: Mutex<Option<u64>>,
@@ -3689,15 +3706,14 @@ impl Left {
     /// reaction, an edit), and then "not among the items" would mean "unread above" for
     /// ever.
     ///
-    /// `unplaced` is the newest event the room held, where nothing said up to where the
-    /// reader had read (see `newest_without_a_line`).
+    /// `unplaced` is what the room held, where nothing said up to where the reader had read.
     fn opened(
         opened: Opened,
         left: Option<OwnedEventId>,
         room: &Room,
         focus: &Focus,
         pausing: &Arc<Pausing>,
-        unplaced: Option<OwnedEventId>,
+        unplaced: Unplaced,
     ) -> Arc<Self> {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
@@ -3709,7 +3725,7 @@ impl Left {
             pausing: pausing.clone(),
             forwarded: tokio::sync::Mutex::new(forwarded_here().subscribe()),
             moved: tokio::sync::Notify::new(),
-            own_latest_before: Mutex::new(unplaced),
+            unplaced: Mutex::new(unplaced),
             watching_since: Mutex::new(None),
         })
     }
@@ -3753,17 +3769,16 @@ impl Left {
     /// back than the filling of gaps goes, however far up the reader went (December 2026).
     /// Not where the reader has left at a place since: that one counts.
     fn under_own_latest(&self, items: &Vector<Arc<SdkItem>>) {
-        let mut before = self
-            .own_latest_before
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(newest) = before.as_ref() else {
+        let mut unplaced = self.unplaced.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*unplaced, Unplaced::No) && self.place().0.is_some() {
+            *unplaced = Unplaced::No;
+        }
+        if matches!(*unplaced, Unplaced::NothingYet) {
+            *unplaced = Unplaced::among(items);
+        }
+        let Unplaced::UpTo(newest) = &*unplaced else {
             return;
         };
-        if self.place().0.is_some() {
-            *before = None;
-            return;
-        }
         let Some(own) = items
             .iter()
             .rev()
@@ -3774,7 +3789,7 @@ impl Left {
         else {
             return;
         };
-        *before = None;
+        *unplaced = Unplaced::No;
         self.place().0 = Some(own);
     }
 

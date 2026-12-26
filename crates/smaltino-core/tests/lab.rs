@@ -12613,6 +12613,67 @@ async fn what_is_seen_to_come_in_is_read_at_the_server() {
     );
 }
 
+/// The same in a room just joined, opened the moment the server has let the reader in, as the
+/// apps do: their joining, which comes in after that, is where they have read up to, and what
+/// they see come in after it is told. (Nothing was, until they left, where the room was opened
+/// before their joining came: `UnreadAwayTest` on Android waited for it in vain, 26 December
+/// 2026.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_in_a_room_just_joined() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gwen_name, hugo_name) = (format!("joingwen{run}"), format!("joinhugo{run}"));
+    register(&lab, &gwen_name, "gwen-secret-1").await;
+    let hugo_id = register(&lab, &hugo_name, "hugo-secret-1").await;
+    let (gwen, _gwen_sub, _gwen_rooms) = syncing(&store, &lab, &gwen_name, "gwen-secret-1").await;
+    let room = gwen
+        .create_room(Some("Just joined"), &[hugo_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_gwen, mut gwen_items) = channel::<Vec<TimelineItem>>();
+    let gwen_timeline = gwen.open_timeline(&room, on_gwen).await.unwrap();
+    gwen_timeline.send_text("before he came").await.unwrap();
+    wait_for(&mut gwen_items, "the first message sent", |items| {
+        is_sent(items, "before he came")
+    })
+    .await;
+    let (hugo, _hugo_sub, mut hugo_rooms) =
+        syncing(&store, proxy.url(), &hugo_name, "hugo-secret-1").await;
+    wait_for(&mut hugo_rooms, "hugo's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+
+    // (The sync's answer is on its way as he opens it: nothing of the room is there yet.)
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/sync" }))
+        .await;
+    hugo.join_room(&room).await.unwrap();
+    let (on_hugo, mut hugo_items) = channel::<Vec<TimelineItem>>();
+    let hugo_timeline = hugo.open_timeline(&room, on_hugo).await.unwrap();
+    hugo_timeline.watching(true);
+    assert!(hugo_items.borrow().is_empty(), "opened before any of it");
+    proxy.remove(slow).await;
+    wait_for(&mut hugo_items, "what was said before he came", |items| {
+        has_text(items, "before he came")
+    })
+    .await;
+    // (What the room holds by now did not come in before his eyes.)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    gwen_timeline.send_text("welcome").await.unwrap();
+    let welcome = wait_for(&mut hugo_items, "the welcome", |items| {
+        sent_as(items, "welcome")
+    })
+    .await;
+    wait_for_fully_read(&lab, &hugo, &room, &welcome).await;
+}
+
 /// Leaving a conversation without closing it, as an app that is put away with it open
 /// does, moves its line too: back, what is new begins where the reader left it then, and
 /// the way to what is new leads there; not to where they had left it the time before it
