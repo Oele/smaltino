@@ -342,8 +342,8 @@ function largeTextFaults({ onPurpose, waiting }: { onPurpose: string; waiting: s
 }
 
 test("screenshots", async ({ browser }) => {
-  // Looking each screen over takes its time.
-  if (process.env.A11Y) test.setTimeout(300_000);
+  // Looking each screen over takes its time, a page for each subject of the settings among them.
+  if (process.env.A11Y) test.setTimeout(480_000);
   await screens(browser, false);
 });
 
@@ -352,7 +352,7 @@ test("screenshots", async ({ browser }) => {
 // (styles.css, `container: window`), so that at twice the text a window of 1200 is laid out as
 // one of 600 is at the usual size, one pane at a time, as a device's is.)
 test("screenshots at 200 % text", async ({ browser }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(480_000);
   await screens(browser, true);
 });
 
