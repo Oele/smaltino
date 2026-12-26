@@ -8,7 +8,7 @@ The Android app's "What's new" shows them (from version.json), and so does TestF
         every entry that is committed, newest first, with the build it first shipped in
     scripts/changes.py version-json --code N --name REV --file NAME --sha256 SUM [--published REV ...]
         the version.json that scripts/publish-android.sh puts beside the APK: its four fields
-        as before, and `changes`, the newest entries for Android (at most 40), newest first,
+        as before, and `changes`, the newest entries for Android (at most 120), newest first,
         each with the build it first came in, that build's date and its words in each language
 
 An entry's build is not known when it is written: it is the build of main that first held it.
@@ -40,8 +40,9 @@ LANGUAGES = ("en", "nl", "es")
 PLATFORMS = ("android", "ios", "web")
 # What scripts/mobile-build-number.sh adds to the number of commits.
 FIRST = 1400
-# How many entries version.json carries: enough for a device that is weeks behind.
-FOR_ANDROID = 40
+# How many entries version.json carries: enough for a device that is weeks behind, or one
+# version where that one brings much. (The app reads no more than 512 KiB; these are some 60.)
+FOR_ANDROID = 120
 # How long one entry's words may be in any language: a line or two on a device.
 LONGEST = 160
 NAME = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.toml")
