@@ -447,7 +447,8 @@ class SearchTest : AppTest() {
             ).kept()
             timeline.sendText("The cobalt arrived on Monday")
             for (n in 1..crates) timeline.sendText("crate $n is unpacked")
-            withTimeout(120_000) {
+            // (They go one after another, and a busy server takes a third of a second for each.)
+            withTimeout(300_000) {
                 while (sent.get().none {
                         it is TimelineItem.Event && it.eventId != null && (it.body as? EventBody.Text)?.text == "crate $crates is unpacked"
                     }
