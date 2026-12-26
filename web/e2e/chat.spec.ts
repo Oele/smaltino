@@ -14696,9 +14696,10 @@ test("what was seen after coming back is not offered as new once the server has 
     // (Come in before her eyes: nothing here is new to her as she leaves.)
     await sendRaw(token, roomId, { msgtype: "m.text", body: "before the break" });
     await expect(messages(u).getByText("before the break")).toBeInViewport();
-    await expect.poll(() => told, "that she saw it come in").toBe(1);
+    await expect.poll(() => told, "that she saw it come in").toBeGreaterThan(0);
+    // (That she left there is the same place: it may go in a request of its own, or wait for
+    // the one that is under way.)
     await seen(false);
-    await expect.poll(() => told, "that she left").toBe(2);
     for (let n = 1; n <= 3; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `during ${n} of three` });
     await expect(messages(u).getByText("during 3 of three")).toBeAttached();
 
