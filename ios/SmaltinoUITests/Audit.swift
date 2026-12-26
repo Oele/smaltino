@@ -360,8 +360,10 @@ final class AuditScene {
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
     /// Where what the bars hold stands: the navigation bars, the box under a conversation and
     /// the card of a call that rings.
-    private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
-        + (ring.exists ? Self.frames(in: [ring]) : [])
+    private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : []) + heldInRing
+    /// Where that card stands, and what it holds.
+    private lazy var ringing: CGRect? = ring.exists ? ring.frame : nil
+    private lazy var heldInRing: [CGRect] = ring.exists ? Self.frames(in: [ring]) : []
     /// The bars over the page (iOS's navigation bars, the box under a conversation, and the card of a call that rings, which at an accessibility size of text
     /// covers rows whole): what
     /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
@@ -563,10 +565,12 @@ final class AuditScene {
     ]
 
     /// Whether `frame` stands wholly on the screen, clear of the bars over the page (half
-    /// under one, where the page scrolls under it) and of the keyboard.
+    /// under one, where the page scrolls under it) and of the keyboard; and, where it is the
+    /// bar's own, not under the card of a call that rings, which lies over that too.
     func inSight(_ frame: CGRect) -> Bool {
         window.insetBy(dx: -0.5, dy: -0.5).contains(frame) && !(keyboard?.intersects(frame) ?? false)
             && (Self.matches(frame, held) || !bars.contains { $0.band.intersects(frame) })
+            && (Self.matches(frame, heldInRing) || !(ringing?.intersects(frame) ?? false))
     }
 
     /// Where `elements` and all they hold stand.
