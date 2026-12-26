@@ -100,6 +100,8 @@ private fun said(event: ExportedEvent, name: String): String? = when (val body =
         val words = if (body.text.isNotEmpty() && body.text != body.filename) " ${body.text}" else ""
         "$name: [${mediaName(body)}: ${body.filename}]$words"
     }
+    is EventBody.Gallery ->
+        "$name: " + (body.files.filterIsInstance<EventBody.Media>().map { "[${mediaName(it)}: ${it.filename}]" } + body.text).filter { it.isNotEmpty() }.joinToString(" ")
     is EventBody.Location -> {
         val what = body.description ?: if (body.senderWasThere) t("Location") else t("Place")
         "$name: [$what]" + (body.place?.let { " " + degrees(it.latitude, it.longitude) } ?: "")

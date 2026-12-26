@@ -34,6 +34,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
@@ -60,7 +61,8 @@ import org.junit.runner.RunWith
  * says "Sent" until someone has read it; a picture that is slow to come or could not be had
  * can be tried again by itself, its original looked at where only its small version failed;
  * a late, broken answer cannot undo a retry that worked; a wide, shallow picture keeps its
- * whole width and has its time under it.
+ * whole width and has its time under it; one of a few dots is no larger than it is, and small
+ * beside what answers it.
  *
  * What goes wrong goes wrong at the lab proxy (`scripts/lab-proxy.py`), between the app and
  * its server: `scripts/test-android.sh` starts one and names it in `smaltinoProxy`. The app
@@ -102,6 +104,8 @@ class PictureFeedbackTest : AppTest() {
 
     /** The requests the proxy has seen whose path (with its query) has `path` in it. */
     private fun asked(path: String): Int = JSONArray(send("POST", "/_proxy/log", JSONObject().put("path", path), null, to = proxy!!)).length()
+
+    private fun path(part: String): String = URLEncoder.encode(part, "UTF-8").replace("+", "%20")
 
     private val cache get() = instrumentation.targetContext.cacheDir
 
@@ -429,7 +433,7 @@ class PictureFeedbackTest : AppTest() {
         signIn("kai$run", "kai-secret-1")
         confirmLater()
         opened("Wide screenshots")
-        picked("edges.png" to edges, "normal.png" to png(64, 48))
+        picked("edges.png" to edges, "normal.png" to png(640, 480))
         send()
         waitUntil("both pictures sent") { picturesIn(seen) == listOf("edges.png", "normal.png") }
         // Its sender need not say how large it is.
@@ -483,5 +487,81 @@ class PictureFeedbackTest : AppTest() {
         waitFor("the picture with them", hasContentDescription(t("Picture: {name}", "name" to caption)))
         shot("picture-panoramic-caption")
         timeline.close()
+    }
+
+    /**
+     * A picture is small beside what answers it and in the list of what is pinned, but only one
+     * that is shown: in a room anyone may join others' pictures wait. One of a few dots is drawn
+     * no larger than it is, with its time under it. Several files sent as one message (MSC4274)
+     * show as each does alone; "@room" is a pill where the message names the room.
+     */
+    @Test
+    fun aPictureIsSmallBesideItsAnswerAndFilesSentTogetherShow() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        val (token, kais) = listOf(lea, peer("kai$run", "kai-secret-1")).map { JSONObject(it.session()).getString("access_token") }
+        val room = JSONObject(
+            send(
+                "POST", "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", "Small $run").put("preset", "public_chat").put("invite", JSONArray().put(kai)), token,
+            ),
+        ).getString("room_id")
+        send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), kais)
+        var sent = 0
+        fun say(content: JSONObject): String =
+            JSONObject(send("PUT", "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/small-${sent++}-$run", content, token)).getString("event_id")
+        fun picture(kind: String, name: String, width: Int, height: Int): JSONObject {
+            val bytes = png(width, height)
+            return JSONObject().put(kind, "m.image").put("body", name).put("url", runBlocking { lea.uploadForPack("image/png", bytes) })
+                .put("info", JSONObject().put("mimetype", "image/png").put("size", bytes.size).put("w", width).put("h", height))
+        }
+        val pot = say(picture("msgtype", "pot.png", 64, 48))
+        say(
+            JSONObject().put("msgtype", "m.text").put("body", "it came out well")
+                .put("m.relates_to", JSONObject().put("m.in_reply_to", JSONObject().put("event_id", pot))),
+        )
+        send("PUT", "/_matrix/client/v3/rooms/${path(room)}/state/m.room.pinned_events/", JSONObject().put("pinned", JSONArray().put(pot)), token)
+        signIn("kai$run", "kai-secret-1")
+        opened("Small $run")
+        waitFor("the answer", hasText("it came out well", substring = true))
+        waitFor("the picture, waiting", hasTestTag("media-hidden") and hasText("pot.png", substring = true))
+        val small = hasTestTag("small-picture")
+        fun smalls() = app.onAllNodes(small, useUnmergedTree = true).fetchSemanticsNodes().size
+        assertEquals("small pictures of one that waits", 0, smalls())
+
+        app.onNode(hasTestTag("media-hidden")).performClick()
+        val tile = hasContentDescription(t("Picture: {name}", "name" to "pot.png"))
+        waitFor("the picture", tile)
+        waitUntil("it small beside the answer") { smalls() == 1 }
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val drawn = app.onNode(tile).fetchSemanticsNode().boundsInWindow
+        assertTrue("as large as it is: $drawn", abs(drawn.width - 64 * dp) < 2 * dp && abs(drawn.height - 48 * dp) < 2 * dp)
+        assertTrue("its time under it", app.onAllNodes(hasTestTag("time-under-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+        shot("small-picture")
+        app.onNode(hasContentDescription(t("1 pinned message"))).performClick()
+        waitFor("the pinned message, listed", hasTestTag("pinned-message") and hasText("pot.png", substring = true))
+        waitUntil("it small in the list") { app.onAllNodes(small and hasAnyAncestor(hasTestTag("pinned-list")), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        shot("small-picture-pinned")
+        back()
+        waitUntil("the list put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
+
+        val pdf = runBlocking { lea.uploadForPack("image/png", png(8, 8)) }
+        say(
+            JSONObject().put("msgtype", "dm.filament.gallery").put("body", "the harbour, twice").put(
+                "itemtypes",
+                JSONArray().put(picture("itemtype", "morning.png", 640, 480)).put(picture("itemtype", "evening.png", 640, 480))
+                    .put(JSONObject().put("itemtype", "m.file").put("body", "tides.pdf").put("url", pdf).put("info", JSONObject().put("size", 25_000))),
+            ),
+        )
+        waitFor("what was said of them all", hasText("the harbour, twice", substring = true))
+        waitUntil("both pictures, waiting") { app.onAllNodes(hasTestTag("media-hidden")).fetchSemanticsNodes().size == 2 }
+        waitFor("the file among them", hasTestTag("file-row") and hasText("tides.pdf") and hasText("PDF · 25 kB"))
+        shot("gallery")
+
+        say(JSONObject().put("msgtype", "m.text").put("body", "@room the kiln opens at nine").put("m.mentions", JSONObject().put("room", true)))
+        waitFor("the word to everyone", hasText("the kiln opens at nine", substring = true))
+        waitUntil("@room as a pill") { app.onAllNodes(hasTestTag("room-pill"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        shot("room-pill")
     }
 }

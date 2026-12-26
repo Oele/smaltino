@@ -2978,6 +2978,13 @@ impl Timeline {
             .map_err(js_error)
     }
 
+    /// Whether the reader has the end of the conversation before them, the page in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) -> Result<(), JsError> {
+        self.handle()?.watching(watching);
+        Ok(())
+    }
+
     /// Notes that the conversation was read up to this event and is being left.
     #[wasm_bindgen(js_name = markLeftAt)]
     pub async fn mark_left_at(&self, event_id: String) -> Result<(), JsError> {

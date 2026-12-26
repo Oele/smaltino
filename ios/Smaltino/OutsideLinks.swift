@@ -8,7 +8,8 @@ import SwiftUI
 // a room the user is in opens, at the message the link names; a room they are not in is
 // joined after asking, with what the server tells of it (`LinkJoining`); a person is shown,
 // with the way to write to them (`LinkedPerson`). As on Android (MainActivity.kt) and the web
-// (Chat.tsx). Followed by the rooms' screen (RoomsView.swift), once the user is signed in and
+// (Chat.tsx). So are the links in what a room or a space is about (`FoldedTopic`). Followed by
+// the rooms' screen (RoomsView.swift), once the user is signed in and
 // the list of rooms has come: one opened before that waits, a sign-in included.
 
 /// The link the app was opened at, until it is followed.

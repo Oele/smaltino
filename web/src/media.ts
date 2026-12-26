@@ -557,6 +557,11 @@ export function playTime(milliseconds: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
+/** The kind of a file, by the end of its name ("PDF"); none where it has no such end. */
+export function fileKind(name: string): string | undefined {
+  return /[^.]\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toUpperCase();
+}
+
 /** "1.4 MB" */
 export function fileSize(bytes: number): string {
   const units = ["bytes", "kB", "MB", "GB"];

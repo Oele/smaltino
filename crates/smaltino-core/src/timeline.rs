@@ -18,7 +18,8 @@ use matrix_sdk::{
     room::edit::{EditError, EditedContent},
     ruma::serde::Raw,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt, UserId,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId,
+        OwnedUserId, RoomId, UInt, UserId,
         api::client::{config::get_room_account_data, receipt::create_receipt::v3::ReceiptType},
         events::AnyMessageLikeEventContent,
         events::Mentions,
@@ -37,6 +38,7 @@ use matrix_sdk::{
                 TextMessageEventContent,
             },
         },
+        events::sticker::StickerEventContent,
         events::{StateEventContentChange, StateEventType},
         html::{
             Attribute, Html, ListBehavior, LocalName, Namespace, NodeRef, PropertiesNames,
@@ -155,6 +157,13 @@ pub enum EventBody {
         /// Loudness over time of a voice message, 0 to 1024, as the sender measured it;
         /// empty when not given.
         waveform: Vec<u16>,
+    },
+    /// Pictures, videos, sound and files sent as one message (MSC4274), in their order: each of
+    /// `files` is a [`Self::Media`]. `text` is what was said of them all, or empty.
+    Gallery {
+        text: String,
+        html: Option<String>,
+        files: Vec<EventBody>,
     },
     /// A place (`m.location`): `text` is what the sender's client wrote for clients that
     /// draw no map; `place` is where it is, absent where the message names no point on the
@@ -320,6 +329,7 @@ impl EventBody {
             Self::Text { text, html }
             | Self::Notice { text, html }
             | Self::Emote { text, html }
+            | Self::Gallery { text, html, .. }
             | Self::Media { text, html, .. } => html.as_deref().map(|html| (text.as_str(), html)),
             _ => None,
         }
@@ -364,6 +374,11 @@ impl EventBody {
                 };
                 format!("[{}] {shown}", media.label())
             }
+            // What was said of all of them, or else the first of them.
+            Self::Gallery { text, files, .. } => match (words(text), files.first()) {
+                (said, Some(first)) if said.is_empty() => first.in_words(between),
+                (said, _) => said,
+            },
             Self::Redacted => "Message deleted".into(),
             Self::UnableToDecrypt => "Waiting for this message".into(),
             Self::Membership { .. } | Self::ProfileChange { .. } | Self::State { .. } => {
@@ -410,6 +425,55 @@ pub struct ThreadSummary {
     pub latest_text: Option<String>,
 }
 
+/// A picture, or the still picture of a video, as much of it as a small copy of it beside a
+/// line of words needs: in what an answer quotes, and in the list of pinned messages.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SmallPicture {
+    /// What to load, for [`App::media`]: the smaller version its sender made, or the picture
+    /// itself where they made none.
+    pub shown: String,
+    /// Of what kind `shown` is, where it is the picture itself and its sender said so.
+    pub mime: Option<String>,
+    /// The picture or the video itself (`source` of [`EventBody::Media`]): what the reader
+    /// asked to see goes by it, where others' pictures wait to be asked for.
+    pub source: String,
+    /// Whether it is the user's own, which never waits.
+    pub is_own: bool,
+}
+
+impl SmallPicture {
+    /// The one of a message that is a picture, or a video whose sender sent a still picture of
+    /// it; of several sent as one message, the first.
+    pub(crate) fn of(body: &EventBody, is_own: bool) -> Option<Self> {
+        let EventBody::Media {
+            media,
+            source,
+            thumbnail,
+            mime,
+            ..
+        } = body
+        else {
+            let EventBody::Gallery { files, .. } = body else {
+                return None;
+            };
+            return files.iter().find_map(|file| Self::of(file, is_own));
+        };
+        let (shown, mime) = match (media, thumbnail) {
+            (MediaKind::Image | MediaKind::Video, Some(smaller)) => (smaller.clone(), None),
+            (MediaKind::Image, None) => (source.clone(), mime.clone()),
+            _ => return None,
+        };
+        Some(Self {
+            shown,
+            mime,
+            source: source.clone(),
+            is_own,
+        })
+    }
+}
+
 /// The message that another one answers, as far as it is known here.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -420,6 +484,8 @@ pub struct ReplyPreview {
     pub sender: Option<String>,
     /// One line of it; absent until the message is loaded.
     pub text: Option<String>,
+    /// Its picture, where it is one, or a video.
+    pub picture: Option<SmallPicture>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -547,6 +613,9 @@ pub enum TimelineItem {
         /// Whether the message is aimed at the user: it names them, or their notification
         /// settings single it out.
         highlighted: bool,
+        /// Whether the message is for everyone in the room (`room` in its `m.mentions`): then
+        /// the "@room" in it is a mention, as a person's name is, and else only words.
+        names_room: bool,
         /// The animation the message asks for, if any: played over the conversation when
         /// it arrives while that is open, or is sent from there.
         effect: Option<Effect>,
@@ -1159,10 +1228,47 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
     }
 }
 
+/// How many files of one gallery are shown.
+const GALLERY_SHOWN: usize = 100;
+
+/// Several files sent as one message (MSC4274, under the name it has until it is part of
+/// Matrix, or that one), read here from the message as it is: ruma reads it only with a feature
+/// that changes what the SDK keeps of what is being sent. Each file is written as a message with
+/// that file alone is, but for the name of its type. None of a file that cannot be read, or is of
+/// a kind this client does not know.
+fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+    if !matches!(other.msgtype(), "dm.filament.gallery" | "m.gallery") {
+        return None;
+    }
+    let content = other.data();
+    let files: Vec<EventBody> = content
+        .get("itemtypes")?
+        .as_array()?
+        .iter()
+        .filter_map(|file| {
+            let mut file = file.as_object()?.clone();
+            let kind = file.remove("itemtype")?;
+            file.insert("msgtype".to_owned(), kind);
+            let file: MessageType = serde_json::from_value(file.into()).ok()?;
+            let body = describe_msgtype(&file, file.body().to_owned());
+            matches!(body, EventBody::Media { .. }).then_some(body)
+        })
+        .take(GALLERY_SHOWN)
+        .collect();
+    let formatted = serde_json::from_value::<FormattedBody>(content.into_owned().into()).ok();
+    (!files.is_empty()).then(|| EventBody::Gallery {
+        text: text.to_owned(),
+        html: safe_html(formatted.as_ref()),
+        files,
+    })
+}
+
 /// A message of a type this client does not show as such: Element's effects as their
-/// words, as an ordinary message; any other as unsupported, by its type.
+/// words, as an ordinary message; a gallery as its files; any other as unsupported, by its type.
 fn unknown_msgtype(other: &MessageType, text: String) -> EventBody {
-    if EFFECT_TYPES
+    if let Some(gallery) = gallery(other, &text) {
+        gallery
+    } else if EFFECT_TYPES
         .iter()
         .any(|(name, _)| *name == other.msgtype())
     {
@@ -1174,32 +1280,33 @@ fn unknown_msgtype(other: &MessageType, text: String) -> EventBody {
     }
 }
 
+/// A sticker is a picture with a few words for those who cannot see it.
+pub(crate) fn describe_sticker(content: &StickerEventContent) -> EventBody {
+    let info = &content.info;
+    media(
+        MediaKind::Image,
+        &content.body,
+        (None, None),
+        &MediaSource::from(content.source.clone()),
+        Some(Details {
+            mime: info.mimetype.clone(),
+            size: info.size,
+            width: info.width,
+            height: info.height,
+            duration: None,
+            thumbnail: info.thumbnail_source.as_ref(),
+            voice: false,
+            waveform: Vec::new(),
+        }),
+    )
+}
+
 fn describe_message(msg: &MsgLikeContent) -> EventBody {
     match &msg.kind {
         MsgLikeKind::Message(message) => {
             describe_msgtype(message.msgtype(), message.body().to_owned())
         }
-        // A sticker is a picture with a few words for those who cannot see it.
-        MsgLikeKind::Sticker(sticker) => {
-            let content = sticker.content();
-            let info = &content.info;
-            media(
-                MediaKind::Image,
-                &content.body,
-                (None, None),
-                &MediaSource::from(content.source.clone()),
-                Some(Details {
-                    mime: info.mimetype.clone(),
-                    size: info.size,
-                    width: info.width,
-                    height: info.height,
-                    duration: None,
-                    thumbnail: info.thumbnail_source.as_ref(),
-                    voice: false,
-                    waveform: Vec::new(),
-                }),
-            )
-        }
+        MsgLikeKind::Sticker(sticker) => describe_sticker(sticker.content()),
         MsgLikeKind::Poll(poll) => {
             let mut results = poll.results();
             let ended = results.end_time.is_some();
@@ -1390,7 +1497,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 TimelineDetails::Ready(profile) => Some(profile),
                 _ => None,
             };
-            let (edited, reactions, reply_to) = match event.content() {
+            let (edited, reactions, reply_to, names_room) = match event.content() {
                 TimelineItemContent::MsgLike(msg) => (
                     matches!(&msg.kind, MsgLikeKind::Message(m) if m.is_edited()),
                     event
@@ -1406,9 +1513,12 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                                 .collect(),
                         })
                         .collect(),
-                    msg.in_reply_to.as_ref().map(reply_preview),
+                    msg.in_reply_to
+                        .as_ref()
+                        .map(|reply| reply_preview(reply, own_user)),
+                    matches!(&msg.kind, MsgLikeKind::Message(m) if m.mentions().is_some_and(|m| m.room)),
                 ),
-                _ => (false, Vec::new(), None),
+                _ => (false, Vec::new(), None, false),
             };
             let mut body = body_of(event);
             if let EventBody::Call { standing } = &mut body {
@@ -1441,6 +1551,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                     && (!event.content().is_poll() || event.is_remote_event()),
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
+                names_room,
                 effect: effect_of_content(event.content()),
                 shield: Shield::of(event),
                 shared_by: shared_by(event, known),
@@ -1519,11 +1630,15 @@ fn name_of(profile: &TimelineDetails<Profile>) -> Option<&str> {
     }
 }
 
-fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
+fn reply_preview(reply: &InReplyToDetails, own_user: &UserId) -> ReplyPreview {
     let loaded = match &reply.event {
         TimelineDetails::Ready(event) => Some(event),
         _ => None,
     };
+    let body = loaded.map(|event| {
+        let name = name_of(&event.sender_profile);
+        describe(&event.content, &event.sender, name)
+    });
     ReplyPreview {
         event_id: reply.event_id.to_string(),
         sender: loaded.map(|event| {
@@ -1532,14 +1647,10 @@ fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
                 |name| crate::bidi::cleaned(name.to_owned()),
             )
         }),
-        text: loaded.map(|event| {
-            describe(
-                &event.content,
-                &event.sender,
-                name_of(&event.sender_profile),
-            )
-            .preview()
-        }),
+        text: body.as_ref().map(EventBody::preview),
+        picture: loaded
+            .zip(body.as_ref())
+            .and_then(|(event, body)| SmallPicture::of(body, event.sender == own_user)),
     }
 }
 
@@ -1939,6 +2050,35 @@ fn read_up_to(shown: &[Arc<TimelineItem>], left_at: &EventId) -> Option<usize> {
         }
     }
     Some(read)
+}
+
+/// What the reader has seen come in, where all that stands under the line above what is new
+/// came while they had the end of the conversation before them (since `since`, in
+/// milliseconds since the Unix epoch): the last of `shown`, which the line goes under. None
+/// where something under it was there before they looked: that stays marked as new for as
+/// long as they are here.
+fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId> {
+    let line = shown
+        .iter()
+        .position(|item| matches!(item.as_ref(), TimelineItem::ReadMarker { .. }))?;
+    let mut last = None;
+    for item in &shown[line + 1..] {
+        if let TimelineItem::Event {
+            event_id: Some(event),
+            timestamp,
+            is_own,
+            ..
+        } = item.as_ref()
+        {
+            if !is_own && *timestamp < since {
+                return None;
+            }
+            last = Some(event);
+        }
+    }
+    <&EventId>::try_from(last?.as_str())
+        .ok()
+        .map(ToOwned::to_owned)
 }
 
 /// How many users one check fetches keys for: a bound for rooms full of bridged users, who
@@ -3199,6 +3339,7 @@ impl App {
                         &sent_order,
                         left.line().as_deref(),
                     );
+                    let shown = left.seen(shown);
                     left.note_own_read(&shown, &timeline);
                     delivery.send(shown);
                 }
@@ -3359,6 +3500,9 @@ struct Left {
     /// until the line is placed under the reader's own latest event up to there
     /// (`under_own_latest`).
     own_latest_before: Mutex<Option<OwnedEventId>>,
+    /// Since when the reader has the end of the conversation before them (milliseconds since
+    /// the Unix epoch), as the app says (`TimelineHandle::watching`); None while they do not.
+    watching_since: Mutex<Option<u64>>,
 }
 
 impl Left {
@@ -3386,7 +3530,29 @@ impl Left {
             forwarded: tokio::sync::Mutex::new(forwarded_here().subscribe()),
             moved: tokio::sync::Notify::new(),
             own_latest_before: Mutex::new(unplaced),
+            watching_since: Mutex::new(None),
         })
+    }
+
+    /// `shown` without the line above what is new, where all that stands under it came in
+    /// before the reader's eyes (`seen_come_in`): nobody needs telling that a message they saw
+    /// appear is new. The place moves with it, for what comes once they look away.
+    fn seen(&self, shown: Vec<Arc<TimelineItem>>) -> Vec<Arc<TimelineItem>> {
+        let since = *self
+            .watching_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(event) = since.and_then(|since| seen_come_in(&shown, since)) else {
+            return shown;
+        };
+        {
+            let mut place = self.place();
+            if place.1.is_some() {
+                place.1 = Some(event.clone());
+            }
+            place.0 = Some(event.clone());
+        }
+        with_new_line(shown, Some(&event))
     }
 
     /// Where the room was opened with nothing to say up to where the reader had read, the
@@ -4634,6 +4800,20 @@ impl TimelineHandle {
             .await
     }
 
+    /// Whether the reader has the end of the conversation before them, the app in front of
+    /// everything else: what comes in from now on, they see come, and no line above what is
+    /// new is drawn over it. Where they look away (scroll up, put the app away, leave) the app
+    /// says so before anything else. Nothing is told to the server.
+    pub fn watching(&self, watching: bool) {
+        let mut since = self
+            .left
+            .watching_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *since =
+            watching.then(|| since.unwrap_or_else(|| MilliSecondsSinceUnixEpoch::now().0.into()));
+    }
+
     /// Notes that the user has read the conversation up to the event with this ID and
     /// is leaving it: the line above what is new stands after that event when they come
     /// back. For when a conversation is left, not while it is read: the line would
@@ -4725,6 +4905,7 @@ mod tests {
             actionable: true,
             read_by: Vec::new(),
             highlighted: false,
+            names_room: false,
             effect: None,
             emoji_only: false,
             words: None,
@@ -4834,6 +5015,94 @@ mod tests {
             ),
             ["mine0", "mine"]
         );
+    }
+
+    /// Nothing that comes in while the reader looks at the end is marked as new: the line goes,
+    /// and what they wrote between changes nothing. Where something was there before they
+    /// looked, it stays, also as more comes in.
+    #[test]
+    fn what_is_seen_to_come_in_is_not_new() {
+        let at = |name: &str, own: bool, when: u64| {
+            let mut item = message(name, own);
+            if let TimelineItem::Event { timestamp, .. } = &mut item {
+                *timestamp = when;
+            }
+            std::sync::Arc::new(item)
+        };
+        let seen = |items: Vec<std::sync::Arc<TimelineItem>>| {
+            let left = <&EventId>::try_from("$a").unwrap();
+            super::seen_come_in(&with_new_line(items, Some(left)), 100).map(|id| id.to_string())
+        };
+        assert_eq!(seen(vec![at("a", false, 10)]), None);
+        assert_eq!(
+            seen(vec![at("a", false, 10), at("b", false, 100)]).as_deref(),
+            Some("$b")
+        );
+        assert_eq!(
+            seen(vec![
+                at("a", false, 10),
+                at("b", false, 101),
+                at("mine", true, 50),
+                at("c", false, 102),
+                at("", true, 103)
+            ])
+            .as_deref(),
+            Some("$c")
+        );
+        assert_eq!(
+            seen(vec![
+                at("a", false, 10),
+                at("b", false, 99),
+                at("c", false, 102)
+            ]),
+            None
+        );
+    }
+
+    /// Several files sent as one message are those files, each as it is alone, and in one line
+    /// what was said of them, or the first; one whose files say nothing is not a gallery.
+    #[test]
+    fn a_gallery_is_its_files() {
+        let sent = |content: serde_json::Value| -> EventBody {
+            let msgtype: MessageType = serde_json::from_value(content).unwrap();
+            super::describe_msgtype(&msgtype, msgtype.body().to_owned())
+        };
+        let files = serde_json::json!([
+            {
+                "itemtype": "m.image", "body": "harbour.jpg", "url": "mxc://example.org/a",
+                "info": { "w": 800, "h": 600, "mimetype": "image/jpeg" },
+            },
+            { "itemtype": "m.file", "body": "notes.pdf", "url": "mxc://example.org/b" },
+            { "itemtype": "org.example.smell", "body": "roses" },
+            { "itemtype": "m.video" },
+        ]);
+        let gallery = sent(serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": "**Two** things", "itemtypes": files,
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<strong>Two</strong> things<script>x()</script>",
+        }));
+        assert_eq!(gallery.preview(), "Two things");
+        let picture = super::SmallPicture::of(&gallery, false).unwrap();
+        assert!(picture.shown.contains("mxc://example.org/a"));
+        let EventBody::Gallery {
+            html, files: shown, ..
+        } = gallery
+        else {
+            panic!("not a gallery");
+        };
+        assert_eq!(html.as_deref(), Some("<strong>Two</strong> things"));
+        assert_eq!(
+            shown.iter().map(EventBody::preview).collect::<Vec<_>>(),
+            ["[image] harbour.jpg", "[file] notes.pdf"]
+        );
+        let unsaid = sent(serde_json::json!({
+            "msgtype": "m.gallery", "body": "", "itemtypes": files,
+        }));
+        assert_eq!(unsaid.preview(), "[image] harbour.jpg");
+        let empty = sent(serde_json::json!({
+            "msgtype": "m.gallery", "body": "x", "itemtypes": [],
+        }));
+        assert!(matches!(empty, EventBody::Unsupported { .. }));
     }
 
     fn emoji(name: &str) -> PackImage {

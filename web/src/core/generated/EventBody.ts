@@ -41,7 +41,7 @@ voice: boolean,
  * Loudness over time of a voice message, 0 to 1024, as the sender measured it;
  * empty when not given.
  */
-waveform: Array<number>, } | { "type": "location", text: string, place: Place | null, description: string | null, sender_was_there: boolean, } | { "type": "live_location", place: Place | null, updated: number | null, live: boolean, until: number, description: string | null, } | { "type": "redacted" } | { "type": "unable_to_decrypt" } | { "type": "membership", user_id: string, display_name: string | null, change: string | null, actor: string, actor_name: string | null, reason: string | null, } | { "type": "profile_change", user_id: string, name_changed: boolean, avatar_changed: boolean, } | { "type": "state", event_type: string, } | { "type": "call", standing: CallStanding, } | { "type": "poll", question: string, answers: Array<PollAnswer>, 
+waveform: Array<number>, } | { "type": "gallery", text: string, html: string | null, files: Array<EventBody>, } | { "type": "location", text: string, place: Place | null, description: string | null, sender_was_there: boolean, } | { "type": "live_location", place: Place | null, updated: number | null, live: boolean, until: number, description: string | null, } | { "type": "redacted" } | { "type": "unable_to_decrypt" } | { "type": "membership", user_id: string, display_name: string | null, change: string | null, actor: string, actor_name: string | null, reason: string | null, } | { "type": "profile_change", user_id: string, name_changed: boolean, avatar_changed: boolean, } | { "type": "state", event_type: string, } | { "type": "call", standing: CallStanding, } | { "type": "poll", question: string, answers: Array<PollAnswer>, 
 /**
  * How many answers one person may choose.
  */

@@ -186,6 +186,18 @@ class UnreadAwayTest : AppTest() {
         Thread.sleep(3_000)
         assertTrue("no way up, opened again", app.onAllNodes(hasTestTag("jump-unread")).fetchSemanticsNodes().isEmpty())
         assertTrue("no line, opened again", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
+
+        // What he says while she looks at the end she sees come in: no line comes over it.
+        send(
+            "PUT",
+            "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+            JSONObject().put("msgtype", "m.text").put("body", "lovely"),
+            benToken,
+        )
+        waitFor("his answer", hasText("lovely"))
+        Thread.sleep(3_000)
+        shot("seen-come-in")
+        assertTrue("no line over what she saw come in", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
     }
 
     /**

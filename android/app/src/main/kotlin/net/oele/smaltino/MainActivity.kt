@@ -614,7 +614,8 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                         found = room to it
                         seeks++
                     }
-                    if (room != open) go(room)
+                    // (Out of the room's or the space's info, where the link was in what it is about.)
+                    if (room != open) go(room) else { spaceInfo = null; details = false }
                 }
                 address != null -> joining = Joining(address, target.eventId)
                 person != null -> linkedPerson = person

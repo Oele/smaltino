@@ -308,6 +308,7 @@ class ActionsLookTest : AppTest() {
         waitFor("what ada said", hasText("The kiln is at 1200 degrees"))
         app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
         waitFor("what can be done with it", hasText(t("Reply")))
+        waitFor("which message it is about", hasTestTag("actions-about") and hasText("The kiln is at 1200 degrees"))
         waitFor("to the end of it", hasText(t("Delete")))
         expandSheet()
         still("message-actions")

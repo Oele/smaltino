@@ -3562,6 +3562,12 @@ impl Timeline {
         in_runtime(async move { Ok(self.handle.report(&id, reason.as_deref()).await?) }).await
     }
 
+    /// Whether the reader has the end of the conversation before them, the app in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) {
+        self.handle.watching(watching);
+    }
+
     /// Notes that the conversation was read up to this event and is being left.
     pub async fn mark_left_at(self: Arc<Self>, event_id: String) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle.mark_left_at(&event_id).await?) }).await

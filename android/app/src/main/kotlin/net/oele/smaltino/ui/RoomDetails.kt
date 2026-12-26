@@ -2059,7 +2059,7 @@ private class FileForwards {
 
 /** [file] as the viewer has it, and its details. */
 private fun viewed(file: RoomFile, media: EventBody.Media) =
-    Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+    Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong(), caption = fileTitle(media, file.words).takeIf { media.text.isNotEmpty() })
 
 /** How many lines of a long topic the room's info shows until "Show more" is touched. */
 private const val TOPIC_LINES = 3
@@ -2074,7 +2074,8 @@ internal fun FoldedTopic(topic: String) {
     // Whether it is longer than the lines it is folded to: known once it was laid out folded.
     var long by remember(topic) { mutableStateOf(false) }
     Text(
-        topic,
+        // (The addresses in it are links, as in a message.)
+        linked(topic),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
         maxLines = if (unfolded) Int.MAX_VALUE else TOPIC_LINES,

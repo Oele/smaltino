@@ -1688,12 +1688,11 @@ class FilesTest : AppTest() {
             }
         }
         waitFor("the picture here", hasContentDescription(t("Picture: {name}", "name" to "the new celadon")))
-        // With words under it, it is on the message's ground, about as wide as that may be:
-        // not as small as its 64 pixels.
+        // With words under it, it is on the message's ground, drawn no larger than it is.
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         val celadon = app.onNode(hasContentDescription(t("Picture: {name}", "name" to "the new celadon"))).fetchSemanticsNode().boundsInWindow
-        assertTrue("the picture ${celadon.width} wide of ${screen.width}", celadon.width > screen.width * 0.65f)
+        assertTrue("the picture ${celadon.width} wide, of 64", abs(celadon.width - 64 * dp) < 2 * dp)
 
         // A photo taken from the app: the camera app writes it where the app asks. Its
         // orientation note says to turn it a quarter: it goes upright, 48 by 64.
@@ -1776,6 +1775,9 @@ class FilesTest : AppTest() {
         touchCeladon()
         waitFor("the picture by itself again", hasContentDescription(t("{name}, full size", "name" to "the new celadon")))
         waitFor("back, to the conversation", hasContentDescription(t("Back to {room}", "room" to "Glazes")))
+        // Beside it who sent it, and when; at the foot what was said under it.
+        waitFor("who sent it", hasTestTag("viewer-from") and hasText("kai$run"))
+        waitFor("what was said under it", hasTestTag("viewer-caption") and hasText("the new celadon"))
         waitFor("sharing", hasContentDescription(t("Share")))
         waitFor("keeping", hasContentDescription(t("Download")))
         // Its details come up from below: who sent it, its name, kind and size.
@@ -1821,11 +1823,12 @@ class FilesTest : AppTest() {
         waitUntil("the GIF, moving") {
             runCatching { onView(allOf(withContentDescription(t("Picture: {name}", "name" to "turning.gif")), isAssignableFrom(ImageView::class.java))).check(matches(isDisplayed())) }.isSuccess
         }
-        // Another's, by itself: as wide, on the left, with its time on it.
+        // Another's, by itself: on the left; so small a one (32 by 24) no larger than it is, in
+        // a place of 48 that can be touched, with its time under it, which would cover it.
         val turning = app.onNode(hasContentDescription(t("Picture: {name}", "name" to "turning.gif"))).fetchSemanticsNode().boundsInWindow
-        assertTrue("the GIF ${turning.width} wide of ${screen.width}", abs(turning.width - screen.width * 0.78f) < 3 * dp)
+        assertTrue("the GIF's place ${turning.width} wide", turning.width < 49 * dp)
         assertTrue("the GIF at ${turning.left}, on the left", turning.left < screen.width * 0.1f)
-        assertTrue("the time on the GIF", timesOn(turning))
+        assertTrue("the time under the GIF", !timesOn(turning))
         shot("gif")
 
         // Words under a picture are drawn as a message's are (they were plain words before,
@@ -1837,7 +1840,8 @@ class FilesTest : AppTest() {
         // A file from the other side is named here, and a touch keeps it where the user says.
         val notes = "cone 6, slow cool".toByteArray()
         runBlocking { leas.sendFile(Attachment("firing.txt", "text/plain", notes, null, null, null, null, null, null)) }
-        waitFor("the file, named", hasText("firing.txt", substring = true))
+        waitFor("the file, named, with its kind and size", hasTestTag("file-row") and hasText("firing.txt", substring = true) and hasText("TXT · 17 B", substring = true))
+        shot("file")
         val kept = File(cache, "kept-$run.txt")
         answer(Intent.ACTION_CREATE_DOCUMENT, atHand(kept.name))
         app.onNode(hasText("firing.txt", substring = true)).performClick()

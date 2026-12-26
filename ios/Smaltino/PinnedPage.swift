@@ -36,6 +36,39 @@ struct PinnedBar: View {
     }
 }
 
+private struct PinnedMessagesKey: EnvironmentKey {
+    static let defaultValue: Set<String> = []
+}
+
+extension EnvironmentValues {
+    /// What the room of the conversation being shown keeps pinned, by event ID.
+    var pinnedMessages: Set<String> {
+        get { self[PinnedMessagesKey.self] }
+        set { self[PinnedMessagesKey.self] = newValue }
+    }
+}
+
+extension Message {
+    /// Whether it is one of `pinned`, and still says something.
+    func isPinned(among pinned: Set<String>) -> Bool {
+        if case .redacted = body { return false }
+        return eventId.map(pinned.contains) ?? false
+    }
+}
+
+/// A small pin beside the time of a message the room keeps pinned, in the time's colour. As on
+/// Android and the web.
+struct PinMark: View {
+    let of: Message
+    @Environment(\.pinnedMessages) private var pinned
+
+    var body: some View {
+        if of.isPinned(among: pinned) {
+            Image(systemName: "pin.fill").accessibilityLabel(t("Pinned"))
+        }
+    }
+}
+
 /// The light row in this sheet needs a stronger accent for small text.
 private struct UnpinLabel: View {
     @Environment(\.isEnabled) private var enabled
@@ -54,6 +87,7 @@ private struct UnpinLabel: View {
 /// What the room keeps pinned, the one pinned last first: a touch leads to the message,
 /// and who may takes one off the pinned ones.
 struct PinnedPage: View {
+    let session: Session
     let work: MessageWork
 
     var body: some View {
@@ -66,6 +100,8 @@ struct PinnedPage: View {
                                 work.showingPinned = false
                                 work.go(to: pinned.eventId)
                             } label: {
+                                HStack(alignment: .top, spacing: Space.m) {
+                                if let picture = pinned.picture { PictureBeside(session: session, picture: picture) }
                                 VStack(alignment: .leading, spacing: Space.xxs) {
                                     // As it reads now, marked beside its sender when it was corrected,
                                     // as in the conversation (where a long one is cut short, the mark stays).
@@ -80,6 +116,10 @@ struct PinnedPage: View {
                                     Text(pinned.text.map(oneLine) ?? t("A message that cannot be fetched"))
                                         .lineLimit(3)
                                         .foregroundStyle(pinned.text == nil ? Theme.onSurfaceVariant : Theme.onSurface)
+                                    if let sent = pinned.timestamp {
+                                        Text(readAt(sent)).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
+                                    }
+                                }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())

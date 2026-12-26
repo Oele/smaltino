@@ -101,6 +101,12 @@ fun SharedMark(by: Person, colour: Color) {
     )
 }
 
+/** A message the room keeps pinned, beside its time, in the time's colour. */
+@Composable
+fun PinMark(colour: Color) {
+    Icon(Drawing.Pin.image, contentDescription = t("Pinned"), tint = colour, modifier = Modifier.size(14.dp).testTag("pin-mark"))
+}
+
 /** Who shared a message with the user, at the top of what can be done with it, as [ShieldWhy]. */
 @Composable
 fun SharedWhy(by: Person) {

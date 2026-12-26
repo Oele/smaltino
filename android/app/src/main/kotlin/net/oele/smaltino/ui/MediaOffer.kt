@@ -59,8 +59,8 @@ fun mediaOffered(): Boolean = !LocalPictureRules.current.mediaChosen && !LocalPa
  */
 fun waitsInMessage(item: TimelineItem.Event, asked: Map<String, Boolean>): Boolean {
     if (item.isOwn) return false
-    val body = item.body
-    if (body is EventBody.Media) return (body.media == MediaKind.IMAGE || body.media == MediaKind.VIDEO) && asked[body.source] != true
+    val files = filesOf(item)
+    if (files.isNotEmpty()) return files.any { (it.body.media == MediaKind.IMAGE || it.body.media == MediaKind.VIDEO) && asked[it.body.source] != true }
     val image = (item.linkPreview as? BundledPreview.Given)?.preview?.image ?: return false
     return asked[image] != true
 }

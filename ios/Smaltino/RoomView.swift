@@ -26,6 +26,8 @@ struct Message {
     let actionable: Bool
     /// Whether it names the user, or says what their rules for notifications look for.
     let highlighted: Bool
+    /// Whether it is for everyone in the room: "@room" in it is a mention then (Formatted.swift).
+    var namesRoom = false
     /// Whether it is nothing but emoji, one or many: shown larger than words are.
     let emojiOnly: Bool
     /// The preview of a link its sender sent along, or what they said of previews
@@ -59,7 +61,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -68,13 +70,13 @@ extension TimelineItem: Identifiable {
 
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
-                              sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
+                              sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, namesRoom, _, emojiOnly,
                               _, _, linkPreview, words, links, typed, _) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
-                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview,
+                       actionable: actionable, highlighted: highlighted, namesRoom: namesRoom, emojiOnly: emojiOnly, linkPreview: linkPreview,
                        words: words, links: links, typed: typed)
     }
 }
@@ -444,6 +446,9 @@ final class Conversation {
         let line = items.first { if case .readMarker = $0 { true } else { false } }?.id
         if newLine != line { newLine = line }
     }
+
+    /// Whether an event is among those at hand, also one that is not shown.
+    func holds(eventId: String) -> Bool { told.contains { $0.message?.eventId == eventId } }
 
     /// `all`, without what came above the first message that is shown now, which stands under
     /// what it stood under: older messages, loaded while the reader's hand moves the
@@ -2018,6 +2023,8 @@ private struct ConversationRows: View {
         .environment(\.messageShields, shields(in: items))
         // Who shared a message sent before the user came (SharedHistory.swift).
         .environment(\.messageSharers, sharers(in: items))
+        // What the room keeps pinned (PinnedPage.swift).
+        .environment(\.pinnedMessages, Set((work.pins?.messages ?? []).map(\.eventId)))
         // The conversation or thread these rows belong to. Read its items only when
         // opening a picture, so receipts do not make every thumbnail render again.
         .environment(\.mediaConversation, conversation)
@@ -2062,7 +2069,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -2170,6 +2177,7 @@ struct MessageView: View {
     @Environment(\.showInConversation) private var showInConversation
     @Environment(\.messageShields) private var shields
     @Environment(\.messageSharers) private var sharers
+    @Environment(\.pinnedMessages) private var pinned
     @Environment(Conversation.self) private var conversation: Conversation?
     @Environment(\.roomIsPublic) private var roomIsPublic
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
@@ -2197,6 +2205,8 @@ struct MessageView: View {
         } else {
             false
         }
+        // (Of several files sent as one, each is a thing of its own to touch.)
+        let apart = if case .gallery = message.body { true } else { audioFile }
         // (One's own has no picture beside it to keep clear of.)
         let start = message.isOwn ? 0 : MessageMeasure.gutter - MessageMeasure.across
         MessageAndReactions(own: message.isOwn, start: start, reserved: conversation?.threadRoot == nil ? 0 : Touch.least) {
@@ -2233,7 +2243,7 @@ struct MessageView: View {
             }
             .contentShape(Rectangle())
             .messageHold(audioFile: audioFile, held: held)
-            .accessibilityElement(children: audioFile ? .contain : .combine)
+            .accessibilityElement(children: apart ? .contain : .combine)
             .accessibilityIdentifier("message")
             .accessibilityAction(named: t("Message actions")) { if offers(message) { act(asSeen) } }
             .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }
@@ -2332,7 +2342,7 @@ struct MessageView: View {
     /// The message on its ground, or a picture by itself.
     @ViewBuilder private var grounded: some View {
         if bare {
-            Attached(session: session, of: message.body, own: message.isOwn, held: held, stamp: message, from: message)
+            Attached(session: session, of: message.body, own: message.isOwn, id: message.id, held: held, stamp: message, from: message)
         } else {
             let (text, _) = messageText(message.body)
             let endsInWords = !text.isEmpty && threadOpen == nil
@@ -2378,7 +2388,7 @@ struct MessageView: View {
     /// sender's own, someone named); what was hidden shows once it is touched. `before` and
     /// `after` them, so that it is read out whole (MessageWords.swift).
     private func words(before: String = "", after: Text) -> MessageWords {
-        MessageWords(of: message.body, session: session, people: people, shown: shown,
+        MessageWords(of: message.body, namesRoom: message.namesRoom, session: session, people: people, shown: shown,
                      size: UIFont.preferredFont(forTextStyle: .body).pointSize * (message.emojiOnly ? 3 : 1), dark: scheme == .dark,
                      before: before, after: after)
     }
@@ -2387,7 +2397,8 @@ struct MessageView: View {
         let (text, standIn) = messageText(message.body)
         // Where it ends in words, room for its time beside the last of them (`grounded`).
         let room = threadOpen == nil
-            ? MessageStamp.room(for: message, shielded: shields[message.id] != nil, shared: sharers[message.id] != nil) : Text("")
+            ? MessageStamp.room(for: message, shielded: shields[message.id] != nil, shared: sharers[message.id] != nil,
+                                pinned: message.isPinned(among: pinned)) : Text("")
         VStack(alignment: .leading, spacing: Space.xs) {
             if let from = message.forwardedFrom {
                 // Its place: the line itself is laid over it, outside what the message is
@@ -2398,11 +2409,13 @@ struct MessageView: View {
                     .anchorPreference(key: ForwardedPlace.self, value: .bounds) { $0 }
             }
             if let answered = message.replyTo {
-                Quote(sender: answered.sender, text: answered.text)
+                Quote(session: session, reply: answered)
                     .anchorPreference(key: ReplyQuotePlace.self, value: .bounds) { $0 }
             }
             // A long press on its file offers what can be done with the message, as anywhere on it.
-            Attached(session: session, of: message.body, own: message.isOwn, held: held, from: message)
+            ForEach(filesOf(message)) { file in
+                Attached(session: session, of: file.body, own: message.isOwn, id: file.id, held: held, from: message)
+            }
             // A poll, a place, or a place as it changes (PollCard.swift, PlaceCard.swift).
             MessageCard(session: session, message: message)
             if !text.isEmpty {
@@ -2456,6 +2469,8 @@ struct Attached: View {
     let of: EventBody
     /// Whether the message is the user's own: others' pictures may wait to be asked for.
     var own = false
+    /// Which of its message's files it is (`OneFile.id`).
+    let id: String
     /// What a long press on it does.
     var held: () -> Void = {}
     /// The message, where its picture stands by itself (MessageView's `bare`): as wide as a
@@ -2484,9 +2499,11 @@ struct Attached: View {
 
     private var media: [RoomMedia] {
         let messages = conversation?.items.compactMap(\.message) ?? [from]
-        return messages.compactMap {
-            RoomMedia(id: $0.id, eventId: $0.actionable ? $0.eventId : nil, body: $0.body, words: $0.words, sender: $0.who, sent: $0.timestamp,
-                      own: $0.isOwn, roomIsPublic: roomIsPublic)
+        return messages.flatMap { message in
+            filesOf(message).compactMap {
+                RoomMedia(id: $0.id, eventId: message.actionable ? message.eventId : nil, body: $0.body, words: $0.words, sender: message.who,
+                          sent: message.timestamp, own: message.isOwn, roomIsPublic: roomIsPublic, alone: $0.id == message.id, together: $0.together)
+            }
         }
     }
 
@@ -2511,8 +2528,10 @@ struct Attached: View {
             let troubled = kind == .image && !undrawn && load.troubled
             // A picture as wide and shallow as a screenshot of a line or two (3:1 or wider)
             // has the message's time under it, where it covers none of its words; the whole
-            // of it is shown, as wide as any other. As on the web.
-            let panoramic = kind == .image && (pictureShape(width, height) ?? came).map { $0 >= 3 } == true
+            // of it is shown, as wide as any other. So has a small one, which the time would cover
+            // for the most part. As on the web.
+            let small = pictureShape(width, height) != nil && (width ?? 0 < 160 || height ?? 0 < 80)
+            let under = kind == .image && (small || (pictureShape(width, height) ?? came).map { $0 >= 3 } == true)
             let corner: CGFloat = stamp != nil ? MessageMeasure.corner : 8
             VStack(alignment: .trailing, spacing: Space.xxs) {
                 ZStack {
@@ -2546,11 +2565,7 @@ struct Attached: View {
                                     }
                                 }
                         } else {
-                            // Any other file by what it is, its name and its size, in the colour of a
-                            // link, as on Android and the web.
-                            Text("\(kind == .audio ? t("Sound") : undrawn ? t("Picture") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
-                                .foregroundStyle(Theme.primary)
-                                .padding(.vertical, Space.xs)
+                            FileRow(what: undrawn ? t("Picture") : t("File"), filename: filename, size: size)
                         }
                     }
                     // One thing to who cannot see it, a video with its length: not the message's time
@@ -2564,7 +2579,7 @@ struct Attached: View {
                     .accessibilityIdentifier(troubled ? "media-not-come" : "media")
                     .accessibilityHidden(troubled)
                     .overlay(alignment: .bottomTrailing) {
-                        if let stamp, picture, !panoramic {
+                        if let stamp, picture, !under {
                             MessageStamp(message: stamp, onPicture: true)
                                 .padding(.horizontal, Space.s)
                                 .padding(.vertical, Space.xxs)
@@ -2594,13 +2609,13 @@ struct Attached: View {
                         PictureRetry(slow: load == .slow, again: { attempt += 1 },
                                      original: still != source ? { alone = true } : nil)
                             // (Clear of the message's time, where that lies on the picture.)
-                            .padding(.bottom, stamp != nil && !panoramic ? Space.xxl : 0)
+                            .padding(.bottom, stamp != nil && !under ? Space.xxl : 0)
                     }
                 }
                 .background {
                     if troubled { RoundedRectangle(cornerRadius: corner).fill(InChat.surfaceVariant) }
                 }
-                if let stamp, picture, panoramic {
+                if let stamp, picture, under {
                     // (In the conversation's colours, on its ground, as the time of a message
                     // that ends in words is.)
                     MessageStamp(message: stamp)
@@ -2613,10 +2628,37 @@ struct Attached: View {
                 if let goingTo { showInConversation?(goingTo) }
                 goingTo = nil
             }) {
-                RoomMediaViewer(session: session, items: media, initial: from.id, backTo: backTo,
+                RoomMediaViewer(session: session, items: media, initial: id, backTo: backTo,
                                 roomId: conversation?.roomId, conversation: conversation, goingTo: $goingTo)
             }
         }
+    }
+}
+
+/// A file: a row with its drawing, its name, and under that its kind and size ("PDF · 25 kB"),
+/// as on Android and the web.
+private struct FileRow: View {
+    /// What it is to who cannot see the drawing.
+    let what: String
+    let filename: String
+    let size: UInt64?
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Image(systemName: "doc")
+                .foregroundStyle(InChat.onSurfaceVariant)
+                .frame(width: 40, height: 40)
+                .background(InChat.surface, in: RoundedRectangle(cornerRadius: Radius.s))
+                .accessibilityLabel(what)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(filename).foregroundStyle(InChat.onSurface)
+                let about = [fileKind(filename), size.map(fileSize)].compactMap { $0 }
+                if !about.isEmpty {
+                    Text(about.joined(separator: " · ")).font(.bodySmall).foregroundStyle(InChat.onSurfaceVariant)
+                }
+            }
+        }
+        .padding(.vertical, Space.xs)
     }
 }
 
@@ -2680,6 +2722,20 @@ struct Picture: View {
     /// shown whole in a place a touch high at least, as on the web.
     private var panoramic: Bool { !dark && (given ?? came).map { $0 >= 3 } == true }
 
+    /// The widest its place is: no wider than the picture itself, as its sender gave it, or than
+    /// a touch needs. (A video's is as wide as any, for its button.)
+    private var most: CGFloat {
+        guard !dark, given != nil, let width else { return widest }
+        return min(widest, max(CGFloat(width), Touch.least))
+    }
+
+    /// Its size, where it is narrower or lower than a touch needs: it is drawn as large as it is
+    /// then, in the middle of its place.
+    private var tiny: CGSize? {
+        guard !dark, given != nil, let width, let height, CGFloat(min(width, height)) < Touch.least else { return nil }
+        return CGSize(width: CGFloat(width), height: CGFloat(height))
+    }
+
     var body: some View {
         placed {
             ZStack {
@@ -2688,9 +2744,11 @@ struct Picture: View {
                 // there: it would show through a sticker's clear parts, as on Android and the web.)
                 if dark, given == nil, image != nil || playing != nil { Color(white: 0x20 / 255) }
                 if let playing {
-                    MovingPicture(image: playing, fills: given != nil && !panoramic)
+                    MovingPicture(image: playing, fills: given != nil && !panoramic && tiny == nil)
+                        .frame(maxWidth: tiny?.width, maxHeight: tiny?.height)
                 } else if let image {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: given != nil && !panoramic ? .fill : .fit)
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: given != nil && !panoramic && tiny == nil ? .fill : .fit)
+                        .frame(maxWidth: tiny?.width, maxHeight: tiny?.height)
                 } else if dark {
                     Color(white: 0x20 / 255)
                 } else {
@@ -2763,12 +2821,12 @@ struct Picture: View {
     @ViewBuilder private func placed<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         if given == nil, !dark {
             UnsizedPlace(came: came, widest: widest) { content() }
-        } else if panoramic {
-            ShallowPlace(ratio: ratio, widest: widest) { content() }
+        } else if panoramic || tiny != nil {
+            ShallowPlace(ratio: ratio, widest: most) { content() }
         } else {
             content()
                 .aspectRatio(ratio, contentMode: .fit)
-                .frame(maxWidth: min(widest, MessageMeasure.tallest * ratio))
+                .frame(maxWidth: min(most, MessageMeasure.tallest * ratio))
         }
     }
 }

@@ -159,6 +159,7 @@ export type { MediaKind } from "./generated/MediaKind";
 export type { Reaction } from "./generated/Reaction";
 export type { Reader } from "./generated/Reader";
 export type { ReplyPreview } from "./generated/ReplyPreview";
+export type { SmallPicture } from "./generated/SmallPicture";
 export type { ForwardedFrom } from "./generated/ForwardedFrom";
 export type { Banned } from "./generated/Banned";
 export type { Member } from "./generated/Member";
@@ -649,6 +650,14 @@ export class Timeline {
 
   markAsRead(): Promise<void> {
     return this.call("markAsRead");
+  }
+
+  /**
+   * Whether the reader has the end of the conversation before them, the page in front: nothing
+   * that comes in then is marked as new.
+   */
+  watching(watching: boolean): Promise<void> {
+    return this.call("watching", [watching]);
   }
 
   /**

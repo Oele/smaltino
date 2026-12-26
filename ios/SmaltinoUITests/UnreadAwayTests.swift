@@ -250,6 +250,13 @@ final class UnreadAwayTests: FurnitureTest {
         try await Task.sleep(for: .seconds(3))
         XCTAssertFalse(app.buttons["jump-unread"].exists, "no way up, opened again")
         XCTAssertFalse(element("new-line").exists, "no line, opened again")
+
+        // What he says while she looks at the end she sees come in: no line comes over it.
+        try await ben.send("lovely", to: roomId)
+        XCTAssertTrue(message("lovely").waitForExistence(timeout: 30), "his answer")
+        try await Task.sleep(for: .seconds(3))
+        shot("seen-come-in")
+        XCTAssertFalse(element("new-line").exists, "no line over what she saw come in")
     }
 
     /// Waits until `element` says `text`, as a row of the list does with what is unread.

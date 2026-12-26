@@ -875,11 +875,11 @@ struct FoldedTopic: View {
     @State private var whole: CGFloat = 0
 
     var body: some View {
-        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+        Text(linked(topic)).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
             .lineLimit(unfolded ? nil : Self.topicLines)
             .background {
                 if !unfolded {
-                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
+                    Text(linked(topic)).font(.bodyMedium).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
                         .accessibilityHidden(true)
@@ -887,6 +887,9 @@ struct FoldedTopic: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !unfolded { folded = $0 } }
+            // (A link into Matrix is followed in the app, as one it was opened at: what lies over
+            // the list of rooms closes first. OutsideLinks.swift.)
+            .environment(\.openURL, OpenURLAction { OutsideLinks.shared.opened($0) ? .handled : .systemAction })
             .accessibilityIdentifier("room-topic")
         // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
         if whole > folded + 1 {

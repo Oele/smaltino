@@ -556,6 +556,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(listed.firstMatch.waitForExistence(timeout: 30), "the pinned message, listed")
         XCTAssertTrue(listed.firstMatch.label.contains("never open it hot"), listed.firstMatch.label)
         XCTAssertTrue(listed.firstMatch.label.contains("fay\(run)"), "with who wrote it: \(listed.firstMatch.label)")
+        XCTAssertTrue(listed.firstMatch.label.contains(":"), "and when it was sent: \(listed.firstMatch.label)")
         XCTAssertFalse(app.buttons["pinned-unpin"].exists, "not Eve's to unpin here")
         shot("pinned")
         // Gone to: it is not at hand, so a part of the room is opened at it.
@@ -598,8 +599,12 @@ final class MessageActionTests: RoomTest {
         let place = message("then the green").frame
         press(message("then the green"), until: element("action-pin"), "pinning offered")
         XCTAssertEqual(element("action-pin").label, "Pin")
+        // Over the actions, which message they are for.
+        let about = element("actions-about")
+        XCTAssertTrue(about.label.contains("fay\(run)") && about.label.contains("then the green"), "which message it is about: \(about.label)")
         element("action-pin").tap()
         XCTAssertTrue(bar.waitForExistence(timeout: 30), "the bar, now that something is pinned")
+        try await eventually("its mark on the message") { message("then the green").label.contains("Pinned") }
         // The bar comes over the conversation without moving it.
         try await Task.sleep(for: .milliseconds(600))
         standsStill(message("then the green"), at: place, "the conversation stands still as the bar comes")

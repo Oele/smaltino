@@ -101,7 +101,7 @@ const CUT_ON_PURPOSE = [
   ".list-row.preview .list-row-supporting",
   ".thread-under .muted",
   ".quote-text",
-  ".pinned-message > span",
+  ".pinned-words",
   ".pin-preview-text",
   ".drafting-words span",
   // Link previews and a room's topic in its preview keep the limits they have.
@@ -109,12 +109,13 @@ const CUT_ON_PURPOSE = [
   ".link-card-about",
   ".room-seen-topic",
   // The titles of the bars keep their line: a side panel's, the account's name in the list's, the
-  // room's name over a picture looked at, and the room's name in the bar over its conversation,
+  // name over a picture looked at of who sent it, and the room's name in the bar over its conversation,
   // which is one row there (the owner's choice, 2026-12-11).
   ".side-head h3",
   "button.me",
   ".me-name",
   ".viewer-back span",
+  ".viewer-from strong",
   ".room > header h2",
   ".room > header .title-button",
 ].join(", ");

@@ -274,6 +274,21 @@ class RoomInfoRowsTest : AppTest() {
         app.onNodeWithTag("topic-fold").performClick()
         waitFor("folded again", hasTestTag("topic-fold") and hasText(t("Show more")))
 
+        // An address in it is a link, as in a message: a room's is followed here.
+        val rules = runBlocking {
+            val client = account.everyone().single()
+            client.createRoom("Kiln rules", emptyList(), false, null).also { client.setRoomTopic(room, "https://matrix.to/#/$it") }
+        }
+        waitFor("the topic with a link", hasTestTag("info-topic") and hasText("https://matrix.to/#/$rules"))
+        app.onNodeWithTag("info-topic").performClick()
+        waitFor("the room it leads to", hasTestTag("room-title") and hasText("Kiln rules"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the list", hasText("Slip course"))
+        app.onNodeWithText("Slip course").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info again", hasText(t("Room info")))
+
         // The address under the name, copied with a touch; the room's ID at the end the same way.
         waitFor("the address", hasTestTag("info-address") and hasText(address))
         app.onNodeWithTag("info-address").performClick()

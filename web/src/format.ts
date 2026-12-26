@@ -250,6 +250,7 @@ export function messageText(body: EventBody): { text: string; quiet: boolean } {
     case "text":
     case "notice":
     case "emote":
+    case "gallery":
       return { text: body.text, quiet: false };
     case "location":
       // A place that can be shown is drawn by itself (`PlaceCard`), its words with it.
