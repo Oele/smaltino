@@ -39,8 +39,8 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
       .filter((one) => one.rings)
       .map((one) => {
         // Who is calling, also where a notification shows names only; where it shows nothing, that someone is.
-        const said = notificationShows() === "nothing" ? t("Incoming call") : saying(one);
-        const notice = new Notification(said, { tag: `ring ${one.room_id}`, requireInteraction: true, silent: quiet || undefined });
+        const nothing = notificationShows() === "nothing";
+        const notice = new Notification(nothing ? t("Incoming call") : saying(one), { body: nothing ? undefined : kindOf(one), tag: `ring ${one.room_id}`, requireInteraction: true, silent: quiet || undefined });
         notice.onclick = () => {
           window.focus();
           notice.close();
@@ -58,7 +58,9 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
         return (
           <div key={one.event_id} className="ring" role="alert" data-rings={one.rings ? "true" : undefined}>
             <Avatar client={client} id={one.caller.user_id} url={one.caller.avatar_url} name={name} />
-            <p>{saying(one)}</p>
+            <p>
+              {saying(one)} {one.rings && <span className="ring-kind">{kindOf(one)}</span>}
+            </p>
             {/* Drawn as a telephone's, without words; the words are
                 what a screen reader says, and what shows under the pointer. (Held together, to go
                 under the words together at a large size of text: styles.css.) */}
@@ -85,6 +87,11 @@ export function Ringing({ client, onAnswer }: { client: Client; onAnswer: (roomI
     </div>,
     overPage(),
   );
+}
+
+/** Whether a ring is for a voice or a video call, said under who is calling. */
+function kindOf(one: Ring): string {
+  return one.video ? t("Incoming video call") : t("Incoming voice call");
 }
 
 /** What a ring says, in one line: who, and where if that is not said by who. */

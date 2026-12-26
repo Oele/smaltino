@@ -411,7 +411,7 @@ private fun LazyListScope.tickable(client: Client, rooms: List<RoomSummary>, tic
         ListRow(
             name,
             Modifier.testTag("own-list-room"),
-            leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+            leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
             trailing = Trailing.Check(ticked(room.id)) { tick(room.id, it) },
             density = RowDensity.Compact,
         )

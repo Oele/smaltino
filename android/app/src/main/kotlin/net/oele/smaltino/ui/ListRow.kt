@@ -210,7 +210,8 @@ fun ListRow(
     /**
      * The lines under the headline are a preview of what was said (a room's last message, a
      * thread and its latest answer): at the accessibility sizes of text they keep a limit, of
-     * three lines each, where all else in the row wraps.
+     * three lines each, where all else in the row wraps. When it was said ([Trailing.Meta])
+     * stands on the headline's line.
      */
     preview: Boolean = false,
     /**
@@ -358,11 +359,18 @@ fun ListRow(
             // words where the next one's stood under them.
             BesideOrUnder(
                 Modifier.weight(1f),
-                top = tall,
+                top = tall || (preview && trailing is Trailing.Meta),
                 words = { words(Modifier) },
                 control = { Box { End(trailing, enabled) } },
                 under = trailing is Trailing.Switch,
             )
+        } else if (preview && trailing is Trailing.Meta) {
+            // The time on the headline's line, with a badge under it or without; the words stand
+            // where they do without it, so that a row's name does not move as a badge comes.
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.l)) {
+                words(Modifier.weight(1f).alignByBaseline())
+                Box(Modifier.alignByBaseline()) { End(trailing, enabled, hanging = true) }
+            }
         } else {
             words(Modifier.weight(1f))
             End(trailing, enabled)
@@ -438,15 +446,22 @@ private fun Lead(leading: Leading, density: RowDensity, danger: Boolean, enabled
     }
 }
 
+/** [hanging]: a badge under a time takes no height of its own (its width it does). */
 @Composable
-private fun End(trailing: Trailing, enabled: Boolean) {
+private fun End(trailing: Trailing, enabled: Boolean, hanging: Boolean = false) {
     when (trailing) {
         Trailing.None -> Unit
         is Trailing.Meta -> Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             trailing.text?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            trailing.badge?.invoke()
+            trailing.badge?.let { badge ->
+                val under = Modifier.layout { measurable, constraints ->
+                    val drawn = measurable.measure(constraints)
+                    layout(drawn.width, if (hanging) 0 else drawn.height) { drawn.placeRelative(0, 0) }
+                }
+                Box(under) { badge() }
+            }
         }
         is Trailing.Control -> trailing.content()
         // (Drawn only, as a box at the start is: the row is what is turned or ticked.)

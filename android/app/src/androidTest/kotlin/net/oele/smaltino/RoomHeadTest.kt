@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -33,9 +35,11 @@ import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReset
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.ui.pictureId
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Verification
@@ -411,6 +415,64 @@ class RoomHeadTest : AppTest() {
         waitFor("Verified, under the name", hasTestTag("mark-verified"))
         waitFor("Verified, in the row about him", hasTestTag("direct-person") and hasText(t("Verified"), substring = true))
         assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
+        // On the page about him, in a mark as here.
+        app.onNodeWithTag("direct-person").performClick()
+        waitFor("Verified, on the page about him", hasTestTag("person-verified") and hasText(t("Verified")))
+        shot("person-verified-mark")
+        back()
+        waitUntil("the page about him gone") { app.onAllNodesWithTag("person-verified").fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("a check beside his name in the bar", hasTestTag("room-title") and hasContentDescription(t("Verified")))
+        shot("verified-in-the-bar")
+
+        // He starts over with a new identity: what is said of that above the box offers to verify
+        // him again, and goes with it.
+        runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
+        waitFor("the notice", hasText(t("{name}'s identity has changed since you verified them.", "name" to "jan$run"), substring = true))
+        waitUntil("no check any more") { app.onAllNodes(hasTestTag("room-title") and hasContentDescription(t("Verified"))).fetchSemanticsNodes().isEmpty() }
+        shot("identity-notice-verified")
+        // Said in the info too, whose row asks to verify him again, and on the page about him.
+        openInfo("the conversation")
+        waitFor("the changed identity, under the name", hasTestTag("mark-lost") and hasText(t("Identity changed")))
+        waitFor("the row to verify him again", hasTestTag("verify-direct") and hasText(t("Verify again"), substring = true))
+        shot("identity-changed-info")
+        app.onNodeWithTag("direct-person").performClick()
+        waitFor("the changed identity, on the page about him", hasTestTag("person-lost") and hasText(t("Identity changed")))
+        shot("identity-changed-person")
+        back()
+        waitUntil("the page about him gone") { app.onAllNodesWithTag("person-lost").fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the notice again", hasTestTag("identity-verify"))
+        app.onNodeWithTag("identity-verify").performClick()
+        waitUntil("the second request at jan") { hisVerification.get() is Verification.Requested }
+        runBlocking { jan.acceptVerification() }
+        toTheEmoji()
+        waitUntil("the emoji at jan, again") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText(t("They match")).performScrollTo().performClick()
+        waitFor("the wait for him, and the way out of it", hasText(t("Cancel")))
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome, again", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+        app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        waitFor("the check again", hasTestTag("room-title") and hasContentDescription(t("Verified")))
+        waitUntil("the notice gone") { app.onAllNodesWithTag("identity-notice").fetchSemanticsNodes().isEmpty() }
+
+        // In the list his words without his name before them, which the row has already, and the
+        // letter of his picture in his own colour, as by his messages.
+        runBlocking { looking.sendText("the clay is wedged") }
+        waitFor("his words", hasText("the clay is wedged"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("his words in the list, without his name", hasText("the clay is wedged") and hasText("jan$run") and hasClickAction())
+        assertTrue("his name before them", app.onAllNodes(hasText("jan$run: ", substring = true)).fetchSemanticsNodes().isEmpty())
+        shot("list-conversation-of-two")
+        val room = AtomicReference<RoomSummary?>(null)
+        val listed = account.everyone().single().subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = room.set(list.rooms.find { it.id == talk })
+            },
+        )
+        waitUntil("the conversation in the list") { room.get() != null }
+        assertEquals("whose colour its letter has", jan.userId(), room.get()?.pictureId)
+        listed.cancel()
         looking.close()
         subscriptions.forEach { it.cancel() }
     }
@@ -501,7 +563,7 @@ class RoomHeadTest : AppTest() {
         val jon = peer("jon$run", "jon-secret-1")
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
         val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val url = runBlocking { jon.uploadForPack("image/png", png) }
+        val url = runBlocking { jon.uploadForPack("picture", png).url }
         val room = runBlocking { jon.createRoom("Glaze packs", listOf(ida), false, null) }
         val bare = runBlocking { jon.createRoom("Bare", listOf(ida), false, null) }
         val info = JSONObject().put("mimetype", "image/png").put("w", 96).put("h", 96)

@@ -166,6 +166,7 @@ final class CallNotificationTests: RoomTest {
         try await fay.ring(in: roomId, for: 90)
         let told = element("ring-told")
         try await eventually("the ring", seconds: 60) { told.exists && told.label == "fay\(run) is calling" }
+        XCTAssertEqual(element("ring-kind").label, "Incoming voice call")
         try await fay.leaveCall(in: roomId)
         try await eventually("the ring gone, given up", seconds: 60) { !self.element("ring").exists }
         let missed = notification("Missed call")

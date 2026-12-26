@@ -207,12 +207,42 @@ func messageText(_ body: EventBody) -> (text: String, standIn: Bool) {
     switch body {
     case let .text(text, _), let .notice(text, _), let .emote(text, _): (text, false)
     case let .location(text, place, description, _): (place != nil ? "" : description ?? text, false)
-    case let .media(_, text, _, _, _, _, _, _, _, _, _, _, _): (text, false)
+    case let .media(_, text, _, _, _, _, _, _, _, _, _, _, _), let .gallery(text, _, _): (text, false)
     case .redacted: (t("Message deleted"), true)
     case .unableToDecrypt: (t("Waiting for the key to this message…"), true)
     case .poll, .liveLocation: ("", false)
     default: (t("Unsupported message"), true)
     }
+}
+
+/// One file of a message, by an ID of its own; `words` are the core's for it, and `together` what
+/// was said of all that were sent with it.
+struct OneFile: Identifiable {
+    let id: String
+    let body: EventBody
+    var words: String?
+    var together: String?
+}
+
+/// What a message holds to be looked at, listened to or kept: its one file, or the several that
+/// were sent together (a gallery). As on Android and the web.
+func filesOf(_ message: Message) -> [OneFile] {
+    switch message.body {
+    case .media: return [OneFile(id: message.id, body: message.body, words: message.words)]
+    case let .gallery(text, _, files):
+        let together = text.isEmpty ? nil : message.words.map(oneLine) ?? text
+        return files.enumerated().map { at, file in
+            // (Of a file among others the core gives the plain words already.)
+            let words = messageText(file).text
+            return OneFile(id: "\(message.id) \(at)", body: file, words: words.isEmpty ? nil : words, together: together)
+        }
+    default: return []
+    }
+}
+
+/// The kind of a file, by the end of its name ("PDF"); none where it has no such end.
+func fileKind(_ name: String) -> String? {
+    name.firstMatch(of: #/[^.]\.([A-Za-z0-9]{1,5})$/#).map { $0.1.uppercased() }
 }
 
 /// A file's size as people read it.
@@ -229,6 +259,8 @@ func preview(_ message: Message) -> String {
     if let words = message.words { return oneLine(words) }
     return switch message.body {
     case let .media(_, text, _, filename, _, _, _, _, _, _, _, _, _): text.isEmpty ? filename : text
+    case let .gallery("", _, files):
+        files.compactMap { if case let .media(_, _, _, filename, _, _, _, _, _, _, _, _, _) = $0 { filename } else { nil } }.joined(separator: ", ")
     case let .poll(question, _, _, _, _): t("Poll: {question}", ["question": question])
     case let .liveLocation(_, _, _, _, description): "📍 " + (description ?? t("Live location"))
     default: messageText(message.body).text

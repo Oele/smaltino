@@ -549,12 +549,35 @@ export async function readFile(file: File): Promise<{
   return { name, mime, bytes, ...known };
 }
 
+/**
+ * A picture chosen for a pack, for the core, which makes a large one smaller and refuses what not
+ * every app can show (`stickers/by_hand.rs`): as it is, without its private metadata. Only a
+ * photo larger than one goes in a message, and a HEIC one, which the core cannot read, is
+ * made a JPEG of that size first, where the browser can (for HEIC only Safari).
+ */
+export async function readForPack(file: File): Promise<Uint8Array> {
+  let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
+  if (/^image\/(jpeg|heic|heif)$/.test(file.type)) {
+    const bitmap = await createImageBitmap(file).catch(() => undefined);
+    if (bitmap && (file.type !== "image/jpeg" || Math.max(bitmap.width, bitmap.height) > SENT_SIDE)) {
+      bytes = (await madeSmaller(bitmap, bytes, file.type))?.bytes ?? bytes;
+    }
+    bitmap?.close();
+  }
+  return withoutMetadata(bytes);
+}
+
 /** "0:07", "12:40", "1:02:05" */
 export function playTime(milliseconds: number): string {
   const seconds = Math.round(milliseconds / 1000);
   const [h, m, s] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60];
   const two = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+/** The kind of a file, by the end of its name ("PDF"); none where it has no such end. */
+export function fileKind(name: string): string | undefined {
+  return /[^.]\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toUpperCase();
 }
 
 /** "1.4 MB" */

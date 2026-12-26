@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,6 +51,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,6 +67,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import net.oele.smaltino.core.LeftRoom
@@ -1158,9 +1160,12 @@ internal fun RoomRow(
             val who = when {
                 latest.isFailed -> t("Not sent")
                 latest.isOwn -> t("You")
+                // In a conversation of two the row's name says whose words they are. (Who called
+                // is still said: "Call" has no words of theirs.)
+                room.directWith != null && room.memberCount <= 2u && latest.text != "Call" -> null
                 else -> latest.sender
             }
-            "$who: ${oneLine(latest.text)}"
+            listOfNotNull(who, oneLine(latest.text)).joinToString(": ")
         }
         else -> ""
     }
@@ -1176,7 +1181,7 @@ internal fun RoomRow(
         modifier,
         supporting = preview.ifEmpty { null },
         thirdLine = room.inviter?.userId?.takeIf { invited },
-        leading = Leading.Picture(client, room.id, picture, name),
+        leading = Leading.Picture(client, room.pictureId, picture, name),
         trailing = if (latest == null && !marked) Trailing.None else Trailing.Meta(
             latest?.let { recency(context, it.timestamp.toLong()) },
             // Muted, a call going on in it, and how much waits to be read (a count, or the
@@ -1289,7 +1294,7 @@ private fun RailRoom(
                 .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
                 .indication(pressed, ripple()),
         )
-        Avatar(client, room.id, picture, name, 40.dp)
+        Avatar(client, room.pictureId, picture, name, 40.dp)
         Box(Modifier.align(Alignment.TopEnd)) {
             if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) UnreadDot(t("Marked as unread"), "marked-unread")
         }
@@ -1314,11 +1319,10 @@ private val RAIL_TOUCH = 48.dp
 /**
  * An invitation in the list: its row ([RoomRow]: the room, who sent it and their Matrix ID),
  * which opens it at a touch to see more of it, and under the row's words, where they begin,
- * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" together at the
- * end, the main answer last, and "Decline and ignore" (where who sent it is known; asked once
- * more) at the start of their line where it fits there, else on a line of its own under them
- * ([AnswersWithAside], as the web has it). Reporting the room is a separate choice below,
- * with its own question. Each says which room to a screen reader. At the
+ * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" as buttons
+ * together at the end, the main answer last, each saying which room to a screen reader; and at
+ * the start of their line three dots, with a menu of what else there is: "Decline and ignore"
+ * (where who sent it is known) and "Decline and report", each asked once more. At the
  * accessibility sizes of text "Decline" and "Accept" go one under the other where they do not
  * fit side by side. Accepted, [onJoined]; declined, the row goes with the list. Suspended,
  * accepting is joining, which is refused: said under them, declining still works.
@@ -1342,7 +1346,10 @@ private fun InvitationEntry(
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var ignoring by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     val name = room.name.ifEmpty { t("Unnamed room") }
+    val reporting = remember(client, room.id, name) { mutableStateOf(false) }
+    val reportable = mayDeclineAndReport(room)
     val inviter = room.inviter?.let { it.displayName ?: localpart(it.userId) }
     val suspended = LocalSuspended.current
     val reports = LocalInvitationReports.current
@@ -1372,41 +1379,59 @@ private fun InvitationEntry(
             Modifier.padding(start = Space.l + RowDensity.TwoLine.words, end = Space.l, bottom = Space.s),
             verticalArrangement = Arrangement.spacedBy(Space.xs),
         ) {
-            AnswersWithAside(
-                Modifier.fillMaxWidth(),
-                // As Element's "decline and block", and as in the invitation opened: declined,
-                // and who sent it ignored from then on; asked once more.
-                aside = if (inviter == null) {
-                    null
-                } else {
-                    {
-                        DangerTextButton(
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (inviter != null || reportable) {
+                    // (Its drawing, not its touch's room, in line with the row's words.)
+                    Box(Modifier.offset(x = -Space.m)) {
+                        DrawnButton(
+                            Drawing.More,
+                            t("More about {name}", "name" to name),
+                            onClick = { more = true },
+                            modifier = Modifier.testTag("row-invitation-more"),
                             enabled = !answering,
-                            onClick = { ignoring = true },
-                            modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
-                        ) { Text(t("Decline and ignore")) }
+                        )
+                        DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                            // As Element's "decline and block", and as in the invitation opened:
+                            // declined, and who sent it ignored from then on; asked once more.
+                            if (inviter != null) {
+                                DeclineEntry(t("Decline and ignore"), Drawing.Minus, "row-decline-ignore") {
+                                    more = false
+                                    ignoring = true
+                                }
+                            }
+                            if (reportable) {
+                                DeclineEntry(t("Decline and report"), Drawing.Report, "row-decline-report") {
+                                    more = false
+                                    reporting.value = true
+                                }
+                            }
+                        }
                     }
-                },
-            ) {
+                }
                 FlowRow(
+                    Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterVertically),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // (Not danger: the room can invite again. The way out before the answer.)
-                    TextButton(
+                    // (Side by side beside the dots on a narrow screen, in Dutch too: closer at
+                    // their sides than Material's 24. Not danger: the room can invite again.)
+                    val sides = PaddingValues(horizontal = Space.l)
+                    OutlinedButton(
                         enabled = !answering,
                         onClick = { answer({ client.leaveRoom(room.id) }) },
+                        contentPadding = sides,
                         modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
                     ) { Text(t("Decline")) }
                     Button(
                         enabled = !answering && !suspended,
                         onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
+                        contentPadding = sides,
                         modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
                     ) { Text(t("Accept")) }
                 }
             }
-            DeclineAndReport(client, room, enabled = !answering, row = true)
+            DeclineAndReport(client, room, enabled = !answering, asked = reporting)
             if (suspended) {
                 ErrorText(suspendedWords(), Modifier.testTag("row-invitation-suspended"))
             } else {
@@ -1433,45 +1458,16 @@ private fun InvitationEntry(
     }
 }
 
-/**
- * Answers in one line: [main] at the end, and [aside] (a lesser answer) at the start of the
- * same line where both fit side by side, else on a line of its own under [main], at the start
- * (as the web's wrap-reverse has it): the main answers stay together and in their place.
- */
+/** One of the lesser answers in an invitation's menu: in the error colour, as they take from others or tell on them. */
 @Composable
-private fun AnswersWithAside(
-    modifier: Modifier,
-    aside: (@Composable () -> Unit)?,
-    main: @Composable () -> Unit,
-) {
-    Layout(
-        content = {
-            aside?.invoke()
-            main()
-        },
-        modifier = modifier,
-    ) { children, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val mains = children.last().measure(loose)
-        val asides = children.dropLast(1).firstOrNull()?.measure(loose)
-        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else (asides?.width ?: 0) + mains.width
-        val gap = Space.s.roundToPx()
-        val beside = asides == null || asides.width + gap + mains.width <= width
-        val height = when {
-            asides == null -> mains.height
-            beside -> maxOf(asides.height, mains.height)
-            else -> mains.height + Space.xs.roundToPx() + asides.height
-        }.coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(width, height) {
-            if (beside) {
-                mains.placeRelative(width - mains.width, (height - mains.height) / 2)
-                asides?.placeRelative(0, (height - asides.height) / 2)
-            } else {
-                mains.placeRelative(width - mains.width, 0)
-                asides?.placeRelative(0, mains.height + Space.xs.roundToPx())
-            }
-        }
-    }
+private fun DeclineEntry(text: String, drawing: Drawing, tag: String, onClick: () -> Unit) {
+    val colour = MaterialTheme.colorScheme.error
+    DropdownMenuItem(
+        text = { Text(text, color = colour) },
+        leadingIcon = { Icon(drawing.image, contentDescription = null, tint = colour, modifier = Modifier.size(24.dp)) },
+        onClick = onClick,
+        modifier = Modifier.testTag(tag),
+    )
 }
 
 /** Keeps a [Rooms] for as long as the caller is on screen. */
@@ -1638,7 +1634,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, own: OwnLists, joined: B
             ListRow(
                 name,
                 Modifier.semantics { heading() }.testTag("room-menu-head"),
-                leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+                leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
                 density = RowDensity.OneLine,
                 emphasized = true,
             )

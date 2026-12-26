@@ -21,16 +21,24 @@ private func degrees(_ place: Place) -> String {
     return "\(latitude), \(longitude)"
 }
 
+/// A file, by what it is and its name.
+private func bracketed(_ file: EventBody) -> String? {
+    guard case let .media(kind, _, _, filename, _, _, _, _, _, _, _, voice, _) = file else { return nil }
+    let called = voice ? t("Voice message") : kind == .image ? t("Picture") : kind == .video ? t("Video")
+        : kind == .audio ? t("Sound") : t("File")
+    return "[\(called): \(filename)]"
+}
+
 /// What an event says, in a line of text; nothing for what is not shown in a conversation.
 private func line(_ event: ExportedEvent, _ name: String) -> String? {
     switch event.body {
     case let .text(text, _), let .notice(text, _): return "\(name): \(text)"
     case let .emote(text, _): return "* \(name) \(text)"
-    case let .media(kind, text, _, filename, _, _, _, _, _, _, _, voice, _):
-        let called = voice ? t("Voice message") : kind == .image ? t("Picture") : kind == .video ? t("Video")
-            : kind == .audio ? t("Sound") : t("File")
+    case let .media(_, text, _, filename, _, _, _, _, _, _, _, _, _):
         let words = !text.isEmpty && text != filename ? " \(text)" : ""
-        return "\(name): [\(called): \(filename)]\(words)"
+        return "\(name): \(bracketed(event.body) ?? "")\(words)"
+    case let .gallery(text, _, files):
+        return "\(name): " + (files.compactMap(bracketed) + [text]).filter { !$0.isEmpty }.joined(separator: " ")
     case let .location(_, place, description, senderWasThere):
         let what = description ?? (senderWasThere ? t("Location") : t("Place"))
         return "\(name): [\(what)]" + (place.map { " " + degrees($0) } ?? "")

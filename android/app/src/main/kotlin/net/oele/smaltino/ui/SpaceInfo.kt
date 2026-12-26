@@ -890,7 +890,7 @@ private fun AddRoomPage(client: Client, space: RoomSummary, onAdded: () -> Unit,
                         name,
                         Modifier.testTag("space-add-choice"),
                         supporting = if (room.memberCount == 1uL) t("1 person") else t("{n} people", "n" to room.memberCount),
-                        leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+                        leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
                         onClick = {
                             problem = null
                             chosen = room

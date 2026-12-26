@@ -1175,6 +1175,13 @@ function Conversations({
         </nav>
         {listChips.over}
         {infoOf && (
+          // (A link in its topic is followed here too, out of the space's info.)
+          <MatrixLinks.Provider
+            value={(href) => {
+              setSpaceInfo(undefined);
+              follow(href);
+            }}
+          >
           <SpaceInfo
             key={`info ${infoOf.id}`}
             client={client}
@@ -1188,6 +1195,7 @@ function Conversations({
             onChanged={() => setMade((n) => n + 1)}
             onClose={() => setSpaceInfo(undefined)}
           />
+          </MatrixLinks.Provider>
         )}
         {leavingSpace && (
           <LeaveSpace
@@ -1655,7 +1663,7 @@ function RoomEntry({
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
       {invited ? (
-        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
+        <InvitationAnswers key={room.inviter?.user_id} client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
       ) : (
         <RoomMenu client={client} room={room} pointer={pointer} onLists={onLists} onLeft={onLeft} onSaid={onSaid} />
       )}

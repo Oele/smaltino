@@ -325,6 +325,52 @@ final class RoomHeadTests: RoomTest {
         XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Verified, in the row about him: \(about.label)")
         XCTAssertFalse(verify.exists, "nothing left to ask")
         shot("direct-verified")
+
+        // A check beside his name in the bar.
+        back()
+        let title = app.buttons["room-title"]
+        let checked = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: title)
+        XCTAssertEqual(XCTWaiter().wait(for: [checked], timeout: 30), .completed, "a check in the bar: \(title.label)")
+        shot("verified-in-the-bar")
+
+        // He starts over with a new identity: what is said of that above the box offers to verify
+        // him again, and goes with it.
+        if case .password = try await jan.client.resetIdentity() {
+            try await jan.client.confirmIdentityReset(password: "jan-secret-1")
+        }
+        XCTAssertTrue(element("identity-notice").waitForExistence(timeout: 60), "the notice above the box")
+        // Said in the info too, whose row asks to verify him again, and on the page about him.
+        touch(title, until: element("people-row"), "the info")
+        XCTAssertTrue(element("mark-lost").waitForExistence(timeout: 30), "the changed identity, under the name")
+        XCTAssertEqual(element("mark-lost").label, "Identity changed")
+        XCTAssertFalse(element("mark-verified").exists, "verified no more")
+        XCTAssertTrue(verify.waitForExistence(timeout: 30), "the row to verify him again")
+        XCTAssertTrue(verify.label.contains("Verify again"), verify.label)
+        shot("identity-changed-info")
+        touch(element("direct-person"), until: element("person-name"), "the page about him")
+        XCTAssertTrue(element("person-lost").waitForExistence(timeout: 30), "the changed identity, on the page about him")
+        shot("identity-changed-person")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        back()
+        XCTAssertTrue(app.buttons["identity-verify"].waitForExistence(timeout: 30), "the notice again")
+        app.buttons["identity-verify"].tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to accept").waitForExistence(timeout: 60), "word that jan is asked again")
+        try await eventually("the second request at jan", seconds: 60) {
+            if case .requested = jan.verification { return true }
+            return false
+        }
+        try await jan.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji, again")
+        try await eventually("the emoji at jan, again") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome, again")
+        element("verification-continue").tap()
+        XCTAssertTrue(element("identity-notice").waitForNonExistence(timeout: 60), "the notice gone")
         _ = looking
     }
 

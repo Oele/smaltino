@@ -2,6 +2,7 @@ package net.oele.smaltino.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import net.oele.smaltino.core.RoomSummary
 import kotlin.math.abs
 
 /**
@@ -30,6 +31,14 @@ private val DARK = listOf(
     Hue(Color(0xFFFFB980), Color(0xFF4A2508)),
     Hue(Color(0xFF7FD9EC), Color(0xFF0D3A45)),
 )
+
+/**
+ * Whose colour the letter of a room's picture has: the other person's in a conversation of two
+ * (or who invites to one), so that they have one colour in the list, over the conversation, by
+ * their messages and on the page about them; else the room's own.
+ */
+val RoomSummary.pictureId: String
+    get() = directWith ?: inviter?.userId?.takeIf { isDirect } ?: id
 
 /** The colour of `id`. The same number as the web client works out, from the same letters. */
 @Composable

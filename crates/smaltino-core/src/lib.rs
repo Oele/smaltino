@@ -164,8 +164,8 @@ pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, 
 pub use status::Status;
 pub use stickers::{
     Bringing, Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks,
-    ImagePack, LinkedPacks, PackDetails, PackImage, PackUse, ServerEmoji, ServerEmojiGroup,
-    ServerEmojiList, SignalPack, SignalSticker,
+    ImagePack, LinkedPacks, NotTaken, PackDetails, PackImage, PackUse, ServerEmoji,
+    ServerEmojiGroup, ServerEmojiList, SignalPack, SignalSticker,
 };
 pub use stopper::Stopper;
 pub use subscription::{Callback, Subscription};
@@ -174,7 +174,8 @@ pub use theme_choice::ThemeChoice;
 pub use threads::{MessageVersion, RoomThread};
 pub use timeline::{
     Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
-    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem, first_link_written,
+    SendState, Shield, SmallPicture, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    first_link_written,
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;

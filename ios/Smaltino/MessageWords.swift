@@ -28,6 +28,8 @@ import SwiftUI
 /// words.
 struct MessageWords: View {
     let of: EventBody
+    /// Whether the message is for everyone in the room: "@room" in it is a mention then.
+    var namesRoom = false
     let session: Session
     let people: RoomPeople
     let shown: Set<Int>
@@ -57,7 +59,7 @@ struct MessageWords: View {
     var body: some View {
         let set = ChatSet(Typefaces.shared.chat, body: grown)
         let drawn = set.size
-        let parts = formatted(of, people: people.byId, me: people.me, shown: shown, size: drawn)
+        let parts = formatted(of, people: people.byId, me: people.me, shown: shown, size: drawn, namesRoom: namesRoom)
         // The code among the words that copies itself (`codeScheme`): VoiceOver offers an
         // action for each piece among the message's, as a touch on it copies it. Named "Copy
         // code" where there is one; of several, or beside a block of code (whose button, and

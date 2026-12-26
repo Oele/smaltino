@@ -80,7 +80,7 @@ class PlainWordsTest : AppTest() {
         }
         val bytes = picture()
         fun sayPicture(filename: String, caption: String, html: String?) {
-            val url = runBlocking { jop.uploadForPack("image/png", bytes) }
+            val url = runBlocking { jop.uploadForPack("picture", bytes).url }
             val info = JSONObject().put("mimetype", "image/png").put("size", bytes.size).put("w", 64).put("h", 48)
             say(content("m.image", caption, html).put("filename", filename).put("url", url).put("info", info))
         }

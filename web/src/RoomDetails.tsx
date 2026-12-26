@@ -10,6 +10,7 @@ import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, fileTitle, localpart, monthOf, oneLine } from "./format";
 import { copyWhenReady } from "./clipboard";
+import { pictureId } from "./hue";
 import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
@@ -20,7 +21,9 @@ import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
+import { LostMark, useLostVerification } from "./LostVerification";
 import { LoadingInline, LoadingRows } from "./Loading";
+import { MessageText } from "./MessageText";
 import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, ReportRoomDialog, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
@@ -178,6 +181,7 @@ export function RoomInfoPanel({
   // under the name, where a room has its address, and a row to them.
   const other = room.is_direct ? (room.direct_with ?? undefined) : undefined;
   const otherMember = other ? details?.members.find((m) => m.user_id === other) : undefined;
+  const lost = useLostVerification(client, room.id, other);
   const under = other ?? details?.address ?? undefined;
   // Whether it is among the favourites: as chosen here, until the list says the same.
   const [favouriteNow, setFavouriteNow] = useState<boolean>();
@@ -282,7 +286,7 @@ export function RoomInfoPanel({
           {/* As on Android: the picture with the way to change it, the name and topic, and
               under them Edit, Invite and Copy link. */}
           <div className="room-info-head">
-            <OwnPicture client={client} id={room.id} url={room.avatar_url} name={name} />
+            <OwnPicture client={client} id={pictureId(room)} url={room.avatar_url} name={name} />
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
             {/* The address the room goes by, under its name, as Element X has it (in a
@@ -325,11 +329,13 @@ export function RoomInfoPanel({
                 </span>
               )}
               {/* In a conversation of two, whether the other person is verified, as Element X's
-                  profile has it under their name. */}
-              {otherMember?.verified && (
+                  profile has it under their name; or that they were, until an identity changed. */}
+              {otherMember?.verified ? (
                 <span className="mark good">
                   <Icon name="verified" /> {t("Verified")}
                 </span>
+              ) : (
+                lost && <LostMark change={lost} />
               )}
             </span>
           </div>
@@ -374,7 +380,7 @@ export function RoomInfoPanel({
                 here, compared in a dialog of its own (Security.tsx), as from their page. */}
             {other && otherMember?.verified === false && otherMember.membership === "joined" && (
               <ListRow
-                headline={verifying ? t("Asking…") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
+                headline={verifying ? t("Asking…") : lost ? t("Verify again") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
                 leading={{ icon: "unverified" }}
                 disabled={verifying}
                 onClick={() => {
@@ -735,8 +741,14 @@ export function FoldedTopic({ topic }: { topic: string }) {
   }, [topic, unfolded]);
   return (
     <>
-      <p ref={shown} className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}>
-        {topic}
+      {/* The addresses in it are links, as in a message: each shows where it leads. (The keys
+          can reach one below the fold: then all of it is shown.) */}
+      <p
+        ref={shown}
+        className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}
+        onFocus={(e) => long && e.target.matches(":focus-visible") && setUnfolded(true)}
+      >
+        <MessageText text={topic} />
       </p>
       {long && (
         <button type="button" className="link room-info-topic-fold" aria-expanded={unfolded} onClick={() => setUnfolded((now) => !now)}>
@@ -909,6 +921,7 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
         eventId: file.event_id,
         body,
         label: fileTitle(body, file.words),
+        caption: body.text ? fileTitle(body, file.words) : undefined,
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),

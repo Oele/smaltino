@@ -253,7 +253,7 @@ final class PictureFeedbackTests: FurnitureTest {
         }
         _ = try await sendPicture(edges, named: "edges.png", size: (1600, 64), by: mine, to: roomId)
         _ = try await sendPicture(edges, named: "unsized.png", size: nil, by: mine, to: roomId)
-        _ = try await sendPicture(pngOf(.orange, width: 120, height: 80), named: "normal.png", size: (120, 80), by: mine, to: roomId)
+        _ = try await sendPicture(pngOf(.orange, width: 600, height: 400), named: "normal.png", size: (600, 400), by: mine, to: roomId)
 
         signIn(lab, me, "uma-secret-1")
         touch(app.buttons["room \(room)"], until: media.firstMatch, "the conversation, its pictures")
@@ -278,6 +278,45 @@ final class PictureFeedbackTests: FurnitureTest {
         let holding = try XCTUnwrap(message(holding: photo), "the photo's message")
         XCTAssertLessThan(abs(holding.frame.maxY - photo.frame.maxY), 3, "the photo's time on it: \(holding.frame), \(photo.frame)")
         shot("picture-panoramic")
+    }
+
+    /// One picture of a few dots is drawn no larger than it is, with its time under it. Several
+    /// files sent as one message (MSC4274) show as each does alone, and by itself each says who
+    /// sent it and what was said with them.
+    func testSmallPicturesAndFilesSentTogether() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ula\(run)"
+        let mine = try await lab.register(me, "ula-secret-1", signedIn: true)
+        let room = "Harbour \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        _ = try await sendPicture(pngOf(.orange, width: 64, height: 48), named: "dots.png", size: (64, 48), by: mine, to: roomId)
+        let bytes = pngOf(.blue, width: 600, height: 400)
+        let address = try await upload(bytes, named: "morning.png", by: mine)
+        let info: [String: Any] = ["mimetype": "image/png", "size": bytes.count, "w": 600, "h": 400]
+        try await mine.sendEvent("m.room.message", [
+            "msgtype": "dm.filament.gallery", "body": "the harbour",
+            "itemtypes": [
+                ["itemtype": "m.image", "body": "morning.png", "url": address, "info": info],
+                ["itemtype": "m.file", "body": "tides.pdf", "url": address, "info": ["size": 25_000]],
+            ],
+        ], to: roomId)
+
+        signIn(lab, me, "ula-secret-1")
+        touch(app.buttons["room \(room)"], until: media.firstMatch, "the conversation, its pictures")
+        try await eventually("two pictures and a file") { media.count == 3 }
+        func shown(_ name: String) -> XCUIElement { media.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch }
+        let dots = shown("dots.png")
+        try await eventually("the small one as wide as it is") { abs(dots.frame.width - 64) < 2 && abs(dots.frame.height - 48) < 2 }
+        try timeUnder(dots, "the small picture")
+        XCTAssertTrue(shown("tides.pdf").label.contains("PDF · 25 kB"), shown("tides.pdf").label)
+        shot("gallery")
+        touch(shown("morning.png"), until: element("picture-alone"), "the first of them by itself")
+        XCTAssertTrue(element("picture-from").label.contains(me), "who sent it: \(element("picture-from").label)")
+        XCTAssertEqual(element("picture-caption").label, "the harbour")
+        shot("gallery-alone")
+        element("picture-close").tap()
+        XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "back in the conversation")
     }
 
     // MARK: Helpers

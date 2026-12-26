@@ -101,6 +101,12 @@ fun SharedMark(by: Person, colour: Color) {
     )
 }
 
+/** A message the room keeps pinned, beside its time, in the time's colour. */
+@Composable
+fun PinMark(colour: Color) {
+    Icon(Drawing.Pin.image, contentDescription = t("Pinned"), tint = colour, modifier = Modifier.size(14.dp).testTag("pin-mark"))
+}
+
 /** Who shared a message with the user, at the top of what can be done with it, as [ShieldWhy]. */
 @Composable
 fun SharedWhy(by: Person) {
@@ -113,13 +119,9 @@ fun SharedWhy(by: Person) {
     }
 }
 
-/**
- * Someone in the room whose identity changed, as Element X tells it above the box: the
- * first of them, and what to do about it. For someone the user had verified it is a
- * verification that no longer holds, which is withdrawn; anyone else is taken note of.
- */
+/** The people in a room whose identity changed, kept up to date while this is shown. */
 @Composable
-fun IdentityNotice(client: Client, roomId: String) {
+private fun identityChanges(client: Client, roomId: String): List<IdentityChange> {
     val changes = remember(client, roomId) { MutableStateFlow<List<IdentityChange>>(emptyList()) }
     DisposableEffect(client, roomId) {
         val subscription = try {
@@ -135,6 +137,26 @@ fun IdentityNotice(client: Client, roomId: String) {
         onDispose { subscription?.cancel() }
     }
     val changed by changes.collectAsStateWithLifecycle()
+    return changed
+}
+
+/**
+ * Someone whom the user had verified and whose verification no longer holds, as their identity
+ * changed since, or the user's own; null where there is nothing to say. What is said of them on
+ * the page about them and in the info of the conversation with them.
+ */
+@Composable
+internal fun lostVerification(client: Client, roomId: String, userId: String): IdentityChange? =
+    identityChanges(client, roomId).find { it.wasVerified && it.person.userId == userId }
+
+/**
+ * Someone in the room whose identity changed, as Element X tells it above the box: the
+ * first of them, and what to do about it. For someone the user had verified it is a
+ * verification that no longer holds, which is withdrawn; anyone else is taken note of.
+ */
+@Composable
+fun IdentityNotice(client: Client, roomId: String) {
+    val changed = identityChanges(client, roomId)
     // (A band: it opens out as an identity changes, and folds away once that is settled.)
     BandOf(changed.firstOrNull()) { first -> IdentityChanged(client, first) }
 }
@@ -148,18 +170,18 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
     val scope = rememberCoroutineScope()
     // (Not where it is the user's own identity that is new: nobody else did anything.)
     val serious = first.wasVerified && !first.ownIsNew
-    val settle = {
+    val onVerifying = LocalPersonWays.current?.onVerifying
+    fun settle(how: suspend () -> Unit) {
         busy = true
         problem = null
         scope.launch {
             try {
-                if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId)
+                how()
             } catch (e: ClientException) {
                 problem = e.message
             }
             busy = false
         }
-        Unit
     }
     // Wrong now where they had been verified; else something to know.
     Banner(
@@ -176,8 +198,27 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
             else -> t("{name}'s identity has changed.", "name" to name)
         },
         icon = Drawing.Unverified,
-        actions = listOf(
-            BannerAction(if (serious) t("Withdraw verification") else t("OK"), settle, main = true, enabled = !busy, tag = "identity-settle"),
+        actions = listOfNotNull(
+            BannerAction(
+                if (serious) t("Withdraw verification") else t("OK"),
+                { settle { if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId) } },
+                main = !first.wasVerified,
+                enabled = !busy,
+                tag = "identity-settle",
+            ),
+            // (What follows is on the account's screen, as from their page; verified, the notice goes.)
+            BannerAction(
+                t("Verify again"),
+                {
+                    settle {
+                        client.requestVerificationOfPerson(first.person.userId)
+                        onVerifying?.invoke()
+                    }
+                },
+                main = true,
+                enabled = !busy,
+                tag = "identity-verify",
+            ).takeIf { first.wasVerified },
         ),
         problem = problem,
     )

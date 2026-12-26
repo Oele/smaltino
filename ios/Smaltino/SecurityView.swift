@@ -407,7 +407,9 @@ struct ComparisonView: View {
             LoadingInline(words: party.map { t("Waiting for {name}'s device…", ["name": $0.name]) } ?? t("Waiting for your other device…"), inset: false)
             cancel
         case .starting:
-            LoadingInline(words: t("Getting ready to compare…"), inset: false)
+            // (The other side may have to begin: Element X asks for that once more after accepting.)
+            LoadingInline(words: party.map { t("Waiting for {name}. Their app may ask them to start comparing first.", ["name": $0.name]) }
+                          ?? t("Waiting for your other device. It may ask you to start comparing first."), inset: false)
             cancel
         case let .comparing(emoji, numbers):
             Text(party.map { t("Do you and {name} see these, in the same order? Compare over a call, or in person.", ["name": $0.name]) }
@@ -416,10 +418,10 @@ struct ComparisonView: View {
             if emoji.isEmpty {
                 Secret(text: numbers.map(String.init).joined(separator: " · "))
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: Space.m)], spacing: Space.m) {
+                EmojiLines {
                     ForEach(Array(emoji.enumerated()), id: \.offset) { _, one in
                         VStack(spacing: Space.xs) {
-                            Text(one.symbol).font(.emoji(drawnAt: 34))
+                            Text(one.symbol).font(.emoji(drawnAt: 44))
                             Text(one.description).font(.bodySmall).multilineTextAlignment(.center)
                         }
                         .accessibilityElement(children: .combine)
@@ -439,6 +441,7 @@ struct ComparisonView: View {
         case .confirmed:
             Text(party.map { t("Waiting for {name} to confirm on their side…", ["name": $0.name]) }
                  ?? t("Waiting for you to confirm on the other device…"))
+            cancel
         case .done:
             Text(party.map { t("Done: you and {name} have verified each other.", ["name": $0.name]) }
                  ?? t("Done: the two devices have verified each other."))
@@ -473,6 +476,39 @@ struct ComparisonView: View {
         }
         return t("A verified device of your account offers to verify this one: {device} ({id}). Accept if you asked for that there just now.",
                  ["device": deviceName ?? "unnamed", "id": deviceId])
+    }
+}
+
+/// The seven emoji to compare: four and three under them, in the middle, each a quarter of the
+/// line; fewer to a line where the name of one is wider than that, on a narrow screen or in
+/// large text.
+private struct EmojiLines: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 4 * widest(subviews), height: 0)).width
+        let lines = lines(subviews, within: width)
+        return CGSize(width: width, height: lines.map { height($0) }.reduce(0, +) + Space.m * CGFloat(max(lines.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let lines = lines(subviews, within: bounds.width)
+        let share = bounds.width / CGFloat(lines.first?.count ?? 1)
+        var y = bounds.minY
+        for line in lines {
+            var x = bounds.midX - share * CGFloat(line.count - 1) / 2
+            for one in line {
+                one.place(at: CGPoint(x: x, y: y), anchor: .top, proposal: .unspecified)
+                x += share
+            }
+            y += height(line) + Space.m
+        }
+    }
+
+    private func widest(_ subviews: Subviews) -> CGFloat { subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0 }
+    private func height(_ line: Subviews) -> CGFloat { line.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0 }
+
+    private func lines(_ subviews: Subviews, within width: CGFloat) -> [Subviews] {
+        let each = max(1, Int(min(4, width / max(1, widest(subviews)))))
+        return stride(from: 0, to: subviews.count, by: each).map { subviews[$0..<min($0 + each, subviews.count)] }
     }
 }
 

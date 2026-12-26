@@ -131,7 +131,7 @@ fun ChooseRooms(
                         ListRow(
                             name,
                             Modifier.outset().testTag("choose-room"),
-                            leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+                            leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
                             trailing = Trailing.Check(room.id in chosen) { on -> chosen = if (on) chosen + room.id else chosen - room.id },
                             density = RowDensity.Compact,
                         )
@@ -230,7 +230,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
             LazyColumn(Modifier.semantics { contentDescription = title }) {
                 items(sending.rooms, key = { it.id }) { room ->
                     val name = nameOf(room)
-                    val picture = Leading.Picture(client, room.id, room.avatarUrl, name)
+                    val picture = Leading.Picture(client, room.pictureId, room.avatarUrl, name)
                     val outcome = sending.outcomes[room.id]
                     val progress = sending.sentFiles[room.id]?.let { sent ->
                         t("{sent} of {total} files sent", "sent" to sent, "total" to sending.files)

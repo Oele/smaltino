@@ -29,7 +29,7 @@ func shieldMeaning(_ shield: Shield) -> String {
 extension TimelineItem {
     /// The warning about who sent it, where it is a message that carries one.
     var shield: Shield? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shield, _, _, _, _, _, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, shield, _, _, _, _, _, _) = self else { return nil }
         return shield
     }
 }
@@ -96,8 +96,8 @@ final class IdentityChangesHeard: IdentityChangesListener, @unchecked Sendable {
     func onUpdate(changed: [IdentityChange]) { heard(changed) }
 }
 
-/// The people in a room whose identity changed, kept up to date while its conversation is
-/// on screen.
+/// The people in a room whose identity changed, kept up to date while its conversation, its
+/// info or the page about one of them is on screen.
 @Observable @MainActor
 final class IdentityChanges {
     private(set) var changed: [IdentityChange] = []
@@ -110,9 +110,29 @@ final class IdentityChanges {
         })
     }
 
+    /// (Forgotten too: opened again, nothing is said of whom it was settled with meanwhile.)
     func close() {
         heard?.cancel()
         heard = nil
+        changed = []
+    }
+
+    /// Someone whom the user had verified and whose verification no longer holds, as their
+    /// identity changed since, or the user's own; nil where there is nothing to say.
+    func lost(_ userId: String?) -> IdentityChange? {
+        changed.first { $0.wasVerified && $0.person.userId == userId }
+    }
+}
+
+/// The mark of a verification that no longer holds, under someone's name: in the error colour,
+/// unless it is the user who has a new identity.
+struct LostMark: View {
+    let change: IdentityChange
+    let id: String
+
+    var body: some View {
+        RoomMark(words: change.ownIsNew ? t("No longer verified") : t("Identity changed"), symbol: "exclamationmark.shield",
+                 id: id, wrong: !change.ownIsNew)
     }
 }
 
@@ -127,6 +147,8 @@ struct IdentityBar: View {
     @State private var changes = IdentityChanges()
     @State private var busy = false
     @State private var problem: String?
+    /// Whether they were asked to verify again from here, and the comparing is followed.
+    @State private var verifying = false
 
     var body: some View {
         // (It comes and goes as a bar does, `BarOf`: up from behind the box, and back.)
@@ -135,6 +157,14 @@ struct IdentityBar: View {
             .onDisappear { changes.close() }
             // (What went wrong with one is not said of the next.)
             .onChange(of: changes.changed.first?.person.userId) { problem = nil }
+            // The comparing of emoji, as the security screen has it, for as long as it goes on
+            // (as from their page, PersonPage.swift).
+            .sheet(isPresented: Binding(get: { verifying && session.verification != .idle }, set: { if !$0 { verifying = false } })) {
+                SecurityView(session: session)
+            }
+            .onChange(of: session.verification) { before, now in
+                if now == .idle && before != .idle { verifying = false }
+            }
     }
 
     private func notice(_ first: IdentityChange) -> some View {
@@ -152,23 +182,37 @@ struct IdentityBar: View {
                           : first.ownIsNew ? t("You have a new identity, so {name} is no longer verified.", ["name": name])
                           : t("{name}'s identity has changed.", ["name": name]),
                       symbol: "exclamationmark.shield", busy: busy, problem: problem, id: "identity-notice", wordsId: "identity-words",
-                      actions: [BannerAction(title: serious ? t("Withdraw verification") : t("OK"), id: "identity-settle", main: true) {
-                          settle(first)
-                      }])
+                      actions: actions(first, serious: serious))
             // (Its ground reaches down to the box's, with no strip of the conversation between them.)
             .background(tone.ground, ignoresSafeAreaEdges: .bottom)
     }
 
-    private func settle(_ first: IdentityChange) {
+    private func actions(_ first: IdentityChange, serious: Bool) -> [BannerAction] {
+        let client = session.client
+        let who = first.person.userId
+        guard first.wasVerified else {
+            return [BannerAction(title: t("OK"), id: "identity-settle", main: true) { settle { try await client.acceptIdentity(userId: who) } }]
+        }
+        return [
+            BannerAction(title: serious ? t("Withdraw verification") : t("OK"), id: "identity-settle") {
+                settle { try await client.withdrawVerification(userId: who) }
+            },
+            // (Verified, the notice goes.)
+            BannerAction(title: t("Verify again"), id: "identity-verify", main: true) {
+                settle {
+                    try await client.requestVerificationOfPerson(userId: who)
+                    verifying = true
+                }
+            },
+        ]
+    }
+
+    private func settle(_ how: @escaping @MainActor () async throws -> Void) {
         busy = true
         problem = nil
         Task {
             do {
-                if first.wasVerified {
-                    try await session.client.withdrawVerification(userId: first.person.userId)
-                } else {
-                    try await session.client.acceptIdentity(userId: first.person.userId)
-                }
+                try await how()
             } catch {
                 problem = said(error)
             }

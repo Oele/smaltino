@@ -232,7 +232,7 @@ class ActionsLookTest : AppTest() {
         runBlocking { talk.sendFile(Attachment("glaze.png", "image/png", square(190, 80, 30), 96u, 96u, null, null, null, null)) }
         // Her room's own stickers, which she offers in every room.
         runBlocking {
-            mine.addToPack(kiln, "", "cone", "image/png", square(240, 200, 60), 96u, 96u, PackUse.STICKER)
+            mine.addToPack(kiln, "", "cone", square(240, 200, 60), PackUse.STICKER)
             mine.setPackEverywhere(kiln, "", true)
         }
         // (With the server before ada says anything: it is sent after its upload, and what ada
@@ -308,6 +308,7 @@ class ActionsLookTest : AppTest() {
         waitFor("what ada said", hasText("The kiln is at 1200 degrees"))
         app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
         waitFor("what can be done with it", hasText(t("Reply")))
+        waitFor("which message it is about", hasTestTag("actions-about") and hasText("The kiln is at 1200 degrees"))
         waitFor("to the end of it", hasText(t("Delete")))
         expandSheet()
         still("message-actions")

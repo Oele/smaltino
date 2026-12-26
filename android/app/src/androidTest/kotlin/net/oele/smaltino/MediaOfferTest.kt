@@ -106,7 +106,7 @@ class MediaOfferTest : AppTest() {
         }
         val bytes = cobalt()
         for ((at, picture) in pictures.withIndex()) {
-            val url = runBlocking { bea.uploadForPack("image/png", bytes) }
+            val url = runBlocking { bea.uploadForPack("picture", bytes).url }
             send(
                 "PUT",
                 "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/picture-$at-$run",

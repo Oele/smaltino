@@ -9,13 +9,13 @@ extension TimelineItem {
     /// Whether this is a change of the room that goes into one line with others: the core's word,
     /// which leaves out what is not to be missed (someone removed or banned, the room encrypted).
     fileprivate var folds: Bool {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, folds) = self else { return false }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, folds) = self else { return false }
         return folds
     }
 
     /// What a change is remembered by, whichever run it is in.
     fileprivate var change: String {
-        guard case let .event(id, eventId, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = self else { return id }
+        guard case let .event(id, eventId, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = self else { return id }
         return eventId ?? id
     }
 }

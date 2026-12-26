@@ -5,7 +5,7 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
-import { dayOf, localpart, narration } from "./format";
+import { dateOf, dayOf, localpart, narration } from "./format";
 import { degrees } from "./map";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -16,7 +16,7 @@ import { TextInput } from "./TextInput";
 
 /** A moment as it is written in an export: date and time of day, here. */
 function stamp(timestamp: number): string {
-  const at = new Date(timestamp);
+  const at = dateOf(timestamp);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
 }
@@ -49,6 +49,8 @@ function said(event: ExportedEvent, name: string): string | undefined {
       const words = body.text && body.text !== body.filename ? ` ${body.text}` : "";
       return `${name}: [${mediaName(body)}: ${body.filename}]${words}`;
     }
+    case "gallery":
+      return `${name}: ${[...body.files.flatMap((file) => (file.type === "media" ? [`[${mediaName(file)}: ${file.filename}]`] : [])), body.text].filter(Boolean).join(" ")}`;
     case "location": {
       const what = body.description ?? (body.sender_was_there ? t("Location") : t("Place"));
       return `${name}: [${what}]${body.place ? ` ${degrees(body.place.latitude, body.place.longitude)}` : ""}`;

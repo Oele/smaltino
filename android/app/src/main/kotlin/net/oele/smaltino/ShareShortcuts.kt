@@ -32,6 +32,7 @@ import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.ui.Pictures
 import net.oele.smaltino.ui.hueOf
+import net.oele.smaltino.ui.pictureId
 import net.oele.smaltino.ui.initial
 
 /**
@@ -59,7 +60,7 @@ class ShareShortcuts(private val context: Context, private val account: Account,
     private lateinit var scope: CoroutineScope
     private var fetching: Job? = null
 
-    private data class Target(val room: String, val name: String, val picture: String?)
+    private data class Target(val room: String, val name: String, val picture: String?, val colour: String)
 
     /** Follows, for as long as [scope] lasts, which conversations there are, and whether they may be shown. */
     internal fun start(scope: CoroutineScope) {
@@ -111,7 +112,7 @@ class ShareShortcuts(private val context: Context, private val account: Account,
             .filter { it.membership == Membership.JOINED && !it.isSpace && !it.isLowPriority && it.replacedBy == null }
             .filter { it.name.isNotBlank() && !MATRIX_ID.containsMatchIn(it.name) }
             .take(MOST)
-            .map { Target(it.id, it.name.trim().take(LONGEST), it.avatarUrl) }
+            .map { Target(it.id, it.name.trim().take(LONGEST), it.avatarUrl, it.pictureId) }
             .toList()
         // (The same ones in another order stay as they are: Android counts how often an app that
         // is not in front changes them, and puts them in an order of its own.)
@@ -204,7 +205,7 @@ class ShareShortcuts(private val context: Context, private val account: Account,
     private fun drawn(target: Target, picture: Bitmap?): Icon {
         val side = (108 * context.resources.displayMetrics.density).toInt()
         val middle = side * 72f / 108
-        val hue = hueOf(target.room, dark = false)
+        val hue = hueOf(target.colour, dark = false)
         val icon = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(icon)
         canvas.drawColor(hue.ground.toArgb())

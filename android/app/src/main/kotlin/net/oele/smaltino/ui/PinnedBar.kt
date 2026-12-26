@@ -44,7 +44,8 @@ fun pinsToShow(pins: Pins?): List<IndexedValue<Pinned>> =
  * again after the oldest ([step] counts the touches); and the way to the list of them all. One
  * that cannot be shown (an ignored person's, or one that cannot be fetched) is passed over: the
  * list has it, for those who may unpin it. What is shown of a message is the core's line of
- * it, as in the list: what its writer hid stays hidden.
+ * it, as in the list: what its writer hid stays hidden. On a low window (a device held
+ * sideways) it is one line: there is little room for the messages.
  */
 @Composable
 fun PinnedBar(pins: Pins, step: Int, onOpen: (String) -> Unit, onViewAll: () -> Unit) {
@@ -69,7 +70,8 @@ fun PinnedBar(pins: Pins, step: Int, onOpen: (String) -> Unit, onViewAll: () -> 
                 horizontalArrangement = Arrangement.spacedBy(Space.m),
             ) {
                 Icon(Drawing.Pin.image, contentDescription = null, tint = colours.action, modifier = Modifier.size(PIN))
-                Column {
+                val low = lowWindow() && !largeText
+                val about: @Composable () -> Unit = {
                     Text(
                         if (count == 1) t("1 pinned message") else t("Pinned message {n} of {total}", "n" to at + 1, "total" to count),
                         style = MaterialTheme.typography.labelLarge,
@@ -83,6 +85,7 @@ fun PinnedBar(pins: Pins, step: Int, onOpen: (String) -> Unit, onViewAll: () -> 
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (low) Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) { about() } else Column { about() }
             }
         },
         control = {

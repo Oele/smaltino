@@ -73,6 +73,11 @@ read_by: Array<Reader>,
  */
 highlighted: boolean, 
 /**
+ * Whether the message is for everyone in the room (`room` in its `m.mentions`): then
+ * the "@room" in it is a mention, as a person's name is, and else only words.
+ */
+names_room: boolean, 
+/**
  * The animation the message asks for, if any: played over the conversation when
  * it arrives while that is open, or is sent from there.
  */

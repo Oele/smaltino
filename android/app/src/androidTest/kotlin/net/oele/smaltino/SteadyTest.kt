@@ -113,7 +113,7 @@ class SteadyTest : AppTest() {
         val rik = register("rik$run", "rik-secret-1")
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
-        val picture = runBlocking { sem.uploadForPack("image/png", cobalt()) }
+        val picture = runBlocking { sem.uploadForPack("picture", cobalt()).url }
         // The preview of this test's page alone: of two rules that match, the proxy applies
         // the one added first, and LinkTest and ConversationLookTest answer for pages of
         // their own, which may be asked for through the same proxy at the same time.

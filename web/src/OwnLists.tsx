@@ -8,6 +8,7 @@ import { ConfirmDialog, Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { ErrorText, errorWords } from "./ErrorText";
 import { t } from "./i18n";
+import { pictureId } from "./hue";
 import { IconButton } from "./Icon";
 import { ALL_CONVERSATIONS, useScopedRooms } from "./known-rooms";
 import { ListRow } from "./ListRow";
@@ -264,7 +265,7 @@ function EditList({ client, list, begun = [], onRenamed, onDone, onClose }: {
           <ListRow
             density="compact"
             headline={nameOf(r)}
-            leading={{ avatar: { client, id: r.id, url: r.avatar_url, name: nameOf(r) } }}
+            leading={{ avatar: { client, id: pictureId(r), url: r.avatar_url, name: nameOf(r) } }}
             trailing={{ check: { checked: ticked(r.id), onChange: (on) => tick(r.id, on), label: nameOf(r) } }}
           />
         </li>

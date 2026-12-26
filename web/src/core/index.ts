@@ -159,6 +159,7 @@ export type { MediaKind } from "./generated/MediaKind";
 export type { Reaction } from "./generated/Reaction";
 export type { Reader } from "./generated/Reader";
 export type { ReplyPreview } from "./generated/ReplyPreview";
+export type { SmallPicture } from "./generated/SmallPicture";
 export type { ForwardedFrom } from "./generated/ForwardedFrom";
 export type { Banned } from "./generated/Banned";
 export type { Member } from "./generated/Member";
@@ -649,6 +650,14 @@ export class Timeline {
 
   markAsRead(): Promise<void> {
     return this.call("markAsRead");
+  }
+
+  /**
+   * Whether the reader has the end of the conversation before them, the page in front: nothing
+   * that comes in then is marked as new.
+   */
+  watching(watching: boolean): Promise<void> {
+    return this.call("watching", [watching]);
   }
 
   /**
@@ -1628,24 +1637,23 @@ export class Client {
     return this.telling("bringSignalPack", [roomId, title, link], onProgress, left);
   }
 
-  /** Uploads a picture into a pack of a room; resolves to the name it got there. */
-  addToPack(
-    roomId: string,
-    key: string,
-    picture: { name: string; mime: string; bytes: Uint8Array; width?: number; height?: number },
-    usage: PackUse = "both",
-  ): Promise<string> {
-    return this.call("addToPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height, usage], [picture.bytes.buffer]);
+  /**
+   * Uploads a picture into a pack of a room; resolves to the name it got there. The core makes a
+   * large one smaller; one that cannot go into a pack fails as `PictureRefused`, in words that
+   * name it.
+   */
+  addToPack(roomId: string, key: string, picture: EmojiFile, usage: PackUse = "both"): Promise<string> {
+    return this.call("addToPack", [roomId, key, picture.name, picture.bytes, usage], [picture.bytes.buffer]);
   }
 
-  /** Uploads a picture into a pack of a room, beside those that are there: a name that is taken gets a number. Resolves to the name it got. */
-  fillPack(roomId: string, key: string, picture: { name: string; mime: string; bytes: Uint8Array; width?: number; height?: number }): Promise<string> {
-    return this.call("fillPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height], [picture.bytes.buffer]);
+  /** As `addToPack`, beside the pictures that are there: a name that is taken gets a number. Resolves to the name it got. */
+  fillPack(roomId: string, key: string, picture: EmojiFile): Promise<string> {
+    return this.call("fillPack", [roomId, key, picture.name, picture.bytes], [picture.bytes.buffer]);
   }
 
-  /** Uploads a picture, for a pack; resolves to its `mxc://` address. */
-  uploadForPack(mime: string, bytes: Uint8Array): Promise<string> {
-    return this.call("uploadForPack", [mime, bytes], [bytes.buffer]);
+  /** Uploads a picture, for a pack; resolves to what the pack is to hold of it (`putInOwnPack`). Made smaller or refused as by `addToPack`. */
+  uploadForPack(picture: EmojiFile): Promise<PackImage> {
+    return this.call("uploadForPack", [picture.name, picture.bytes], [picture.bytes.buffer]);
   }
 
   /**

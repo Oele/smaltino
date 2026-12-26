@@ -74,9 +74,14 @@ struct RoomMedia: Identifiable {
     let eventId: String?
     let shown: Alone
     let name: String
+    /// What was said under it, or else under all that were sent with it (`together`).
+    let caption: String?
+    /// Whether it is all that its message holds: only that can be forwarded from here.
+    let alone: Bool
 
     @MainActor
-    init?(id: String, eventId: String? = nil, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
+    init?(id: String, eventId: String? = nil, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool,
+          requested: Bool = false, alone: Bool = true, together: String? = nil) {
         // (Not an SVG drawing that could not be drawn: a file here, Svg.swift.)
         guard case let .media(kind, caption, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
               kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
@@ -85,6 +90,8 @@ struct RoomMedia: Identifiable {
         self.eventId = eventId
         shown = .media(body, sender: sender, sent: sent)
         name = words.map(oneLine) ?? (caption.isEmpty ? filename : caption)
+        self.caption = caption.isEmpty ? together : name
+        self.alone = alone
     }
 
     /// Its message in `conversation`, for as long as that holds the very file that is looked at:
@@ -127,7 +134,7 @@ struct RoomMediaViewer: View {
         if let index = items.firstIndex(where: { $0.id == (selected ?? initial) }) {
             let item = items[index]
             let previous = move(to: index - 1), next = move(to: index + 1)
-            PictureAlone(session: session, shown: item.shown, name: item.name, backTo: backTo,
+            PictureAlone(session: session, shown: item.shown, name: item.name, caption: item.caption, backTo: backTo,
                          previous: previous, next: next, opens: inRoom && item.eventId != nil,
                          forward: mayForward(item) ? { forwarding = item } : nil,
                          showMessage: inRoom && showInConversation != nil && item.eventId != nil ? {
@@ -156,7 +163,7 @@ struct RoomMediaViewer: View {
     private var inRoom: Bool { roomId.map { session.watch($0).room?.membership == .joined } ?? false }
 
     private func mayForward(_ item: RoomMedia) -> Bool {
-        inRoom && item.eventId != nil && session.account != .suspended && !destinations(session.rooms, here: roomId).isEmpty
+        inRoom && item.alone && item.eventId != nil && session.account != .suspended && !destinations(session.rooms, here: roomId).isEmpty
     }
 
     /// (At either end the way on is dimmed, not gone: VoiceOver keeps its place on it.)
@@ -281,8 +288,9 @@ extension EnvironmentValues {
 /// The small version that was at hand stands in until the whole picture is there; a picture
 /// that moves plays (Moving.swift).
 ///
-/// Over it a bar, as Android's and the web's viewer have it (as in Element X): back, named after where it leads (`backTo`: the conversation, or whose picture
-/// it is); and what can be done with it: turn it a quarter left or right, and a message's
+/// Over it a bar, as Android's and the web's viewer have it (as in Element X): back, named after
+/// where it leads (`backTo`: the conversation, or whose picture it is), a message's by who sent
+/// it and when; and what can be done with it: turn it a quarter left or right, and a message's
 /// picture also share it (iOS's sheet, which also keeps it among the photos or the files),
 /// look at its details, and, under "More", forward it, open it with another app and show its
 /// message in the conversation. Turned, it turns in sight (`Motion.standard`), and on its side it is
@@ -293,6 +301,8 @@ struct PictureAlone: View {
     let shown: Alone
     /// What it is called: its words or file name, or whose picture it is.
     let name: String
+    /// What was said under it, which stands at its foot.
+    var caption: String?
     /// Where back leads, by name; without it, back to `name`.
     var backTo: String?
     /// Among a room's pictures and videos (`RoomMediaViewer`), the ways to the one before and
@@ -357,6 +367,7 @@ struct PictureAlone: View {
             }
         }
         .overlay(alignment: .top) { bar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if let caption { PictureCaption(words: caption) } }
         .task(id: attempt) { await load() }
         .onDisappear { player?.pause() }
         .sheet(isPresented: $detailing) {
@@ -412,7 +423,7 @@ struct PictureAlone: View {
             Button { dismiss() } label: {
                 HStack(spacing: Space.s) {
                     Image(systemName: "chevron.backward").font(.titleLarge.weight(.semibold))
-                    Text(backTo ?? name).font(.titleMedium).lineLimit(1)
+                    if case .own = shown { Text(name).font(.titleMedium).lineLimit(1) }
                 }
                 .frame(minHeight: Touch.least)
                 .padding(.horizontal, Space.s)
@@ -420,6 +431,15 @@ struct PictureAlone: View {
             }
             .accessibilityLabel(t("Back to {name}", ["name": backTo ?? name]))
             .accessibilityIdentifier("picture-close")
+            if case let .media(_, sender, sent) = shown {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(sender).font(.titleMedium)
+                    Text(readAt(sent)).font(.bodySmall)
+                }
+                .lineLimit(1)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("picture-from")
+            }
             Spacer(minLength: Space.s)
             if !shown.video {
                 tool(t("Turn left"), "rotate.left", id: "picture-turn-left") { turns -= 1 }
@@ -658,6 +678,28 @@ struct PictureAlone: View {
                     withAnimation(reduced ? nil : .snappy) { moved = .zero }
                 }
             }
+    }
+}
+
+/// What was said under a picture or a video, at its foot; all of a long one by scrolling.
+private struct PictureCaption: View {
+    let words: String
+    @State private var high: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            Text(words)
+                .font(.bodyMedium)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.s)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { high = $0 }
+                .accessibilityIdentifier("picture-caption")
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(high, 140))
+        .background(.black)
     }
 }
 

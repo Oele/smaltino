@@ -1207,11 +1207,8 @@ async fn a_room_that_is_gone_is_made_anew() {
 async fn the_own_pack_holds_a_thousand() {
     let Some(lab) = lab_url() else { return };
     let ada = one(&lab, "many", None, None).await;
-    let url = ada
-        .app
-        .upload_for_pack("image/png", PICTURE.to_vec())
-        .await
-        .unwrap();
+    let picture = ada.app.upload_for_pack("cup", PICTURE.to_vec()).await;
+    let url = picture.unwrap().url;
     let many: Vec<PackImage> = (0..1000)
         .map(|n| PackImage {
             url: url.clone(),
@@ -1249,4 +1246,99 @@ async fn the_own_pack_holds_a_thousand() {
         .matches("picture_number_")
         .count();
     assert!(listed >= 1000, "{listed}");
+}
+
+/// What a user puts into a pack by hand, a room's or their own: a photo goes up made smaller, and
+/// the pack says of it what is there; one that moves goes up as it is; what not every app can
+/// show does not go up, and is said by its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
+    let Some(lab) = lab_url() else { return };
+    let ada = one(&lab, "photo", None, None).await;
+    let mut photo = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(3000, 2000, |x, y| {
+        image::Rgb([x * y, x * 7, x ^ y].map(|n| n.to_le_bytes()[0]))
+    })
+    .write_to(&mut photo, image::ImageFormat::Jpeg)
+    .unwrap();
+    let photo = photo.into_inner();
+    assert!(photo.len() > 1024 * 1024, "{}", photo.len());
+    // (Larger than an emoji of an import may be, and padded: the picture is a small one.)
+    let mut moving = include_bytes!("../../../tests/fixtures/metadata/comment.gif").to_vec();
+    moving.resize(1_500_000, 0);
+    let drawing = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+
+    let refused = |result: Result<String, Error>| match result {
+        Err(e @ Error::PictureRefused(..)) => e.to_string(),
+        other => panic!("{other:?}"),
+    };
+    let (app, room) = (&ada.app, &*ada.room);
+    let key = app
+        .make_pack(
+            room,
+            smaltino_core::PackDetails {
+                name: "Shelf".to_owned(),
+                attribution: None,
+                usage: PackUse::Both,
+                picture: None,
+            },
+        )
+        .await
+        .unwrap();
+    let both = PackUse::Both;
+    app.add_to_pack(room, "", "shelf", photo.clone(), both)
+        .await
+        .unwrap();
+    app.add_to_pack(room, "", "wheel", moving.clone(), both)
+        .await
+        .unwrap();
+    let said = refused(
+        app.add_to_pack(room, "", "plan", drawing.to_vec(), both)
+            .await,
+    );
+    assert!(said.contains("plan") && said.contains("WebP"), "{said}");
+    app.fill_pack(room, &key, "shelf", photo.clone())
+        .await
+        .unwrap();
+    refused(app.fill_pack(room, &key, "plan", drawing.to_vec()).await);
+    let mut own = Vec::new();
+    for (name, bytes) in [("shelf", &photo), ("wheel", &moving)] {
+        own.push(app.upload_for_pack(name, bytes.clone()).await.unwrap());
+    }
+    let refusal = app.upload_for_pack("plan", drawing.to_vec()).await;
+    refused(refusal.map(|image| image.url));
+    app.put_in_own_pack(own, None, both).await.unwrap();
+
+    let held = packs(&ada.api.state(room).await, LASTING);
+    let of_own = packs(
+        &ada.api.state(&ada.settled(&["shelf", "wheel"]).await).await,
+        LASTING,
+    );
+    let own = of_own.values().next().unwrap();
+    assert_eq!(held[""]["images"].as_object().unwrap().len(), 2);
+    assert_eq!(held[&key]["images"].as_object().unwrap().len(), 1);
+    for (pack, name) in [
+        (&held[""], "shelf"),
+        (&held[&key], "shelf"),
+        (own, "shelf"),
+        (&held[""], "wheel"),
+        (own, "wheel"),
+    ] {
+        let image = &pack["images"][name];
+        let there = app.media(&json!({"url": image["url"]}).to_string()).await;
+        let there = there.unwrap_or_else(|e| panic!("{image}: {e}"));
+        let info = &image["info"];
+        assert_eq!(info["size"], there.len(), "{image}");
+        if name == "wheel" {
+            assert!(there == moving, "not a byte changed");
+            assert_eq!(info["mimetype"], "image/gif");
+            assert_eq!([&info["w"], &info["h"]], [64, 48]);
+        } else {
+            let small = image::load_from_memory(&there).unwrap();
+            assert_eq!((small.width(), small.height()), (512, 341));
+            assert_eq!(info["mimetype"], "image/jpeg");
+            assert_eq!([&info["w"], &info["h"]], [512, 341]);
+            assert!(there.len() < 200_000, "{}", there.len());
+        }
+    }
 }

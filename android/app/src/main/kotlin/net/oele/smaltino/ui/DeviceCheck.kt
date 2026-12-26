@@ -123,7 +123,7 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
                     comparing -> {
                         Comparison(client, trust.verification, verification, verified, party = null, attempt)
                         // (On the account's own screen, going back calls the comparison off.)
-                        if (verification is Verification.TheyScanned || verification is Verification.Comparing || verification is Verification.Confirmed) {
+                        if (verification is Verification.TheyScanned || verification is Verification.Comparing) {
                             TextButton(onClick = { attempt { client.endVerification() } }, modifier = Modifier.fillMaxWidth()) { Text(t("Cancel")) }
                         }
                     }

@@ -75,6 +75,7 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import net.oele.smaltino.core.ShowMedia
@@ -86,10 +87,12 @@ import net.oele.smaltino.core.Status
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -2663,7 +2666,14 @@ internal fun Comparison(
             Cancel()
         }
         is Verification.Starting -> {
-            Text(t("Getting ready to compare…"))
+            // (The other side may have to begin: Element X asks for that once more after accepting.)
+            Text(
+                if (party != null) {
+                    t("Waiting for {name}. Their app may ask them to start comparing first.", "name" to party.name)
+                } else {
+                    t("Waiting for your other device. It may ask you to start comparing first.")
+                },
+            )
             Cancel()
         }
         is Verification.Comparing -> {
@@ -2675,15 +2685,22 @@ internal fun Comparison(
                 },
             )
             if (verification.emoji.isNotEmpty()) {
-                FlowRow(
-                    Modifier.fillMaxWidth().testTag("emoji"),
-                    horizontalArrangement = Arrangement.spacedBy(Space.m),
-                    verticalArrangement = Arrangement.spacedBy(Space.m),
-                ) {
-                    for (emoji in verification.emoji) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(emoji.symbol, fontSize = 30.sp)
-                            Text(emoji.description, style = MaterialTheme.typography.bodySmall)
+                // Seven: four and three under them, in the middle, each a quarter of the line; fewer
+                // to a line where the name of one is wider than that, on a narrow screen or in
+                // large text. (The quarter in whole pixels, or a fourth would not fit.)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val quarter = with(LocalDensity.current) { (constraints.maxWidth / 4).toDp() }
+                    FlowRow(
+                        Modifier.fillMaxWidth().testTag("emoji"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.spacedBy(Space.m),
+                        maxItemsInEachRow = 4,
+                    ) {
+                        for (emoji in verification.emoji) {
+                            Column(Modifier.widthIn(min = quarter), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(emoji.symbol, fontSize = 42.sp)
+                                Text(emoji.description, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
@@ -2695,7 +2712,7 @@ internal fun Comparison(
                 Button(onClick = { attempt { client.confirmVerification() } }) { Text(t("They match")) }
             }
         }
-        is Verification.Confirmed ->
+        is Verification.Confirmed -> {
             Text(
                 if (party != null) {
                     t("Waiting for {name} to confirm on their side…", "name" to party.name)
@@ -2703,6 +2720,8 @@ internal fun Comparison(
                     t("Waiting for you to confirm on the other device…")
                 },
             )
+            Cancel()
+        }
         is Verification.Done -> {
             Text(
                 if (party != null) {

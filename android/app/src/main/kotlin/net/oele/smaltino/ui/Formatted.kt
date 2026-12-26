@@ -188,6 +188,9 @@ val LocalSaid = compositionLocalOf<(String) -> Unit> { {} }
 /** Where a mention of someone in the room is drawn as a pill: over its words, whose it is. */
 private const val PILL = "pill"
 
+/** Whose pill it is where the message names everyone in the room: no one's ID looks like this. */
+private const val ROOM = "@room"
+
 /** Where an emoji of the sender's own is drawn as its picture: over its name, its address. */
 private const val EMOJI = "emoji"
 
@@ -221,6 +224,7 @@ private fun wordsOf(body: EventBody): Pair<String, String?> = when (body) {
     is EventBody.Emote -> body.text to body.html
     // The words under a file are drawn as a message's are: a name in them is a pill.
     is EventBody.Media -> body.text to body.html
+    is EventBody.Gallery -> body.text to body.html
     else -> messageText(body).first to null
 }
 
@@ -228,9 +232,11 @@ private fun wordsOf(body: EventBody): Pair<String, String?> = when (body) {
  * The words of a message as they are to be shown: with the sender's formatting, if there
  * is any, and with addresses that can be followed. The core has cleaned the formatting of
  * anything that does more than format. [opened] is what of it was hidden and is not any more.
+ * Where the message is for everyone in the room (the core says so, [namesRoom]), "@room" in it
+ * is a mention, as a person's name is.
  */
 @Composable
-fun formatted(body: EventBody, opened: MutableState<Set<Int>>, onPerson: (String) -> Unit): AnnotatedString {
+fun formatted(body: EventBody, opened: MutableState<Set<Int>>, namesRoom: Boolean, onPerson: (String) -> Unit): AnnotatedString {
     val (text, html) = wordsOf(body)
     val links = TextLinkStyles(
         SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline),
@@ -249,7 +255,7 @@ fun formatted(body: EventBody, opened: MutableState<Set<Int>>, onPerson: (String
     var shown by opened
     val cover = MaterialTheme.colorScheme.onBackground
     val dress = Dress(lettersOf(LocalTextStyle.current), quoteStep(LocalDensity.current), MaterialTheme.colorScheme.onSurfaceVariant)
-    return remember(text, html, links, shown, follow, people, cover, dress) {
+    return remember(text, html, links, shown, follow, people, cover, dress, namesRoom) {
         val words = if (html == null) {
             AnnotatedString(text)
         } else {
@@ -257,7 +263,21 @@ fun formatted(body: EventBody, opened: MutableState<Set<Int>>, onPerson: (String
         }
         // Formatting that came to nothing leaves the plain words.
         withAddresses(if (words.text.isBlank()) AnnotatedString(text) else words, links, follow) { toPerson(it) }
+            .let { if (namesRoom) withRoom(it) else it }
     }
+}
+
+/**
+ * Words that are no message (what a room is about), with the addresses in them as links, made and
+ * followed as those in a message are. Someone's Matrix ID is followed as a link to them.
+ */
+@Composable
+fun linked(text: String): AnnotatedString {
+    val links = TextLinkStyles(
+        SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline),
+    )
+    val follow = LocalMatrixLinks.current
+    return remember(text, links, follow) { withAddresses(AnnotatedString(text), links, follow) { follow?.invoke(personLink(it)) } }
 }
 
 /** What Android makes of the formatting, with the gaps filled that matter in a chat. */
@@ -822,6 +842,7 @@ fun codeBlocksOf(body: EventBody): List<String> {
         is EventBody.Notice -> body.html
         is EventBody.Emote -> body.html
         is EventBody.Media -> body.html
+        is EventBody.Gallery -> body.html
         else -> null
     } ?: return emptyList()
     return PRE.findAll(html).map { codeOf(it.groupValues[1]) }.toList()
@@ -1111,10 +1132,10 @@ fun Words(
                 val who = pill.item
                 val name = words.substring(pill.start, pill.end)
                 val written = measurer.measure(name, style, maxLines = 1, softWrap = false).size.width
-                val wide = (start + picture + gap + written + end).toSp()
+                val wide = ((if (who == ROOM) end else start + picture + gap) + written + end).toSp()
                 val high = (picture + 2 * around).toSp()
                 "$PILL:$who" to InlineTextContent(Placeholder(wide, high, PlaceholderVerticalAlign.TextCenter)) {
-                    Pill(people, who, name, style, picture.toDp()) { toPerson(who) }
+                    if (who == ROOM) RoomPill(style) else Pill(people, who, name, style, picture.toDp()) { toPerson(who) }
                 }
             } + emoji.associate { one ->
                 // As high as a line, and as wide: an emoji's own shape fits inside.
@@ -1488,6 +1509,42 @@ private fun Pill(people: People, who: String, name: String, style: TextStyle, pi
         Avatar(people.client, who, people.lookup(who)?.avatarUrl, name, picture)
         Spacer(Modifier.width(Space.xs))
         Text(name, style = style, color = ink, maxLines = 1, softWrap = false)
+    }
+}
+
+/** "@room" as a pill, where it names everyone: as someone's, without a picture or a touch. */
+@Composable
+private fun RoomPill(style: TextStyle) {
+    Box(
+        Modifier.testTag("room-pill").clearAndSetSemantics {}.fillMaxSize().clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+        contentAlignment = Alignment.Center,
+    ) { Text(ROOM, style = style, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1, softWrap = false) }
+}
+
+/**
+ * "@room" by itself among words, as the core knows a name written there (`stands_alone`,
+ * timeline.rs), also at the marks of what is drawn on ([MARKS], [TABLE_MARKS]).
+ */
+private val ROOM_AMONG_WORDS = "\\s\u00A0$MARKS$TABLE_MARKS".let { space ->
+    Regex("""(?<![^$space(\[{"'“‘«¿])@room(?=[,.;:!?)\]}"'’”»…]*(?:[$space]|$))""")
+}
+
+/** What Compose finds a place for something drawn among words by. */
+private val INLINE_PLACE = buildAnnotatedString { appendInlineContent("a", "b") }.getStringAnnotations(0, 1).first().tag
+
+/** `words` with "@room" in them as the mention it is, drawn as a pill ([Words]); not in a link or in code. */
+private fun withRoom(words: AnnotatedString): AnnotatedString {
+    val code = words.getStringAnnotations(DRESS, 0, words.length).filter { it.item == CODE || it.item.startsWith(BLOCK) }
+    val named = ROOM_AMONG_WORDS.findAll(words.text).map { it.range }.filter { at ->
+        words.getLinkAnnotations(at.first, at.last + 1).isEmpty() && code.none { it.start <= at.last && at.first < it.end }
+    }.toList()
+    if (named.isEmpty()) return words
+    return buildAnnotatedString {
+        append(words)
+        for (at in named) {
+            addStringAnnotation(INLINE_PLACE, "$PILL:$ROOM", at.first, at.last + 1)
+            addStringAnnotation(PILL, ROOM, at.first, at.last + 1)
+        }
     }
 }
 

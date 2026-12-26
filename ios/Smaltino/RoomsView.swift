@@ -594,7 +594,7 @@ struct RoomRow: View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
         // (Two lines high whether anything was said in it yet or not: a row keeps its height
         // as its first message comes.)
-        ListRow(name, supporting: latestLine, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+        ListRow(name, supporting: latestLine, leading: .picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl),
                 trailing: trailing, density: .twoLine, emphasized: waiting, selected: chosen, preview: true, action: open)
     }
 
@@ -637,9 +637,13 @@ struct RoomRow: View {
     private var latestLine: String? {
         if room.membership == .knocked { return t("Asked to join") }
         guard let latest = room.latest else { return nil }
-        let sender = latest.isOwn ? t("You") : latest.sender
-        let prefix = latest.isFailed ? t("Not sent") : sender
-        return "\(prefix): \(oneLine(latest.text))"
+        let words = oneLine(latest.text)
+        if latest.isFailed { return "\(t("Not sent")): \(words)" }
+        if latest.isOwn { return "\(t("You")): \(words)" }
+        // In a conversation of two the row's name says whose words they are. (Who called is
+        // still said: "Call" has no words of theirs.)
+        if room.directWith != nil, room.memberCount <= 2, latest.text != "Call" { return words }
+        return "\(latest.sender): \(words)"
     }
 }
 
@@ -682,8 +686,10 @@ struct Badge: View {
 /// A room the user is invited to: a row (`ListRow`), its name in weight 600 and who the
 /// invitation is from under it, as Android's and the web's list has it; under that, their
 /// Matrix ID, which a look-alike name cannot borrow, cut short in its middle where it is long;
-/// and under its words the choice to join or not, as Element X has it (each answer named with
-/// the room's name to VoiceOver). A touch on the row does `open`: the invitation, with what
+/// and under its words the choice to join or not as two buttons, as Element X has it (each
+/// answer named with the room's name to VoiceOver), and at the start of their line three dots,
+/// with a menu of what else there is: declining with who sent it ignored, or with the room
+/// reported, each asked once more. A touch on the row does `open`: the invitation, with what
 /// the room is and who invited (`InvitationView`), as on Android and the web.
 struct InvitationRow: View {
     let session: Session
@@ -695,6 +701,8 @@ struct InvitationRow: View {
     @State private var problem: String?
     /// Whether declining and ignoring was chosen, and is asked once more.
     @State private var ignoring = false
+    /// Whether declining and reporting was chosen, and is asked (`DeclineAndReport`).
+    @State private var reporting = false
 
     var body: some View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
@@ -703,7 +711,7 @@ struct InvitationRow: View {
             // A button that opens the invitation, so its words are not chosen as text: who
             // invited is copied from its menu, after a long press, as a room's row has one.)
             ListRow(name, supporting: from, thirdLine: room.inviter?.userId, thirdLineCut: .middle,
-                    leading: .picture(session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
+                    leading: .picture(session, id: room.pictureId, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
                     density: .twoLine, emphasized: true, selectable: open == nil, action: open)
                 .accessibilityIdentifier("invitation \(room.name)")
                 .contentShape(.contextMenuPreview, InsetRow())
@@ -719,10 +727,8 @@ struct InvitationRow: View {
                 }
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
-                DeclineAndReport(session: session, room: room, inList: true)
+                DeclineAndReport(session: session, room: room, asked: $reporting)
                     .id([room.id, room.inviter?.userId ?? ""])
-                    .font(.bodySmall)
-                    .disabled(busy)
                 // Suspended: accepting is joining, which is refused; declining still works. (In
                 // place of the refusal itself, which says the same.)
                 if session.account == .suspended {
@@ -748,31 +754,41 @@ struct InvitationRow: View {
     }
 
     /// Declining and accepting at the end, as the answers of the rooms left are (and as a
-    /// dialog's are); declining with who sent it ignored at the start, in line with the words.
+    /// dialog's are); the lesser answers in a menu at the start, its dots in line with the words.
     private var answers: some View {
         HStack(spacing: Space.s) {
-            // As Element's "decline and block", and as on the web and Android: declined,
-            // and who sent it ignored from then on; asked once more.
-            if room.inviter != nil {
-                Button(role: .destructive) { ignoring = true } label: { DangerWords(t("Decline and ignore")).touchArea() }
-                    .buttonStyle(.borderless)
-                    .font(.bodySmall)
-                    .lines(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityLabel(t("Decline and ignore: {name}", ["name": named]))
-                    .accessibilityIdentifier("decline-ignore \(room.name)")
+            let reportable = DeclineAndReport.offered(room, in: session)
+            if room.inviter != nil || reportable {
+                Menu {
+                    // As Element's "decline and block", and as on the web and Android: declined,
+                    // and who sent it ignored from then on; asked once more.
+                    if room.inviter != nil {
+                        Button(role: .destructive) { ignoring = true } label: { Label(t("Decline and ignore"), systemImage: "person.slash") }
+                            .accessibilityIdentifier("decline-ignore \(room.name)")
+                    }
+                    if reportable {
+                        Button(role: .destructive) { reporting = true } label: { Label(t("Decline and report"), systemImage: "exclamationmark.bubble") }
+                            .accessibilityIdentifier("decline-report \(room.name)")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.titleMedium).foregroundStyle(Theme.onSurfaceVariant).touchArea()
+                }
+                .accessibilityLabel(t("More about {name}", ["name": named]))
+                .accessibilityIdentifier("invitation-more \(room.name)")
             }
-            Spacer(minLength: 0)
-            // (Not danger: the room can invite again. The way out, in words, before the answer.)
-            Button { answer(join: false) } label: { Text(t("Decline")).touchArea() }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(t("Decline: {name}", ["name": named]))
-                .accessibilityIdentifier("decline \(room.name)")
-            Button(t("Accept")) { answer(join: true) }
-                .buttonStyle(.filledPrimary)
-                .disabled(session.account == .suspended)
-                .accessibilityLabel(t("Accept: {name}", ["name": named]))
-                .accessibilityIdentifier("accept \(room.name)")
+            // (One under the other where they do not fit side by side, in large text.)
+            WrappingAnswers {
+                // (Not danger: the room can invite again. The way out before the answer.)
+                Button(t("Decline")) { answer(join: false) }
+                    .buttonStyle(.borderedPrimary)
+                    .accessibilityLabel(t("Decline: {name}", ["name": named]))
+                    .accessibilityIdentifier("decline \(room.name)")
+                Button(t("Accept")) { answer(join: true) }
+                    .buttonStyle(.filledPrimary)
+                    .disabled(session.account == .suspended)
+                    .accessibilityLabel(t("Accept: {name}", ["name": named]))
+                    .accessibilityIdentifier("accept \(room.name)")
+            }
         }
         .disabled(busy || session.watch(room.id).decliningWithReport)
     }

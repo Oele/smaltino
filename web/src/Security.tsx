@@ -21,7 +21,7 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
-import { localpart } from "./format";
+import { dateOf, localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced";
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
@@ -1260,7 +1260,7 @@ function DeviceRow({
         supporting={
           <>
             {device.id}
-            {device.last_seen != null && ` · ${t("last seen")} ${new Date(device.last_seen).toLocaleString(locale)}`}
+            {device.last_seen != null && ` · ${t("last seen")} ${dateOf(device.last_seen).toLocaleString(locale)}`}
           </>
         }
         supportingLines={2}
@@ -2361,7 +2361,14 @@ export function Comparison({
     case "starting":
       body = (
         <>
-          <LoadingInline words={t("Getting ready to compare…")} />
+          {/* (The other side may have to begin: Element X asks for that once more after accepting.) */}
+          <LoadingInline
+            words={
+              person
+                ? t("Waiting for {name}. Their app may ask them to start comparing first.", { name: person.name })
+                : t("Waiting for your other device. It may ask you to start comparing first.")
+            }
+          />
           {cancel}
         </>
       );
@@ -2403,7 +2410,10 @@ export function Comparison({
       break;
     case "confirmed":
       body = (
-        <LoadingInline words={person ? t("Waiting for {name} to confirm on their side…", { name: person.name }) : t("Waiting for you to confirm on the other device…")} />
+        <>
+          <LoadingInline words={person ? t("Waiting for {name} to confirm on their side…", { name: person.name }) : t("Waiting for you to confirm on the other device…")} />
+          {cancel}
+        </>
       );
       break;
     case "done":

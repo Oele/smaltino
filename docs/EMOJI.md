@@ -79,7 +79,7 @@ stickers** has more to it. Others in the room don't see these buttons.
   room's packs see one with nothing in it.
 - **Add pictures** puts one or more pictures into a pack, each named after its
   file. If the pack has that name already, the new one gets `_2`, `_3` and so
-  on.
+  on. See [Pictures in a pack](#pictures-in-a-pack) for what they can be.
 - **Edit pack** changes the name, picture, credit and use. The pictures in it
   stay. If you change what a pack is for, that goes for all its pictures, also
   for one that another app had marked otherwise.
@@ -88,9 +88,30 @@ stickers** has more to it. Others in the room don't see these buttons.
   the pictures stay on the server. Matrix can't take a pack out of a room's
   history: an empty entry stays in its place.
 
-A pack's own picture is not encrypted, like the pictures in it. It can be a
-PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
-smaller before it is uploaded, and no longer moves if it did.
+A pack's own picture is not encrypted, like the pictures in it. It can be the
+same as those, with one difference: a large one is made smaller also if it
+moves, and then no longer does.
+
+## Pictures in a pack
+
+Other people see the pictures of a pack in their own apps. What you add by hand,
+an emoji, a sticker or pictures for a room's pack, is therefore uploaded as every
+app can show it:
+
+- A PNG, JPEG, GIF or WebP of at most 1 MiB, and 1,024 pixels on each side, is
+  uploaded as it is, without private metadata such as where a photo was taken.
+- A larger one, up to 16 MiB and 10,000 pixels on a side, is made smaller: at most
+  512 pixels on its longer side. It stands upright, and what is see-through in it
+  stays so.
+- A picture that moves is never made to stand still. It is uploaded as it is, up
+  to 4 MB and 2,048 pixels on each side. A larger one is refused. **Save as ZIP**
+  takes no picture over 1 MiB or 1,024 pixels.
+- A photo in HEIC, as an iPhone makes them, becomes a JPEG. On the web only
+  Safari can do that.
+- Other kinds, such as SVG, are refused, and Smaltino says which picture it is.
+
+If you choose several pictures at once and one is refused, the others are added
+all the same. Smaltino then says how many were added, and why another was not.
 
 ## Packs of a space
 

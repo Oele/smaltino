@@ -202,10 +202,12 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
 }
 .shield-mark.doubt { color: var(--muted); }
-.shield-mark .icon, .shared-mark .icon { width: 14px; height: 14px; }
+.shield-mark .icon, .shared-mark .icon, .pin-mark .icon { width: 14px; height: 14px; }
 /* A message read because whoever invited the user shared the room's history (MSC4268): no
    warning, in the time's colour. */
 .shared-mark { color: var(--muted); }
+/* What the room keeps pinned: a mark, and no button. */
+.pin-mark { display: inline-flex; align-items: center; height: 1rem; color: var(--muted); }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -363,9 +365,13 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    a ground (.bare), over the room its ground would take, rounded as a ground is, with the
    time in a dark pill in its corner, as Element X shows one. */
 .picture.sized, .video-tile {
-  width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)));
+  width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)), var(--wide, 400px));
   aspect-ratio: var(--ratio);
 }
+/* No picture is drawn larger than it is (--wide): a sticker, a drawing of a few dots. One too
+   small to be pressed stands in the middle of a square that is not. */
+.picture.sized { min-width: 3rem; max-height: 360px; }
+.picture.sized img { max-width: var(--wide); max-height: calc(var(--wide) / var(--ratio)); }
 .video-open { position: relative; display: block; width: fit-content; max-width: 100%; }
 .video-open > button.icon-button {
   position: absolute; top: var(--pill-inset); right: var(--pill-inset); background: rgb(0 0 0 / 65%); color: #fff;
@@ -391,13 +397,13 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    parts as a grey box.) */
 .bubble.bare, .message.own .bubble.bare { padding: 0; background: none; border-radius: var(--ground-corner); }
 .bubble.bare .picture.sized, .bubble.bare .video-tile {
-  margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
+  margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)), var(--wide, 400px));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark) { color: #fff; }
-/* On a shallow screenshot the time can cover words along its edge. Give it its
-   own line beneath the picture, with the conversation's colours even on wallpaper. */
-.bubble.bare > .picture.panoramic ~ .tail {
+.bubble.bare:where(:not(:has(> .picture.time-under))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark, .pin-mark) { color: #fff; }
+/* On a shallow screenshot the time can cover words along its edge, on a small picture most of
+   it. Give it its own line beneath the picture, with the conversation's colours even on wallpaper. */
+.bubble.bare > .picture.time-under ~ .tail {
   position: static; width: fit-content; max-width: 100%; margin-inline-start: auto; margin-block-start: var(--space-xxs);
   padding: 0 var(--space-xs); background: var(--bg);
 }
@@ -552,9 +558,11 @@ fieldset.choices { display: grid; min-width: 0; margin: 0; padding: 0; border: 0
   overflow-wrap: anywhere; user-select: all;
 }
 button.link.start { justify-self: start; padding-left: 0; }
-.emoji { display: grid; grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr)); gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
-.emoji li { display: grid; justify-items: center; gap: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
-.emoji .symbol { font-size: 2rem; line-height: 1.2; color: var(--fg); }
+/* (Seven emoji: four and three under them, in the middle, each a quarter of the line; fewer to a
+   line where the name of one is wider than that, on a narrow window or in large text.) */
+.emoji { display: flex; flex-wrap: wrap; justify-content: center; row-gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
+.emoji li { flex: 0 0 25%; min-width: min-content; box-sizing: border-box; display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
+.emoji .symbol { font-size: 2.75rem; line-height: 1.2; color: var(--fg); }
 
 /* People: who was found, and those invited as a room or space is made, are list rows
    (ListRow.tsx, "List rows" below). */
@@ -566,12 +574,18 @@ img.avatar { object-fit: cover; }
 /* (What can be done with a message: with the icon buttons, in the Material block below.) */
 /* What a reply answers: a quoted block above it, the way Element shows a reply. */
 .quote {
-  display: block; margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
+  display: flex; align-items: center; gap: var(--space-s); margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
   border: 0; border-radius: 0; border-inline-start: 2px solid var(--muted); background: transparent; text-align: start; cursor: pointer;
   font: var(--md-sys-typescale-body-small); color: var(--muted); width: 100%; max-width: 36rem;
 }
 .quote:hover, .quote:focus-visible { border-inline-start-color: var(--accent); }
 .quote strong { display: block; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-words { flex: 1; min-width: 0; }
+/* A message's picture, small beside its words: in a quote, and in the list of what is pinned
+   (SmallPicture.tsx). Its square is there before it. */
+.small-picture { flex: none; display: block; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-xs); overflow: hidden; background: var(--line); }
+.small-picture:has(img) { background: none; }
+.small-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .quote-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* Where a forwarded message was first written: a quiet line over what it says, in the colour
    and size of a reply's quote, with the forward's drawing; a button where it leads to the
@@ -592,6 +606,15 @@ button.forwarded:hover .forwarded-words, button.forwarded:focus-visible .forward
 .map-view { position: absolute; inset: 0; outline-offset: -3px; }
 .map.moving .map-view { cursor: grab; touch-action: none; }
 .map.moving .map-view:active { cursor: grabbing; }
+/* In the dark the map is drawn dark too, by the page itself: the same tiles, their light and
+   dark turned about and their colours turned back, so that water stays blue and parks green. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .map-tiles { filter: var(--map-dark); }
+  :root:not([data-theme="light"]) .map .map-credit { color: #ddd; background: rgb(30 30 30 / 0.85); }
+}
+:root[data-theme="dark"] .map-tiles { filter: var(--map-dark); }
+:root[data-theme="dark"] .map .map-credit { color: #ddd; background: rgb(30 30 30 / 0.85); }
+.map { --map-dark: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85); }
 .map-tiles img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; pointer-events: none; }
 .map-pin { position: absolute; left: 50%; top: 50%; width: 28px; height: 36px; transform: translate(-50%, -100%); pointer-events: none; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.4)); }
 .map-pin path { fill: var(--danger); stroke: #fff; stroke-width: 1.5; }
@@ -728,7 +751,7 @@ button.link.danger { background: none; color: var(--danger); }
 /* Reserve the photo's shape and let longer status text or wrapped actions enlarge the same grid cell. */
 .picture.has-problem::before { content: ""; grid-area: 1 / 1; width: 100%; aspect-ratio: var(--ratio, 4 / 3); max-height: 360px; }
 .picture.has-problem .picture-retry { grid-area: 1 / 1; }
-.bubble.bare .picture:not(.panoramic) .picture-retry { padding-block-end: var(--space-xxl); }
+.bubble.bare .picture:not(.time-under) .picture-retry { padding-block-end: var(--space-xxl); }
 .picture-retry { display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-s); text-align: center; }
 .picture-retry-actions { display: flex; flex-wrap: wrap; justify-content: center; column-gap: var(--space-s); }
 .picture.shown { background: none; }
@@ -753,9 +776,15 @@ button.link.danger { background: none; color: var(--danger); }
 .file-name { font-weight: 600; overflow-wrap: anywhere; }
 /* (A sound's play before its name: a drawing as high as the words.) */
 .file-name > .icon { width: 1rem; height: 1rem; margin-inline-end: var(--space-xs); vertical-align: -0.125rem; }
-/* A file in one line, in the accent, as on Android: "File: notes.txt (20 bytes)". */
-button.file-line { display: block; padding: var(--space-xs) 0; border-radius: var(--radius-s); background: none; color: var(--md-sys-color-primary); font: inherit; text-align: left; overflow-wrap: anywhere; }
-button.file-line:hover:not(:disabled) { background: none; box-shadow: none; text-decoration: underline; }
+/* A file: a row with its drawing on a square of its own, its name, and its kind and size. */
+button.file-row { display: flex; align-items: center; gap: var(--space-m); max-width: 100%; padding: var(--space-xs) 0; border-radius: var(--radius-s); background: none; color: var(--fg); font: inherit; text-align: start; }
+button.file-row:hover:not(:disabled) { background: none; box-shadow: none; }
+button.file-row:hover .file-called { text-decoration: underline; }
+.file-drawing { flex: none; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-s); background: var(--md-sys-color-surface-container-lowest); color: var(--md-sys-color-on-surface-variant); }
+.file-drawing .icon { width: 1.25rem; height: 1.25rem; }
+.file-about { min-width: 0; overflow-wrap: anywhere; }
+.file-called { display: block; }
+.file-kind { font: var(--md-sys-typescale-body-small); color: var(--muted); }
 /* Keep the seek bar wide enough to use even for a short file name. */
 .sound { display: flex; align-items: center; column-gap: var(--space-s); flex-wrap: wrap; width: 21rem; max-width: 100%; }
 /* The name has the whole width beside the play button before a word of it breaks: "Save" stands at
@@ -775,7 +804,7 @@ dialog.viewer {
   width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; border-radius: 0;
   background: rgb(13 15 20 / calc(0.94 * var(--fade, 1))); color: #e8eaf0;
 }
-dialog.viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+dialog.viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
 dialog.viewer::backdrop { background: none; }
 /* It comes and goes in a moment (the motion token "short"), the picture a little smaller on
    its way: not at once. (Carried or flung away, it leaves by its own movement: Viewer.tsx.) */
@@ -802,6 +831,13 @@ dialog.viewer::backdrop { background: none; }
 }
 .viewer-back:hover { background: rgb(255 255 255 / 0.14); }
 .viewer-back svg { flex: none; width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Who sent it, and when: beside the way back, on two lines. */
+.viewer-back:has(+ .viewer-from) { margin-right: 0; padding-right: var(--space-s); }
+.viewer-from { display: grid; flex: 0 1 auto; min-width: 0; margin-inline-end: auto; }
+.viewer-from strong { font: var(--md-sys-typescale-title-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-from time { font: var(--md-sys-typescale-body-small); }
+/* What was said under it, at its foot: a long one scrolls by itself. */
+.viewer-caption { margin: 0 auto; max-width: min(40rem, 100%); max-height: 25vh; overflow-y: auto; box-sizing: border-box; padding: 0 var(--space-l) var(--space-l); opacity: var(--fade, 1); font: var(--md-sys-typescale-body-large); white-space: pre-wrap; overflow-wrap: anywhere; }
 .viewer-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewer-tools button[aria-pressed="true"] { background: rgb(255 255 255 / 0.2); }
 /* Its details come up from below, as what can be done with a message does on Android. */
@@ -968,7 +1004,7 @@ audio.player { width: min(100%, 320px); }
   max-height: min(calc(5 * 4.5rem + var(--space-s)), var(--offers-room, 50vh)); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.12);
 }
-.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id) {
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id), .room-pill {
   display: inline-block; padding: 0 0.5em; border-radius: 1em; font-weight: 600; text-decoration: none;
   /* In the theme's own colour at full strength: a pale tint of it was hardly to be told from
      the grey of a message. Clear on a message's ground as on the
@@ -1036,13 +1072,20 @@ audio.player { width: min(100%, 320px); }
 .pin-preview-words { flex: 1; min-width: 0; }
 .pin-preview strong { display: block; font: var(--md-sys-typescale-label-large); color: var(--accent); }
 .pin-preview-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a low window (a device held sideways) in one line: there is little room for the messages. */
+@media (max-height: 479.98px) {
+  :root:not([data-large-text]) .pin-preview-words { display: flex; align-items: baseline; gap: var(--space-s); }
+  :root:not([data-large-text]) .pin-preview strong { flex: none; }
+  :root:not([data-large-text]) .pin-preview-text { flex: 1; min-width: 0; }
+}
 :root[data-large-text] .pin-preview-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 /* What a room keeps pinned: a list of buttons, each a line or two of the message. */
 .side.pinned ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-s); }
 .side.pinned li { display: grid; gap: var(--space-xxs); justify-items: start; }
-.pinned-message { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; cursor: pointer; }
+.pinned-message { display: flex; align-items: center; gap: var(--space-m); width: 100%; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; cursor: pointer; }
 .pinned-message:hover { background: var(--hover); }
-.pinned-message > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pinned-about { flex: 1; min-width: 0; display: grid; gap: var(--space-xxs); }
+.pinned-words { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .pinned-message .edited { font-weight: 400; }
 /* A thread: a conversation of its own beside the room's, as wide as reading asks. */
 .side.thread { width: min(28rem, 45%); padding: 0; gap: 0; overflow: hidden; }
@@ -1089,8 +1132,8 @@ audio.player { width: min(100%, 320px); }
 /* (The "…" after a line that is centred stands past where the line would end, by up to half its
    own width: Chrome centres the line without it. Cut off there, one dot was left of it.) */
 .room-info-head .room-info-topic.folded { margin-inline: -0.75em; padding-inline: 0.75em; }
-.room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
-.room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
+.room-info-marks > .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
+.room-info-marks > .mark .icon { width: 0.875rem; height: 0.875rem; }
 /* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
    it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
@@ -1100,9 +1143,11 @@ button.room-info-address {
 }
 button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
-   on a ground of its own, in the muted words that hold on it. */
+   on a ground of its own, in the muted words that hold on it; one that is wrong now as an
+   error banner is. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
-.room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark.wrong { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 /* What is done at once, under the name, as Element X has it: round buttons with their names
    under them, the attach panel's (below), side by side in equal shares of the panel's width, as
    many as there are, centred. Editing and copying the link are at the header's end. */
@@ -2026,6 +2071,10 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
   flex: none; max-width: 40%; display: grid; justify-items: end; gap: var(--space-xs);
   font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); text-align: end; overflow-wrap: anywhere;
 }
+/* Beside a preview of what was said last, when that was stands on the headline's line, with a
+   badge under it or without. (The words stand where they do without it: in the middle of 72px.) */
+.list-row.preview > :is(.list-row-text, .list-row-meta) { align-self: baseline; }
+:root:not([data-large-text]) .list-row.preview > .list-row-text { padding-top: calc(var(--space-s) - var(--space-xxs)); }
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
@@ -2084,14 +2133,13 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.compact { --row-picture: 2.25rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
-/* Keep the primary answers together. Where the four do not fit, report and ignore
-   wrap under them, aligned with the row's words. */
+/* An invitation's answers: the two together at the end; in its row the dots of the menu with
+   the others at the start of their line, their drawing in line with the row's words. */
 .invitation > .actions { justify-content: center; }
 .invitation .dialog-actions, .invitation-answers .dialog-actions { flex-wrap: wrap; }
-.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; column-gap: var(--space-m); }
+.invitation-answers > .actions { display: flex; align-items: center; column-gap: var(--space-s); }
+.invitation-answers > .actions > .icon-button { flex: none; margin-inline-start: calc(-1 * var(--space-s)); }
 .invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
-/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
-.invitation-answers > .actions > .danger { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
@@ -2220,6 +2268,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .room-lock:hover::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
 .room-lock:active::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed), transparent); }
 .room-lock:focus-visible::after { outline: 2px solid var(--accent); }
+/* The other one of a conversation of two is verified: a check after their name, 16 across. */
+.name-verified { position: relative; flex: none; display: inline-flex; color: var(--accent); }
+.name-verified .icon { width: 1rem; height: 1rem; }
 .lock-panel {
   --lock-panel-width: min(20rem, calc(100vw - 2 * var(--space-s)));
   position: fixed; inset: auto; box-sizing: border-box; width: var(--lock-panel-width);
@@ -2433,8 +2484,11 @@ body { font: var(--md-sys-typescale-body-large); }
   position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
   width: var(--narration-picture); height: var(--narration-picture);
 }
-/* The way into a call that goes on, after its word: a small action, in the accent, beside the
-   line rather than under it. */
+/* When a call was, after its word, as a message's time; and the way into one that goes on, or to
+   call back after one nobody answered: a small action, in the accent, beside the line rather than
+   under it. */
+.narration .stamp { margin-left: var(--space-s); }
+.narration.found .stamp { color: inherit; }
 .narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
 .narration .avatar.tiny {
   position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
@@ -2490,7 +2544,7 @@ button.link:active:not(:disabled), button.media-hidden:active, .narration button
 .narration.earlier button:active {
   --accent: var(--pressed-accent);
 }
-button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled), button.file-line:active:not(:disabled),
+button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled), button.file-row:active:not(:disabled),
 .tabs button[aria-selected="true"]:active:not(:disabled), .picker-tabs button[aria-selected="true"]:active:not(:disabled) {
   color: var(--pressed-accent);
 }
@@ -2723,6 +2777,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
   background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
 }
 .ring p { flex: 1; min-width: 0; margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.ring-kind { display: block; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .ring button { flex: none; }
 /* (Its two answers, side by side: at the usual sizes as if they were the card's own.) */
 .ring-answers { display: contents; }
@@ -2915,7 +2970,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .room > header .avatar { width: 32px; height: 32px; font-size: 14px; }
 :root[data-large-text] .room > header .room-heading { gap: 8px; }
 :root[data-large-text] .room > header .room-name-line { gap: 4px; }
-:root[data-large-text] .room > header .room-lock .icon { width: 16px; height: 16px; }
+:root[data-large-text] .room > header :is(.room-lock, .name-verified) .icon { width: 16px; height: 16px; }
 :root[data-large-text] .room > header .room-about { display: none; }
 /* (The words of the message box on a line of their own in it, the plus and the emoji under them
    at its foot, at its start and its end: between the two, which grow with the text, the words

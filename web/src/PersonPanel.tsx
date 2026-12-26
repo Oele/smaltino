@@ -6,13 +6,14 @@ import { HeadAction } from "./RoomDetails";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Person, RoomDetails, RoomSummary, Standing, Role } from "./core";
 import { localpart } from "./format";
-import { IconButton } from "./Icon";
+import { Icon, IconButton } from "./Icon";
 import { ConfirmDialog } from "./Dialog";
 import { ListRow } from "./ListRow";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import type { PersonAsk } from "./PersonMenu";
 import { PersonShared, usePersonShare } from "./personShare";
 import { ErrorText } from "./ErrorText";
+import { LostMark, useLostVerification } from "./LostVerification";
 import { LoadingInline } from "./Loading";
 import { TextInput } from "./TextInput";
 import { Segmented } from "./Choices";
@@ -54,6 +55,7 @@ export function PersonPanel({
   const [details, setDetails] = useState<RoomDetails>();
   useEffect(() => client.onRoomDetails(room.id, setDetails), [client, room.id]);
   const member = details?.members.find((m) => m.user_id === userId);
+  const lost = useLostVerification(client, room.id, userId);
   const presence = presenceLine(usePresence(client, userId));
   const status = statusLine(useStatus(client, userId));
 
@@ -211,8 +213,8 @@ export function PersonPanel({
       setProblem(e instanceof Error ? e.message : String(e));
     });
   }
-  // In a few words on one line, as on Android: "You · Admin · Verified".
-  const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined, member?.verified ? t("Verified") : undefined].filter(Boolean);
+  // In a few words on one line, as on Android: "You · Admin".
+  const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined].filter(Boolean);
   const removal = isInvited ? t("Take back invitation") : space ? t("Remove from space") : t("Remove from room");
   const Frame = space ? "section" : "aside";
   return (
@@ -224,6 +226,18 @@ export function PersonPanel({
       {status && <p className="person-status">{status}</p>}
       {presence && <p className="small person-presence">{presence}</p>}
       {marks.length > 0 && <p className="person-marks">{marks.join(" · ")}</p>}
+      {/* Verified, or no longer, in the mark that the info of a conversation of two has for it. */}
+      {(member?.verified || lost) && (
+        <p className="room-info-marks">
+          {member?.verified ? (
+            <span className="mark good">
+              <Icon name="verified" /> {t("Verified")}
+            </span>
+          ) : (
+            lost && <LostMark change={lost} />
+          )}
+        </p>
+      )}
       {details && !member && (
         !banned && found === undefined ? (
           <LoadingInline words={t("Looking them up…")} />
@@ -273,7 +287,7 @@ export function PersonPanel({
         {/* Someone whose keys are known and who has not been verified yet. What follows is in a dialog of its own. */}
         {member?.verified === false && !isOwn && !isInvited && (
           <button className="outlined" disabled={busy !== undefined} onClick={() => attempt("verify", client.requestVerificationOfPerson(userId))}>
-            {busy === "verify" ? t("Asking…") : t("Verify")}
+            {busy === "verify" ? t("Asking…") : lost ? t("Verify again") : t("Verify")}
           </button>
         )}
       </div>

@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "A message that says it was sent at an impossible time is shown as any other; the page used to stop on it."
+nl = "Een bericht met een onmogelijk tijdstip wordt gewoon getoond; de pagina liep daarop vast."
+es = "Un mensaje con una hora imposible se muestra como cualquier otro; antes la página se detenía."

@@ -533,7 +533,7 @@ final class AuditScene {
         // asks to join (Knocking.swift), the stickers' packs (ComposerPicker.swift).
         ("send-again", "touchArea"),
         ("send-delete", "touchArea"),
-        ("decline-ignore ", "touchArea"),
+        ("invitation-more ", "touchArea"),
         ("invitation-decline", "touchArea"),
         ("invitation-decline-ignore", "touchArea"),
         ("refuse", "touchArea"),

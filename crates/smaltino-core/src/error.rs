@@ -3,7 +3,10 @@ use matrix_sdk::{
     ruma::{IdParseError, api::error::ErrorKind},
 };
 
-use crate::words::{t, t_with};
+use crate::{
+    stickers::NotTaken,
+    words::{t, t_with},
+};
 
 /// Anything that can go wrong in the core, flattened to a message a user interface can show:
 /// in the user's language (see the `Display` below).
@@ -126,6 +129,9 @@ pub enum Error {
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
+    /// A picture chosen for a pack, called so, that cannot go into one (`stickers/by_hand.rs`):
+    /// others that were chosen with it can.
+    PictureRefused(String, NotTaken),
     /// More, or larger, pictures than a ZIP of a pack holds.
     PackTooLarge,
     EmojiPreviewChanged,
@@ -335,6 +341,25 @@ impl std::fmt::Display for Error {
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
+            Self::PictureRefused(name, why) => {
+                let name: &[(&str, &dyn std::fmt::Display)] = &[("name", name)];
+                match why {
+                    NotTaken::Kind => t_with(
+                        "{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",
+                        name,
+                    ),
+                    NotTaken::Unread => {
+                        t_with("{name} could not be read. It may be damaged.", name)
+                    }
+                    NotTaken::TooLarge => {
+                        t_with("{name} is too large. Choose a smaller picture.", name)
+                    }
+                    NotTaken::MovesTooLarge => t_with(
+                        "{name} moves and is too large. A picture that moves can be up to 4 MB, and 2048 pixels on each side.",
+                        name,
+                    ),
+                }
+            }
             Self::PackTooLarge => t("This pack is too large to save as a ZIP."),
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),

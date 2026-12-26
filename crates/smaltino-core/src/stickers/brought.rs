@@ -170,7 +170,7 @@ impl App {
             };
             sleep(wait.min(WAITED_AT_MOST)).await;
         }
-        self.upload_for_pack(mime, bytes).await
+        self.put_up(mime, bytes).await
     }
 
     /// Fetches what is `wanted`, and puts what is a picture at the user's homeserver. One

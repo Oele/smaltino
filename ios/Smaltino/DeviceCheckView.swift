@@ -110,7 +110,7 @@ struct DeviceCheckView: View {
     /// user is asked whether the other device says that the code worked.
     private var canCallOff: Bool {
         switch session.verification {
-        case .theyScanned, .comparing, .confirmed: true
+        case .theyScanned, .comparing: true
         default: false
         }
     }

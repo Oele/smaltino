@@ -1295,7 +1295,11 @@ test("an invitation can be declined and reported from its row or once opened", a
     if (action[2] === "report") reasons.push(request.postDataJSON());
   });
   const ask = (name: string) => page.getByRole("alertdialog", { name: `Decline and report ${name}?`, exact: true });
-  const fromList = (name: string) => page.getByRole("button", { name: `Decline and report: ${name}`, exact: true });
+  // From the row, behind its dots.
+  const fromList = async (name: string) => {
+    await page.getByRole("button", { name: `More about ${name}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "Decline and report", exact: true }).click();
+  };
   const action = { name: "Decline and report", exact: true };
   await row(page, "Kiln").click();
   const opened = page.locator(".invitation");
@@ -1308,7 +1312,7 @@ test("an invitation can be declined and reported from its row or once opened", a
   await expect(ask("Kiln")).toHaveCount(0);
 
   // The list can report a different room while Kiln remains open.
-  await fromList("Glaze").click();
+  await fromList("Glaze");
   const dialog = ask("Glaze");
   await expect(dialog.getByText("It is reported to those who run your server. Nobody in it is told.")).toBeVisible();
   await expect(dialog.getByLabel("Reason (optional)")).toHaveValue("");
@@ -1322,7 +1326,7 @@ test("an invitation can be declined and reported from its row or once opened", a
   expect(reasons).toEqual([{ reason: "unsolicited" }]);
 
   // A withdrawn invitation takes its pending question away. No report can slip to Kiln.
-  await fromList("Wheel").click();
+  await fromList("Wheel");
   await ask("Wheel").getByLabel("Reason (optional)").fill("not submitted");
   await banFromRoom(token, last, bo);
   await expect(ask("Wheel")).toHaveCount(0);
@@ -1383,7 +1387,10 @@ test("a refused report keeps the invitation and a refused decline never repeats 
   await expect(asked).toHaveCount(0);
   await expect(opened.getByRole("alert")).toHaveText("The room was reported. The invitation may still be open.");
   await expect(opened.getByRole("button", report)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Decline and report: Kiln" })).toHaveCount(0);
+  await page.getByRole("button", { name: "More about Kiln", exact: true }).click();
+  await expect(page.getByRole("menuitem")).toHaveText(["Decline and ignore"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
   expect(writes).toEqual(["report", "report", "leave"]);
   await opened.getByRole("button", { name: "Decline", exact: true }).click();
   await expect(row(page, "Kiln")).toHaveCount(0);
@@ -3177,7 +3184,7 @@ test("wide screenshots keep the text at both edges clear of the message time", a
   });
   const input = page.locator('.composer input[type="file"][multiple]');
   const wide = { name: "edges.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
-  await input.setInputFiles([wide, { name: "normal.png", mimeType: "image/png", buffer: readFileSync(PICTURE) }]);
+  await input.setInputFiles([wide, { name: "normal.png", mimeType: "image/png", buffer: readFileSync(WALL) }]);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => pictureNames(token, room)).toEqual(["normal.png", "edges.png"]);
   // Matrix senders can omit the dimensions. Use the same uploaded file and thumbnail.
@@ -3416,6 +3423,10 @@ test("names, pictures and files", async ({ browser }) => {
   expect(await viewer.evaluate((d) => [d.clientWidth, d.clientHeight])).toEqual([a.viewportSize()!.width, a.viewportSize()!.height]);
   const roomName = (await a.locator(".room > header h2").first().textContent())!.trim();
   await expect(viewer.getByRole("button", { name: `Back to ${roomName}` })).toBeVisible();
+  // Beside the way back who sent it, and when; at the foot what was said under it.
+  await expect(viewer.locator(".viewer-from strong")).toHaveText(bob.name);
+  await expect(viewer.locator(".viewer-from time")).not.toBeEmpty();
+  await expect(viewer.locator(".viewer-caption")).toHaveText("the new glass");
   await expect(viewer.getByRole("button", { name: "Download" })).toBeVisible();
   await viewer.getByRole("button", { name: "Details" }).click();
   const details = viewer.getByRole("region", { name: "Details" });
@@ -3519,8 +3530,9 @@ test("names, pictures and files", async ({ browser }) => {
   await expect(b.getByRole("list", { name: "Files to send" })).toContainText("notes.txt");
   await b.getByRole("button", { name: "Send", exact: true }).click();
   const file = messages(a).getByRole("button", { name: /notes\.txt/ });
-  // In one line, as on Android.
-  await expect(file).toHaveText("File: notes.txt (20 bytes)");
+  // A row: its drawing, its name, and its kind and size.
+  await expect(file).toHaveText("File: notes.txt TXT · 20 bytes");
+  await expect(file.locator(".file-drawing svg")).toBeVisible();
   const [saved] = await Promise.all([a.waitForEvent("download"), file.click()]);
   expect(saved.suggestedFilename()).toBe("notes.txt");
   expect(readFileSync(await saved.path(), "utf8")).toBe("cobalt, potash, sand");
@@ -4376,6 +4388,63 @@ test("a message or state named like what every object has is only words", async 
   await expect(row(a, `Proto ${run}`)).toContainText("hasOwnProperty");
   // A kind of state the page has no words for is not drawn; least of all as "[object Object]".
   await expect(messages(a).getByText("[object Object]")).toHaveCount(0);
+});
+
+// When a message was sent is what its sender's server says: any whole number, also one there is
+// no date for in JavaScript. The page shows the message, in the conversation and in the list
+// of rooms, and goes on. (Here the answers of one's own server are changed on their way.)
+test("a message from a time there is no date for is shown as any other", async ({ browser }) => {
+  const run = runId();
+  const token = await apiToken(await register(`timesol${run}`));
+  const ria = await register(`timeria${run}`);
+  const name = `Far away ${run}`;
+  const roomId = await createPlainRoom(token, name, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "hello" });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "from far away" });
+  const a = await openPage(browser);
+  let changed = 0;
+  await a.context().route(/\/(sync|messages)(\?|$)/, async (route) => {
+    const response = await route.fetch().catch(() => undefined);
+    if (!response) return route.abort().catch(() => undefined); // (given up by the page meanwhile)
+    const text = await response.text();
+    if (!text.includes("from far away")) return route.fulfill({ response, body: text }).catch(() => undefined);
+    const body = JSON.stringify(JSON.parse(text), (_key, value) => {
+      if (value?.content?.body !== "from far away") return value;
+      changed += 1;
+      return { ...value, origin_server_ts: Number.MAX_SAFE_INTEGER };
+    });
+    return route.fulfill({ response, body }).catch(() => undefined);
+  });
+  await signIn(a, ria);
+  await expect(row(a, name)).toContainText("from far away");
+  await row(a, name).click();
+  const far = messages(a).locator("li.message").filter({ hasText: "from far away" });
+  await expect(far).toBeVisible();
+  await expect(far.locator("time")).toHaveAttribute("datetime", /^9999-12-/);
+  expect(changed).toBeGreaterThan(0);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "and from here" });
+  await expect(messages(a).locator("li.message").filter({ hasText: "and from here" })).toBeVisible();
+});
+
+// An event has room for formatting without end: fifteen thousand elements inside each other. The
+// page shows such a message in its plain words, and goes on.
+test("a message formatted without end is shown in plain words", async ({ browser }) => {
+  const run = runId();
+  const token = await apiToken(await register(`depthsol${run}`));
+  const ria = await register(`depthria${run}`);
+  const name = `Depths ${run}`;
+  const roomId = await createPlainRoom(token, name, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  const a = await openPage(browser);
+  await signIn(a, ria);
+  const html = { msgtype: "m.text", format: "org.matrix.custom.html" };
+  await sendRaw(token, roomId, { ...html, body: "so deep a kiln", formatted_body: "<b>".repeat(15_000) });
+  await expect(row(a, name)).toContainText("so deep a kiln");
+  await row(a, name).click();
+  await expect(messages(a).locator("li.message").filter({ hasText: "so deep a kiln" })).toBeVisible();
+  await sendRaw(token, roomId, { ...html, body: "a *kiln*", formatted_body: "a <b>kiln</b>" });
+  await expect(messages(a).locator("li.message").filter({ hasText: "a kiln" }).locator("b")).toHaveText("kiln");
 });
 
 /** Gives `user` the display name `name`, as another client could. */
@@ -5882,6 +5951,7 @@ test("verifying another person: asked from the room's people, compared on both s
   expect(await emoji(r).allTextContents()).toEqual(await emoji(s).allTextContents());
   await r.getByRole("button", { name: "They match" }).click();
   await expect(rDialog).toContainText(`Waiting for ${sven.name} to confirm`);
+  await expect(rDialog.getByRole("button", { name: "Cancel" })).toBeVisible();
   await s.getByRole("button", { name: "They match" }).click();
   await expect(rDialog).toContainText(`you and ${sven.name} have verified each other`);
   await expect(sDialog).toContainText(`you and ${rosa.name} have verified each other`);
@@ -5889,7 +5959,10 @@ test("verifying another person: asked from the room's people, compared on both s
   await sDialog.getByRole("button", { name: "Continue" }).click();
   await expect(rDialog).toHaveCount(0);
 
-  // Each now lists the other as verified, with nothing left to ask.
+  // Each now lists the other as verified, with nothing left to ask; his page says so in a mark.
+  const about = r.getByRole("complementary", { name: `About ${sven.name}` });
+  await expect(about.locator(".mark.good")).toHaveText("Verified");
+  await expect(about.locator(".person-marks")).not.toContainText("Verified");
   await r.getByRole("button", { name: "Close" }).click();
   await roomInfo(r, "People");
   await expect(svenEntry).toContainText("Verified");
@@ -8722,6 +8795,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   // "@room" is meant for everyone: it stands out at the other.
   await say(u, "@room the kiln opens at nine");
   await expect(line(v, "the kiln opens at nine")).toHaveClass(/highlighted/);
+  await expect(line(v, "the kiln opens at nine").locator(".room-pill")).toHaveText("@room");
 
   // What its writer hid is not read until it is clicked.
   await say(u, 'the ending: <span data-mx-spoiler>the pot survives</span>');
@@ -10300,6 +10374,124 @@ test("a sticker has no ground behind its clear parts, one's own as another's", a
   }
 });
 
+// A picture is small beside what answers it and in the list of what is pinned, but only one that
+// is shown: in a room anyone may join, others' pictures wait until they are asked for, and
+// nothing of them is fetched before. One smaller than a message is drawn no larger than it is,
+// with its time under it. On a low window the bar of what is pinned takes one line.
+test("a picture is small in an answer and among what is pinned, once it was asked for", async ({ browser }) => {
+  const run = runId();
+  const [ivo, jop] = [await register(`ivs${run}`), await register(`jos${run}`)];
+  const token = await apiToken(jop);
+  const name = `Small pictures ${run}`;
+  const roomId = await createPublicRoom(token, name, `small-${run}`, "What came out of the kiln");
+  await joinRoom(await apiToken(ivo), roomId);
+  const bytes = readFileSync(PICTURE);
+  const url = await uploadPng(token, bytes);
+  const pot = await sendRaw(token, roomId, {
+    msgtype: "m.image", body: "pot.png", url, info: { mimetype: "image/png", size: bytes.length, w: 64, h: 48 },
+  });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "it came out well", "m.relates_to": { "m.in_reply_to": { event_id: pot } } });
+  await sendState(token, roomId, "m.room.pinned_events", "", { pinned: [pot] });
+  const page = await openPage(browser);
+  let fetched = 0;
+  await page.context().route(
+    (one) => /\/(download|thumbnail)\//.test(one.pathname) && one.pathname.includes(url.split("/").pop()!),
+    async (route) => {
+      fetched++;
+      await route.continue();
+    },
+  );
+  await signIn(page, ivo);
+  await openRow(page, name);
+
+  const answer = messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: "it came out well" }) });
+  await expect(answer.locator(".quote-text")).toContainText("pot.png");
+  const asking = messages(page).getByRole("button", { name: /Show the picture/ });
+  await expect(asking).toBeVisible();
+  const bar = page.locator(".pin-bar");
+  await bar.getByRole("button", { name: "View all" }).click();
+  const pinned = page.getByRole("complementary", { name: "Pinned messages" });
+  await expect(pinned.getByRole("listitem")).toContainText("pot.png");
+  await expect(page.locator(".small-picture")).toHaveCount(0);
+  expect(fetched, "nothing fetched of a picture that waits").toBe(0);
+
+  await asking.click();
+  await expect(answer.locator(".quote .small-picture img")).toBeVisible();
+  await expect(pinned.locator(".small-picture img")).toBeVisible();
+  const square = (await answer.locator(".small-picture").boundingBox())!;
+  expect([square.width, square.height]).toEqual([40, 40]);
+  const shown = messages(page).getByRole("button", { name: "Show picture: pot.png" });
+  await expect(shown.locator("img")).toBeVisible();
+  const drawn = (await shown.boundingBox())!;
+  expect([drawn.width, drawn.height], "as large as it is").toEqual([64, 48]);
+  const time = (await messages(page).locator(`li[data-event-id="${pot}"] .tail`).boundingBox())!;
+  expect(time.y, "its time under it").toBeGreaterThanOrEqual(drawn.y + drawn.height - 1);
+  await pinned.getByRole("button", { name: "Close" }).click();
+
+  // A sender may say any size: one that would be a hair wide can be seen and touched, and is no
+  // taller than others are.
+  await sendRaw(token, roomId, { msgtype: "m.image", body: "hair.png", url, info: { mimetype: "image/png", size: bytes.length, w: 1, h: 100_000 } });
+  await asking.click();
+  const hair = messages(page).getByRole("button", { name: "Show picture: hair.png" });
+  await expect(hair.locator("img")).toBeVisible();
+  const place = (await hair.boundingBox())!;
+  expect(place.height, "no taller than others").toBeLessThanOrEqual(360);
+  expect(place.width, "to be touched").toBeGreaterThanOrEqual(48);
+
+  const usual = (await bar.boundingBox())!.height;
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(bar.locator("strong")).toBeVisible();
+  const low = await bar.evaluate((el) => ({
+    height: el.getBoundingClientRect().height,
+    tops: [...el.querySelectorAll("strong, .pin-preview-text")].map((words) => Math.round(words.getBoundingClientRect().bottom)),
+  }));
+  expect(low.height, "one line, on a low window").toBeLessThan(usual);
+  expect(Math.abs(low.tops[0]! - low.tops[1]!), "both on that line").toBeLessThan(6);
+});
+
+// Several files sent as one message (MSC4274): each as it is alone, with what was said of them
+// all under them, and in the viewer one after the other.
+test("files sent as one message show, each of them", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`anng${run}`);
+  const token = await apiToken(ann);
+  const name = `Harbour ${run}`;
+  const roomId = await createPlainRoom(token, name);
+  const bytes = readFileSync(WALL);
+  const url = await uploadPng(token, bytes);
+  const picture = (body: string) => ({ itemtype: "m.image", body, url, info: { mimetype: "image/png", size: bytes.length, w: 1600, h: 1200 } });
+  await sendRaw(token, roomId, {
+    msgtype: "dm.filament.gallery", body: "the harbour, twice",
+    itemtypes: [
+      picture("morning.png"),
+      // (What was said under one alone, with a part of it hidden: never told where it is looked at.)
+      {
+        ...picture("the ferry sinks"), filename: "evening.png", format: "org.matrix.custom.html",
+        formatted_body: "<span data-mx-spoiler>the ferry sinks</span>",
+      },
+      { itemtype: "m.file", body: "tides.pdf", url, info: { size: 25_000 } },
+    ],
+  });
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  const sent = messages(page).getByRole("listitem").filter({ hasText: "the harbour, twice" });
+  await expect(sent.getByRole("button", { name: "Show picture: morning.png" }).locator("img")).toBeVisible();
+  await expect(sent.getByRole("button", { name: "Show picture: Message with a spoiler" }).locator("img")).toBeVisible();
+  await expect(sent.getByRole("button", { name: /tides\.pdf/ })).toContainText("PDF · 25 kB");
+  await expect(messages(page).getByText("Unsupported message")).toHaveCount(0);
+
+  await sent.getByRole("button", { name: "Show picture: morning.png" }).click();
+  const viewer = page.locator("dialog.viewer");
+  await expect(viewer).toHaveAttribute("aria-label", "morning.png");
+  await expect(viewer.locator(".viewer-caption")).toHaveText("the harbour, twice");
+  await viewer.getByRole("button", { name: "Next picture or video" }).click();
+  await expect(viewer).toHaveAttribute("aria-label", "Message with a spoiler");
+  await expect(viewer.locator(".viewer-caption")).toHaveText("Message with a spoiler");
+  await expect(viewer.getByRole("button", { name: "Next picture or video" })).toBeDisabled();
+  expect(await page.content(), "what is hidden").not.toContain("the ferry sinks");
+});
+
 // Several messages forwarded together: chosen one by one, sent on in the order they were said.
 test("several messages are chosen and forwarded together", async ({ browser }) => {
   const run = runId();
@@ -11648,6 +11840,19 @@ test("room info: requests to join, the address and ID copied, a folded topic, ma
   await expect(more).toBeVisible();
   expect((await box(shownTopic)).height, "folded again").toBeCloseTo(folded, 0);
 
+  // The addresses in it are links, as in a message: a page's opens in another tab, a room's is
+  // followed here.
+  const elsewhere = await createPlainRoom(token, `Kiln rules ${run}`);
+  await sendState(token, roomId, "m.room.topic", "", { topic: `Rules: https://example.org/rules, and https://matrix.to/#/${elsewhere}` });
+  const rules = shownTopic.getByRole("link", { name: "https://example.org/rules" });
+  await expect(rules).toHaveAttribute("href", "https://example.org/rules");
+  await expect(rules).toHaveAttribute("target", "_blank");
+  await shownTopic.locator('a[href*="matrix.to"]').click();
+  await expect(a.locator(".room > header").getByRole("heading", { name: `Kiln rules ${run}` })).toBeVisible();
+  await row(a, name).click();
+  await conversationOpen(a);
+  await roomInfo(a);
+
   // The address under the name, copied with a click; the ID under "Advanced" the same way.
   await info.getByRole("button", { name: address, exact: true }).click();
   await expect(toast(a).filter({ hasText: "Address copied." })).toBeVisible();
@@ -12951,11 +13156,11 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
   await composer(g).press("Enter");
   const gif = messages(g).getByRole("button", { name: "Show picture: Cat Waving.gif" });
   await expect(gif).toBeVisible();
-  // By itself it stands without a ground, as wide as a message may be (not at the few
-  // pixels of a small GIF), with its time on it, as in Element X.
+  // By itself it stands without a ground, no larger than it is (64 by 48), with its time under
+  // it, which would cover most of so small a one.
   const alone = messages(g).locator("li.message", { has: g.getByRole("button", { name: "Show picture: Cat Waving.gif" }) });
   await expect(alone.locator(".bubble")).toHaveClass(/\bbare\b/);
-  expect(await gif.evaluate((button) => button.clientWidth)).toBeGreaterThanOrEqual(300);
+  expect(await gif.evaluate((button) => button.clientWidth)).toBe(64);
   // The picture and its time read in one go, in the same frame: the whole message moves down
   // as it is sent ("Sending…" with "Stop sending" under it gives way to "Sent", 20 lower), and
   // read one after the other the time could be read after that and the picture before it (10
@@ -12967,9 +13172,7 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
     };
     return { pictured: box(message.querySelector(".picture")), time: box(message.querySelector(".stamp")) };
   });
-  expect(time.x).toBeGreaterThan(pictured.x);
-  expect(time.x + time.width).toBeLessThan(pictured.x + pictured.width);
-  expect(time.y + time.height).toBeLessThan(pictured.y + pictured.height);
+  expect(time.y).toBeGreaterThanOrEqual(pictured.y + pictured.height - 1);
   expect(fetched).toContain("https://media0.giphy.com/found/downsized.gif");
 });
 
@@ -14227,7 +14430,8 @@ test("the way up to what is new is a whole button, with the day clear under it",
 // What she writes herself is never new to her: two big pictures, the first with a caption,
 // and a message right after them, sent with the conversation open, come under no line, and
 // no button leads up to them; the server has her read up to the last of them, and the list
-// counts nothing. Only what someone else says after them comes under the line.
+// counts nothing. Nor does what someone else says while she looks at the end come under a line:
+// only what comes while she is away does.
 test("no button leads to one's own messages", async ({ browser }) => {
   const run = runId();
   const yke = await register(`yko${run}`);
@@ -14297,14 +14501,23 @@ test("no button leads to one's own messages", async ({ browser }) => {
   await expect(line).toHaveCount(0);
   await expect(jump).toHaveCount(0);
 
-  // What he says now is new: it comes under the line, under all of hers.
-  await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
+  // What he says while she looks at the end she sees come in: it is not new to her.
+  const seenId = await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
   await expect(messages(z).getByText("lovely")).toBeInViewport();
+  await expect.poll(leftAt).toBe(seenId);
+  await expect(line).toHaveCount(0);
+  await expect(jump).toHaveCount(0);
+
+  // What he says while she is in another window is: it comes under the line, under the last
+  // that she saw.
+  await attention(z, false);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "and the frame?" });
+  await expect(messages(z).getByText("and the frame?")).toBeAttached();
   await expect(line).toHaveCount(1);
   const order = await messages(z)
     .locator("li.divider.unread, li.message")
     .evaluateAll((items) => items.map((item) => (item.classList.contains("divider") ? "(new)" : item.getAttribute("data-event-id"))));
-  expect(order.slice(-3)).toEqual([lastId, "(new)", expect.stringMatching(/^\$/)]);
+  expect(order.slice(-4)).toEqual([lastId, seenId, "(new)", expect.stringMatching(/^\$/)]);
 });
 
 // Going down by the wheel through long messages and pictures, the view goes down and nowhere
@@ -14925,6 +15138,10 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await rule.getByRole("button", { name: "More", exact: true }).click();
   await i.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
   await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
+  // The message says so too, beside its time.
+  const mark = messages(i).getByRole("img", { name: "Pinned", exact: true });
+  await expect(rule.getByRole("img", { name: "Pinned", exact: true })).toBeVisible();
+  await expect(mark).toHaveCount(1);
 
   // The room's info has a row for what is pinned, how many before its chevron, as in Element
   // X: it opens the same list, in the info's place.
@@ -14935,6 +15152,8 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await expect(info).toHaveCount(0);
   const pinned = i.getByRole("complementary", { name: "Pinned messages" });
   await expect(pinned.getByRole("listitem")).toContainText("never open it hot");
+  // And when it was sent.
+  await expect(pinned.getByRole("listitem").locator("time")).not.toBeEmpty();
   await pinned.getByRole("button", { name: "Close" }).click();
 
   // From the list of what is pinned, a click leads to the message.
@@ -14969,6 +15188,7 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await pinned.getByRole("button", { name: "Unpin" }).click();
   await expect(pinned.getByText("Nothing is pinned here any more.")).toBeVisible();
   await expect(header.getByRole("button", { name: /pinned message/ })).toHaveCount(0);
+  await expect(mark).toHaveCount(0);
   // Nor has the room's info a row for it.
   await roomInfo(i);
   await expect(info.getByRole("button", { name: "Files" })).toBeVisible();
@@ -16644,9 +16864,27 @@ test("room list: invitations answered in their row and opened with what the room
   // The row says who invited, by name and by Matrix ID, and is answered there.
   await expect(row(b, kilnName)).toContainText(`Invitation from ${ada.name}`);
   await expect(row(b, kilnName)).toContainText(ada.userId);
-  for (const answer of ["Decline and ignore", "Decline", "Accept"]) {
-    await expect(b.getByRole("button", { name: `${answer}: ${kilnName}`, exact: true })).toHaveText(answer);
+  const [declining, accepting] = ["Decline", "Accept"].map((answer) => b.getByRole("button", { name: `${answer}: ${kilnName}`, exact: true })) as [Locator, Locator];
+  await expect(declining).toHaveText("Decline");
+  await expect(accepting).toHaveText("Accept");
+  // Two buttons on one line, the other answers in a menu behind the dots before them.
+  await expect(declining).toHaveClass(/outlined/);
+  await expect(accepting).toHaveClass(/filled/);
+  const others = b.getByRole("button", { name: `More about ${kilnName}`, exact: true });
+  const [dotsAt, declineAt, acceptAt] = (await Promise.all([others, declining, accepting].map((one) => one.boundingBox()))) as { x: number; y: number; width: number; height: number }[];
+  for (const [one, next] of [[dotsAt!, declineAt!], [declineAt!, acceptAt!]] as const) {
+    expect(one.x + one.width, "one after the other").toBeLessThanOrEqual(next.x);
+    expect(Math.abs(one.y + one.height / 2 - (next.y + next.height / 2)), "on one line").toBeLessThan(1.01);
   }
+  await expect(b.getByRole("button", { name: /^Decline and/ })).toHaveCount(0);
+  await others.click();
+  await expect(b.getByRole("menuitem")).toHaveText(["Decline and ignore", "Decline and report"]);
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/invitation-row-menu.png" });
+  await b.getByRole("menuitem", { name: "Decline and ignore" }).click();
+  const ignoring = b.getByRole("alertdialog", { name: `Decline and ignore ${ada.name}?` });
+  await ignoring.getByRole("button", { name: "Cancel" }).click();
+  await expect(ignoring).toHaveCount(0);
+  await expect(others).toBeFocused();
   // Opened: what the room is, and who invited.
   await row(b, kilnName).click();
   const view = b.locator(".invitation");
@@ -20071,6 +20309,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   expect(calling.ok, String(calling.status)).toBe(true);
   await sendRaw(boToken, kiln, { msgtype: "m.text", body: "the kiln is lit" });
   await sendRaw(boToken, kiln, { msgtype: "m.text", body: "bring your own glaze" });
+  await sendRaw(adaToken, raku, { msgtype: "m.text", body: "the smoke is out" });
   const a = await openPage(browser);
   await signIn(a, ada);
 
@@ -20122,6 +20361,20 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   expect(right(callBox)).toBeLessThan(badgeBox.x);
   expect(callBox.y).toBeGreaterThan(timeBox.y + timeBox.height - 1);
   near(metaBox.x, right(wordsBox) + 16, "the time, from the words");
+  // The time on the line of the name, whether a badge stands under it or not, and the name at
+  // the same height in both rows.
+  const rakuRow = row(a, `Raku ${run}`);
+  await expect(rakuRow).toContainText("You: the smoke is out");
+  await expect(rakuRow.locator(".badge")).toHaveCount(0);
+  const heights = [];
+  for (const target of [kilnRow, rakuRow]) {
+    const [whole, name, time] = await Promise.all([box(target), box(target.locator(".list-row-headline")), box(target.locator("time"))]);
+    expect(Math.abs(time.y + time.height / 2 - (name.y + name.height / 2)), "the time on the line of the name").toBeLessThan(4);
+    heights.push([name.y - whole.y, time.y - whole.y]);
+  }
+  near(heights[0]![0]!, heights[1]![0]!, "the name, with a badge and without");
+  near(heights[0]![1]!, heights[1]![1]!, "the time, with a badge and without");
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/list-time-line.png" });
   const rowBadgeEnd = right(badgeBox);
 
   // A section's header: as tall as a touch, its chevron in line with the pictures.
@@ -21282,7 +21535,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   const changed = u.locator(".banner.identity-notice");
   await expect(changed.locator(".banner-title")).toHaveText(`${vic.name}'s identity has changed since you verified them.`, { timeout: 30_000 });
   await band(changed, "the changed identity");
-  await acting(changed, ["Withdraw verification"], "the changed identity");
+  await acting(changed, ["Withdraw verification", "Verify again"], "the changed identity");
   expect((await box(changed.locator(".banner-actions"))).y, "the changed identity: its action under its words").toBeGreaterThanOrEqual(bottom(await box(changed.locator(".banner-words"))) - 1);
   await toned(u, changed, "error", "the changed identity");
   // Its action read under the pointer and pressed too, in every look (theme.css's
@@ -21297,6 +21550,19 @@ test("banners are one band in three tones", async ({ browser }) => {
   await wearing(u, LOOKS[1]!);
   expect(short, "words under 4.5:1").toEqual([]);
   expect(await missed(changed.getByRole("button", { name: "Withdraw verification" })), "Withdraw verification: 48 px to a finger").toEqual([]);
+
+  // Verified again from there, on the device that has the new identity: the notice goes.
+  await changed.getByRole("button", { name: "Verify again" }).click();
+  await expect(mine).toContainText(`Waiting for ${vic.name} to accept`);
+  await v2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  const again = v2.getByRole("dialog", { name: `Verify ${una.name}` });
+  await again.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(u.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem")).toHaveCount(7);
+  await u.getByRole("button", { name: "They match" }).click();
+  await v2.getByRole("button", { name: "They match" }).click();
+  await expect(mine).toContainText(`you and ${vic.name} have verified each other`);
+  await mine.getByRole("button", { name: "Continue" }).click();
+  await expect(changed).toHaveCount(0);
 });
 
 // What has not come waits in placeholder rows in the shape of the rows that replace them, at
@@ -24539,6 +24805,9 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await inCall(false);
   await expect(told).toContainText(/Call ended · \d+:\d\d/);
   await expect(told.getByRole("button", { name: "Join" })).toHaveCount(0);
+  // With when it was, as a message has; and nothing to call back.
+  await expect(told.locator("time")).toHaveText(/^\d{1,2}:\d{2}(\s?[AP]M)?$/i);
+  await expect(told.getByRole("button", { name: /^Call (back|again)$/ })).toHaveCount(0);
 
   // She rings, and gives up before Ben answers: a missed call.
   await inCall(true);
@@ -24548,6 +24817,8 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await inCall(false);
   await expect(rung).toContainText("Missed call");
   await expect(rung.getByRole("button", { name: "Join" })).toHaveCount(0);
+  await expect(rung.locator("time")).toBeVisible();
+  await expect(rung.getByRole("button", { name: "Call back" })).toBeVisible();
   // (The call before, over still.)
   await expect(told).toContainText(/Call ended · \d+:\d\d/);
   if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/call-word-over.png" });
@@ -24557,6 +24828,9 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   // again where he is in it, at once: simply left, though his SFU may not be reached yet.
   await inCall(true);
   const again = word(await tell("notification"));
+  await expect(again.getByRole("button", { name: "Join" })).toBeVisible();
+  // (While a call goes on, that one is joined: nobody is called back.)
+  await expect(rung.getByRole("button", { name: "Call back" })).toHaveCount(0);
   await again.getByRole("button", { name: "Join" }).click();
   const his = b.locator(".in-call-bar");
   await expect(his).toContainText(new RegExp(`In the call with ${ann.name}|The call ended`), { timeout: 30_000 });
@@ -25252,6 +25526,7 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
   await expect(ringing).toBeVisible({ timeout: 30_000 });
   await expect(ringing).toHaveAttribute("data-rings", "true");
+  await expect(ringing.locator(".ring-kind")).toHaveText("Incoming voice call");
   // (Ann, who called, is not rung herself.)
   await expect(a.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0);
   await ringing.getByRole("button", { name: "Answer" }).click();
@@ -25368,12 +25643,25 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await b.waitForTimeout(5_000);
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0);
 
-  // Ann calls once more and gives up before Ben answers: a missed call, said so.
-  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  // Ann calls once more, by video, and gives up before Ben answers: a missed call, said so.
+  await a.locator(".room > header").getByRole("button", { name: "Video call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: `${ann.name} is calling` })).toBeVisible({ timeout: 30_000 });
+  await expect(b.getByRole("alert").locator(".ring-kind")).toHaveText("Incoming video call");
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/ring-video.png" });
   await a.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => shownNotifications(b), { timeout: 30_000 }).toContainEqual({ title: "Missed call", body: ann.name });
+
+  // Its word in the conversation offers to call: Ann again, Ben back, by voice.
+  const word = (page: Page, text: string) => messages(page).locator(".narration").filter({ hasText: text }).last();
+  await expect(word(a, "No answer").getByRole("button", { name: "Call again" })).toBeVisible({ timeout: 30_000 });
+  await expect(word(a, "No answer").locator("time")).toBeVisible();
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/call-back.png" });
+  await word(b, "Missed call").getByRole("button", { name: "Call back" }).click();
+  const back = a.getByRole("alert").filter({ hasText: `${ben.name} is calling` });
+  await expect(back.locator(".ring-kind")).toHaveText("Incoming voice call", { timeout: 30_000 });
+  await b.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
+  await expect(back).toHaveCount(0, { timeout: 30_000 });
 });
 
 /**
@@ -27194,7 +27482,7 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     const push = await pushThroughDevtools(b);
     await b.goto("about:blank");
     const pushRing = (event_id: string) => push({ room_id: kiln, event_id, room_name: "Kiln", sender: ann.name, kind: "call", unread: 1 });
-    const ringing = { title: `${ann.name} is calling, in Kiln`, body: "", tag: kiln };
+    const ringing = { title: `${ann.name} is calling, in Kiln`, body: "Incoming voice call", tag: kiln };
     const missed = (n: number) => ({ title: n > 1 ? `${n} missed calls` : "Missed call", body: `${ann.name} in Kiln`, tag: `missed ${kiln}` });
 
     // (Headless Chromium closes a notification by itself some 25 seconds after it came, where
@@ -27955,9 +28243,10 @@ test("someone is invited from the info of a conversation of two", async ({ brows
 // The other person of a conversation of two is verified from its info, as from Element X's
 // profile: a row "Verify NAME" under the one about them, while they are not; the emoji
 // compared on both screens, as from their page; afterwards a "Verified" mark under the
-// name, and no row to verify them.
+// name, and no row to verify them. Once their identity has changed the mark says that, and
+// the row is "Verify again".
 test("the other person of a conversation of two is verified from its info", async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const run = runId();
   const ines = await register(`vfines${run}`);
   const otto = await register(`vfotto${run}`);
@@ -27979,6 +28268,8 @@ test("the other person of a conversation of two is verified from its info", asyn
   // Under the row about him, before his people.
   await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText(`Verify ${otto.name}`);
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  const check = i.locator(".room > header").getByRole("img", { name: "Verified" });
+  await expect(check).toHaveCount(0);
   // Otto has the conversation open in a narrow window, where the list, and what it says over
   // itself, is out of sight: he is asked over the conversation.
   await o.setViewportSize({ width: 390, height: 844 });
@@ -27986,13 +28277,32 @@ test("the other person of a conversation of two is verified from its info", asyn
   await verify.click();
   const iDialog = i.getByRole("dialog", { name: `Verify ${otto.name}` });
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
-  await expect(o.getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
+  await expect(o.getByRole("region", { name: ines.name }).getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
   await o.getByRole("button", { name: "Respond" }).click();
   const oDialog = o.getByRole("dialog", { name: `Verify ${ines.name}` });
   await oDialog.getByRole("button", { name: "Accept" }).click();
   const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
   await expect(emoji(i)).toHaveCount(7);
+  await expect(emoji(o)).toHaveCount(7);
   expect(await emoji(i).allTextContents()).toEqual(await emoji(o).allTextContents());
+  // Four, and three under them in the middle, on a device's width too; in large text as many to
+  // a line as fit, their names whole.
+  for (const page of [i, o]) {
+    const tops = await emoji(page).evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().top)));
+    expect(tops.filter((top) => top === tops[0]), `four on the first line: ${tops}`).toHaveLength(4);
+    expect(new Set(tops.slice(4)).size, `three on the second: ${tops}`).toBe(1);
+    const middle = await emoji(page).evaluateAll((all) => {
+      const [list, one] = [all[0]!.parentElement!.getBoundingClientRect(), all[5]!.getBoundingClientRect()];
+      return one.left + one.width / 2 - (list.left + list.width / 2);
+    });
+    expect(Math.abs(middle), "the three in the middle").toBeLessThanOrEqual(1);
+  }
+  await o.evaluate(() => void (document.documentElement.style.fontSize = "32px"));
+  const past = await emoji(o).evaluateAll((all) => all.filter((one) => one.scrollWidth > one.clientWidth + 1 || one.getBoundingClientRect().right > one.parentElement!.getBoundingClientRect().right + 1).length);
+  expect(past, "in large text, none past the dialog's edge").toBe(0);
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-emoji-large-text.png" });
+  await o.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-emoji-phone.png" });
   await i.getByRole("button", { name: "They match" }).click();
   await o.getByRole("button", { name: "They match" }).click();
   await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
@@ -28008,10 +28318,66 @@ test("the other person of a conversation of two is verified from its info", asyn
   if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
   await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
 
-  // Verified: said under his name, and in the row about him; nothing left to ask.
+  // One colour for him wherever his letter stands: in the list, over the conversation, by his
+  // messages and here; in the list his words without his name before them, mine with "You".
+  await say(o, "the clay is wedged");
+  const from = row(i, "the clay is wedged");
+  await expect(from.locator(".list-row-supporting")).toHaveText("the clay is wedged");
+  const hue = async (letter: Locator) => /hue-\d/.exec((await letter.getAttribute("class")) ?? "")?.[0];
+  const his = await hue(messages(i).locator("li.message:not(.own) .avatar").last());
+  expect(his).toBeTruthy();
+  expect(await hue(from.locator(".avatar")), "his colour in the list").toBe(his);
+  expect(await hue(i.locator(".room > header .avatar")), "his colour over the conversation").toBe(his);
+  expect(await hue(info.locator(".room-info-head .avatar")), "his colour in the info").toBe(his);
+  await say(i, "then I throw");
+  await expect(row(i, "then I throw").locator(".list-row-supporting")).toHaveText("You: then I throw");
+
+  // Verified: a check beside his name in the bar (a click on it is one on the name); said under
+  // his name in the info, and in the row about him; nothing left to ask.
+  await expect(check).toBeVisible();
+  await expect(check).toHaveAttribute("title", "Verified");
+  await check.click();
+  await expect(info).toHaveCount(0);
+  await check.click();
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();
   await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
   await expect(verify).toHaveCount(0);
+
+  // Otto starts over with a new identity on another device: that is said in the info, where the
+  // row to verify him is there again, and on the page about him.
+  const o2 = await openPage(browser);
+  await signInWithoutConfirming(o2, otto);
+  await o2.getByRole("button", { name: "Verify", exact: true }).click();
+  await o2.getByRole("button", { name: "Start over with a new identity" }).click();
+  await o2.getByRole("alertdialog", { name: "Start over with a new identity?" }).getByRole("button", { name: "Start over" }).click();
+  const confirming = o2.getByRole("dialog", { name: "Start over with a new identity" });
+  await confirming.getByLabel("Password").fill(otto.password);
+  await confirming.getByRole("button", { name: "Continue" }).click();
+  await expect(confirming).toHaveCount(0);
+  const lost = info.locator(".room-info-head .mark.wrong");
+  await expect(lost).toHaveText("Identity changed", { timeout: 30_000 });
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText("Verify again");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-info.png" });
+  await info.getByRole("button", { name: `About ${otto.name}` }).click();
+  const about = i.getByRole("complementary", { name: `About ${otto.name}` });
+  await expect(about.locator(".mark.wrong")).toHaveText("Identity changed");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-person.png" });
+
+  // Verified again from there, on the device that has the new identity: "Verified" again.
+  await about.getByRole("button", { name: "Verify again" }).click();
+  await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
+  await o2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  const again = o2.getByRole("dialog", { name: `Verify ${ines.name}` });
+  await again.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(emoji(i)).toHaveCount(7);
+  await i.getByRole("button", { name: "They match" }).click();
+  await o2.getByRole("button", { name: "They match" }).click();
+  await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
+  await iDialog.getByRole("button", { name: "Continue" }).click();
+  await expect(about.locator(".mark.good")).toHaveText("Verified");
+  await expect(about.locator(".mark.wrong")).toHaveCount(0);
+  await expect(about.getByRole("button", { name: "Verify again" })).toHaveCount(0);
 });
 
 // The room's own emoji and stickers (MSC2545) are reached from its info: a row "Emoji and

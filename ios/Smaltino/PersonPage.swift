@@ -66,6 +66,8 @@ struct PersonPage: View {
     @State private var calling: PersonCallAsked?
     /// Whether they were asked to verify from here, and the comparing is followed.
     @State private var verifying = false
+    /// Whose identity changed in the room: said of them where the user had verified them.
+    @State private var changes = IdentityChanges()
 
     private var client: Client { session.client }
     private var room: RoomSummary? { session.rooms.first { $0.id == roomId } }
@@ -106,8 +108,14 @@ struct PersonPage: View {
                         if let line = presenceLine(presence) {
                             Text(line).font(.bodyMedium).accessibilityIdentifier("person-presence")
                         }
-                        if let marks = marks(member) {
+                        if let marks = marks(member, trust: false) {
                             Text(marks).font(.labelMedium).accessibilityIdentifier("person-marks")
+                        }
+                        // In the mark that the info of a conversation of two has for it.
+                        if member.verified == true {
+                            RoomMark(words: t("Verified"), symbol: "checkmark.shield.fill", id: "person-verified")
+                        } else if let lost = changes.lost(userId) {
+                            LostMark(change: lost, id: "person-lost")
                         }
                         if absent {
                             Text(notHere(banned: banned))
@@ -163,7 +171,7 @@ struct PersonPage: View {
                 }
                 // Someone whose keys are known and who has not been verified yet.
                 if member.verified == false && !member.isOwn && !invited {
-                    row(t("Verify"), "checkmark.shield") {
+                    row(changes.lost(userId) != nil ? t("Verify again") : t("Verify"), "checkmark.shield") {
                         attempt {
                             try await client.requestVerificationOfPerson(userId: userId)
                             verifying = true
@@ -231,6 +239,8 @@ struct PersonPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(PersonSharing(userId: userId))
         .modifier(CallsPerson(session: session, person: userId, name: name, asked: $calling, problem: $problem, done: done))
+        .onAppear { changes.open(session, roomId: roomId) }
+        .onDisappear { changes.close() }
         .task(id: member.membership) {
             standing = try? await client.standing(roomId: roomId, userId: userId)
             ignored = standing?.ignored

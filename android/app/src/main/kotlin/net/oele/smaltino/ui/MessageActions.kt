@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -93,10 +94,29 @@ sealed interface Draft {
     data class Edit(val item: TimelineItem.Event, val words: String? = null) : Draft
 }
 
+/** Which message its actions are for, at their top: who sent it, when, and its first words. */
+@Composable
+private fun AboutMessage(client: Client, item: TimelineItem.Event) {
+    val sender = senderOf(item)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s).semantics(mergeDescendants = true) {}.testTag("actions-about"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Avatar(client, item.sender, item.senderAvatar, sender, 40.dp)
+        Column(Modifier.weight(1f)) {
+            Text(sender, style = MaterialTheme.typography.labelLarge, maxLines = lines(1), overflow = TextOverflow.Ellipsis)
+            Text(preview(item), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = lines(1, PREVIEW_LINES), overflow = TextOverflow.Ellipsis)
+        }
+        Text(readAt(LocalContext.current, item.timestamp.toLong()), style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
 /**
  * What can be done with one message, offered after a long press on it: react, answer,
  * correct, copy, delete. Only what the core says is possible for this message is there.
- * Above it all, why the message carries a shield, if it does.
+ * Above it all, which message it is about, and why it carries a shield, if it does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -298,6 +318,9 @@ fun MessageActions(
     ModalBottomSheet(onDismissRequest = onDismiss) {
         run {
             Column(Modifier.semantics { paneTitle = t("Message actions") }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+                // Which message it is about.
+                AboutMessage(client, item)
+                HorizontalDivider(Modifier.padding(vertical = Space.xs))
                 // Why the message carries a shield, where it does.
                 item.shield?.let {
                     ShieldWhy(it)

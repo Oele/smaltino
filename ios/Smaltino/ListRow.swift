@@ -407,7 +407,7 @@ struct ListRow: View {
     /// size were gone at the larger sizes it tries, and it said a room's name was cut off.
     private var wordsThenMeta: AnyLayout {
         large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s))
-            : AnyLayout(HStackLayout(alignment: tall ? .top : .center, spacing: Space.l))
+            : AnyLayout(HStackLayout(alignment: preview ? .firstTextBaseline : tall ? .top : .center, spacing: Space.l))
     }
 
     /// Keep all the marks together. A translated role and invitation can take more
@@ -562,9 +562,13 @@ struct ListRow: View {
                 .frame(width: drawingSide, height: drawingSide)
                 .accessibilityHidden(true)
         case let .meta(text, badge):
+            // (Beside a preview the time stands on the headline's line, with a badge under it or
+            // without: the badge takes its width there, and no height, so that the row's name
+            // does not move as one comes.)
+            let hanging = preview && text != nil && !large
             VStack(alignment: .trailing, spacing: Space.xs) {
                 if let text { aside(text) }
-                if let badge { badge }
+                if let badge { badge.frame(height: hanging ? 0 : nil, alignment: .top) }
             }
         case let .chevron(text):
             HStack(spacing: Space.s) {

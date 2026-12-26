@@ -60,13 +60,15 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 /// As `js_error`, with the error's `name` telling apart what the page says in its own place:
 /// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
 /// call whose SFU this device may not use, `MemberNotSecure` (said beside the call); of a pack
-/// that is to be saved, `PackTooLarge` (trying again does not help).
+/// that is to be saved, `PackTooLarge` (trying again does not help); of a picture that cannot
+/// go into a pack, `PictureRefused` (the others chosen with it can).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
         smaltino_core::Error::RoomAddressInvalid(_) => Some("AddressInvalid"),
         smaltino_core::Error::MemberCallNotSecure(_) => Some("MemberNotSecure"),
         smaltino_core::Error::PackTooLarge => Some("PackTooLarge"),
+        smaltino_core::Error::PictureRefused(..) => Some("PictureRefused"),
         _ => None,
     };
     let error = JsValue::from(js_error(e));
@@ -2295,54 +2297,46 @@ impl Client {
         to_js(&brought.map_err(js_error)?)
     }
 
-    /// Uploads a picture into a pack of a room; resolves to the name it got there.
-    #[allow(clippy::too_many_arguments)]
+    /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`).
     #[wasm_bindgen(js_name = addToPack)]
     pub async fn add_to_pack(
         &self,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
         usage: JsValue,
-    ) -> Result<String, JsError> {
+    ) -> Result<String, JsValue> {
         let usage = serde_wasm_bindgen::from_value(usage).map_err(shape_error)?;
         self.app
-            .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
+            .add_to_pack(&room_id, &key, &name, bytes, usage)
             .await
-            .map_err(js_error)
+            .map_err(named_js_error)
     }
 
-    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
-    /// taken gets a number. Resolves to the name it got.
-    #[allow(clippy::too_many_arguments)]
+    /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
+    /// number. Resolves to the name it got.
     #[wasm_bindgen(js_name = fillPack)]
     pub async fn fill_pack(
         &self,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
-    ) -> Result<String, JsError> {
+    ) -> Result<String, JsValue> {
         self.app
-            .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
+            .fill_pack(&room_id, &key, &name, bytes)
             .await
-            .map_err(js_error)
+            .map_err(named_js_error)
     }
 
-    /// Uploads a picture, for a pack: resolves to its `mxc://` address.
+    /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of it
+    /// (a `PackImage`), for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
     #[wasm_bindgen(js_name = uploadForPack)]
-    pub async fn upload_for_pack(&self, mime: String, bytes: Vec<u8>) -> Result<String, JsError> {
-        self.app
-            .upload_for_pack(&mime, bytes)
-            .await
-            .map_err(js_error)
+    pub async fn upload_for_pack(&self, name: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+        let image = self.app.upload_for_pack(&name, bytes).await;
+        Ok(to_js(&image.map_err(named_js_error)?)?)
     }
 
     /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack.
@@ -2977,6 +2971,13 @@ impl Timeline {
             .report(&id, reason.as_deref())
             .await
             .map_err(js_error)
+    }
+
+    /// Whether the reader has the end of the conversation before them, the page in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) -> Result<(), JsError> {
+        self.handle()?.watching(watching);
+        Ok(())
     }
 
     /// Notes that the conversation was read up to this event and is being left.

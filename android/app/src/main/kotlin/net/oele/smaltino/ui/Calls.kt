@@ -28,6 +28,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -62,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -794,7 +796,7 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Space.m),
                 ) {
-                    Avatar(client, room?.id ?: state.roomId, room?.avatarUrl, name, 128.dp)
+                    Avatar(client, room?.pictureId ?: state.roomId, room?.avatarUrl, name, 128.dp)
                     Text(name, color = CallInk, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                     // Nobody else in it: they are being called, while nobody has been here
                     // yet; once someone was, who left last, until the call ends.
@@ -974,6 +976,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             }
                         },
                         words = wording(rung.ring),
+                        kind = ringKind(rung.ring.video).takeIf { rung.ring.rings },
                     ) {
                         // Drawn as a telephone's, without words: the words are
                         // what a screen reader says, and what a long press shows. (Not
@@ -1013,66 +1016,75 @@ fun RingingBar(modifier: Modifier = Modifier) {
 }
 
 /**
- * What the window of a ringing call shows, over the lock screen too: who calls, and the two
- * answers, drawn as the ring's bar has them ([RingingBar]), larger. Without a [caller] (where
+ * What the window of a ringing call shows, over the lock screen too: who calls, by voice or by
+ * [video], and at its foot, in reach of a thumb, the two answers, drawn as the ring's bar has them
+ * ([RingingBar]), larger, far apart and with their words under them. Without a [caller] (where
  * notifications are to show nothing) only that there is a call. Nothing of where the call is.
  */
 @Composable
-internal fun IncomingCall(client: Client?, caller: Person?, onAnswer: () -> Unit, onDecline: () -> Unit) {
+internal fun IncomingCall(client: Client?, caller: Person?, video: Boolean, onAnswer: () -> Unit, onDecline: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(Space.xl).testTag("incoming-call"),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            if (caller == null) {
-                Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            } else {
-                val name = caller.displayName ?: localpart(caller.userId)
-                if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
-                Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-                Text(
-                    t("Incoming call"),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = Space.xs),
-                )
-            }
-            Row(Modifier.padding(top = Space.xxl), horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
-                RoundDrawnButton(
-                    Drawing.HangUp,
-                    t("Decline"),
-                    ground = MaterialTheme.colorScheme.error,
-                    ink = MaterialTheme.colorScheme.onError,
-                    onClick = onDecline,
-                    modifier = Modifier.testTag("incoming-decline"),
-                    size = 64.dp,
-                )
-                RoundDrawnButton(
-                    Drawing.Phone,
-                    t("Answer"),
-                    ground = AnswerGreen,
-                    ink = Color.White,
-                    onClick = onAnswer,
-                    modifier = Modifier.testTag("incoming-answer"),
-                    size = 64.dp,
-                )
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            // (As high as the window, so that the answers stand at its foot; higher where that is
+            // not enough, and then it scrolls.)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(Space.xl).testTag("incoming-call"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.padding(top = Space.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (caller == null) {
+                        Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                    } else {
+                        val name = caller.displayName ?: localpart(caller.userId)
+                        if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
+                        Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                        Text(
+                            ringKind(video),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = Space.xs),
+                        )
+                    }
+                }
+                Row(Modifier.padding(top = Space.xxl, bottom = Space.l).widthIn(max = 480.dp).fillMaxWidth()) {
+                    IncomingAnswer(
+                        Drawing.HangUp, t("Decline"), MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError,
+                        onDecline, Modifier.testTag("incoming-decline"),
+                    )
+                    IncomingAnswer(Drawing.Phone, t("Answer"), AnswerGreen, Color.White, onAnswer, Modifier.testTag("incoming-answer"))
+                }
             }
         }
     }
 }
 
+/** One of the two answers in the window of a ringing call, in the middle of its half: a round button, and its word under it. */
+@Composable
+private fun RowScope.IncomingAnswer(drawing: Drawing, label: String, ground: Color, ink: Color, onClick: () -> Unit, modifier: Modifier) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        RoundDrawnButton(drawing, label, ground, ink, onClick, modifier, size = 64.dp)
+        // (To a screen reader the button has said it.)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = Space.s).semantics { hideFromAccessibility() },
+        )
+    }
+}
+
 /**
  * The inside of a ring's card: the caller's [picture], who is calling and where ([words]),
- * and the two [answers], side by side. At an accessibility size of text (LargeText.kt) the
- * two answers stand under the words, together, where the words begin, where beside them the
- * longest of the words would break ([BesideOrUnder], as a row's button does): beside the
- * picture and the two round buttons of 48, a caller's name broke ("Bartholome", "w"). The
- * picture stays beside the words.
+ * under it by voice or by video ([kind]), and the two [answers], side by side. At an
+ * accessibility size of text (LargeText.kt) the two answers stand under the words, together,
+ * where the words begin, where beside them the longest of the words would break
+ * ([BesideOrUnder], as a row's button does): beside the picture and the two round buttons of
+ * 48, a caller's name broke ("Bartholome", "w"). The picture stays beside the words.
  */
 @Composable
-internal fun RingCard(picture: @Composable () -> Unit, words: String, answers: @Composable RowScope.() -> Unit) {
+internal fun RingCard(picture: @Composable () -> Unit, words: String, kind: String? = null, answers: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
         verticalAlignment = Alignment.CenterVertically,
@@ -1080,11 +1092,17 @@ internal fun RingCard(picture: @Composable () -> Unit, words: String, answers: @
     ) {
         picture()
         val told: @Composable (Modifier) -> Unit = { place ->
-            Text(
-                words,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = place.testTag("ring-told"),
-            )
+            Column(place) {
+                Text(words, style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("ring-told"))
+                if (kind != null) {
+                    Text(
+                        kind,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("ring-kind"),
+                    )
+                }
+            }
         }
         if (largeText) {
             BesideOrUnder(

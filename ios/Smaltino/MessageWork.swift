@@ -607,7 +607,9 @@ private struct MessageWorking: ViewModifier {
                 }
             }
             .sheet(isPresented: $work.showingPinned) {
-                PinnedPage(work: work).toast(work.toldOnPins, id: "pinned-refusal")
+                PinnedPage(session: session, work: work).toast(work.toldOnPins, id: "pinned-refusal")
+                    // (Its pictures, small, are shown as those in the conversation are.)
+                    .environment(\.roomIsPublic, session.watch(roomId).room?.isPublic ?? true)
             }
             .sheet(isPresented: Binding(get: { work.readers != nil }, set: { if !$0 { work.readers = nil } }), onDismiss: {
                 // Who was touched in the list is shown once the list is gone.

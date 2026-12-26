@@ -71,6 +71,13 @@ fun verifiedLine(members: List<Member>): VerifiedLine? {
     }
 }
 
+/** Whether the other one of a conversation of two is verified, kept up to date. */
+@Composable
+fun otherVerified(client: Client, room: RoomSummary): Boolean {
+    if (!room.isDirect || room.directWith == null || room.membership != Membership.JOINED) return false
+    return membersOf(client, room.id).any { it.userId == room.directWith && it.verified == true }
+}
+
 /**
  * The lock before a room's name, 16 across in the colour of the words around it, and its sheet.
  * Compose takes a touch within 48 dp of it as one on it (Touch.kt), but not one on the name or

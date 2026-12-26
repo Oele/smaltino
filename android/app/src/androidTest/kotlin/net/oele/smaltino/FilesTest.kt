@@ -43,7 +43,6 @@ import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.Espresso.onView
 import android.widget.ImageView
-import android.util.Base64
 import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
@@ -162,12 +161,6 @@ class FilesTest : AppTest() {
         bitmap.eraseColor(Color.rgb(30, 80, 190))
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
-
-    /** A 32 × 24 GIF alternating solid red and blue every 200 ms, forever. */
-    private fun turningGif() = Base64.decode(
-        "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==",
-        Base64.DEFAULT,
-    )
 
     /** Look for both actual frames, in either order. The placeholder disappearing alone is not motion. */
     private fun assertTurning(what: String, tile: SemanticsNodeInteraction) {
@@ -353,11 +346,7 @@ class FilesTest : AppTest() {
         assertTrue("a named pack", held.key.isNotEmpty())
         assertFalse("a member cannot edit the pack", held.mayChange)
         val mine = picture(32, 32)
-        runBlocking {
-            val url = client.uploadForPack("image/png", mine)
-            val image = PackImage("mine", url, "mine", "image/png", 32u, 32u, mine.size.toULong())
-            client.putInOwnPack(listOf(image), null, PackUse.BOTH)
-        }
+        runBlocking { client.putInOwnPack(listOf(client.uploadForPack("mine", mine)), null, PackUse.BOTH) }
 
         fun requests() = Intents.getIntents().filter { it.action == Intent.ACTION_CREATE_DOCUMENT }
         fun save(tag: String, name: String, original: ByteArray) {
@@ -493,7 +482,7 @@ class FilesTest : AppTest() {
     fun packsFromALinkAreShownBeforeTheirRoomIsJoined() {
         register("kit$run", "kit-secret-1")
         val kit = peer("kit$run", "kit-secret-1")
-        val url = runBlocking { kit.uploadForPack("image/png", picture(32, 24)) }
+        val url = runBlocking { kit.uploadForPack("picture", picture(32, 24)).url }
         val pack = JSONObject()
             .put("pack", JSONObject().put("display_name", "Slips"))
             .put("images", JSONObject().put("ochre", JSONObject().put("url", url)))
@@ -1213,7 +1202,7 @@ class FilesTest : AppTest() {
         signIn("kai$run", "kai-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { lea.createRoom("Glazes", listOf(kai), true, null) }
-        runBlocking { lea.addToPack(room, "", "blobcat", "image/png", picture(32, 32), 32u, 32u, net.oele.smaltino.core.PackUse.EMOJI) }
+        runBlocking { lea.addToPack(room, "", "blobcat", picture(32, 32), net.oele.smaltino.core.PackUse.EMOJI) }
         waitFor("the invitation in the list", hasText("Glazes"))
         app.onNodeWithText("Glazes").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
@@ -1323,9 +1312,9 @@ class FilesTest : AppTest() {
         register("lea$run", "lea-secret-1")
         val lea = peer("lea$run", "lea-secret-1")
         val disc = clearDisc()
-        val url = runBlocking { lea.uploadForPack("image/png", disc) }
+        val url = runBlocking { lea.uploadForPack("picture", disc).url }
         val room = runBlocking { lea.createRoom("Clear", listOf(kai), false, null) }
-        runBlocking { lea.addToPack(room, "", "disc", "image/png", disc, 96u, 96u, net.oele.smaltino.core.PackUse.STICKER) }
+        runBlocking { lea.addToPack(room, "", "disc", disc, net.oele.smaltino.core.PackUse.STICKER) }
         signIn("kai$run", "kai-secret-1")
         waitFor("the invitation in the list", hasText("Clear"))
         app.onNodeWithText("Clear").performClick()
@@ -1434,7 +1423,7 @@ class FilesTest : AppTest() {
                 },
             )
         }
-        runBlocking { lea.addToPack(room, "", "wave", "image/png", picture(64, 48), 64u, 48u, net.oele.smaltino.core.PackUse.BOTH) }
+        runBlocking { lea.addToPack(room, "", "wave", picture(64, 48), net.oele.smaltino.core.PackUse.BOTH) }
         answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(64, 48)))
         app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-files").performClick()
@@ -1608,7 +1597,7 @@ class FilesTest : AppTest() {
         fun filesAtLea() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
 
         // Stickers: lea, whose room it is, puts a picture in its pack; kai sends it with a touch.
-        runBlocking { lea.addToPack(room, "", "wave", "image/png", picture(64, 48), 64u, 48u, net.oele.smaltino.core.PackUse.BOTH) }
+        runBlocking { lea.addToPack(room, "", "wave", picture(64, 48), net.oele.smaltino.core.PackUse.BOTH) }
         // One picker for all that goes into a message besides words. Emoji first: one that
         // is picked goes into what is being written, and the picker stays for more.
         app.onNode(hasContentDescription(t("Emoji"))).performClick()
@@ -1688,12 +1677,11 @@ class FilesTest : AppTest() {
             }
         }
         waitFor("the picture here", hasContentDescription(t("Picture: {name}", "name" to "the new celadon")))
-        // With words under it, it is on the message's ground, about as wide as that may be:
-        // not as small as its 64 pixels.
+        // With words under it, it is on the message's ground, drawn no larger than it is.
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         val celadon = app.onNode(hasContentDescription(t("Picture: {name}", "name" to "the new celadon"))).fetchSemanticsNode().boundsInWindow
-        assertTrue("the picture ${celadon.width} wide of ${screen.width}", celadon.width > screen.width * 0.65f)
+        assertTrue("the picture ${celadon.width} wide, of 64", abs(celadon.width - 64 * dp) < 2 * dp)
 
         // A photo taken from the app: the camera app writes it where the app asks. Its
         // orientation note says to turn it a quarter: it goes upright, 48 by 64.
@@ -1776,6 +1764,9 @@ class FilesTest : AppTest() {
         touchCeladon()
         waitFor("the picture by itself again", hasContentDescription(t("{name}, full size", "name" to "the new celadon")))
         waitFor("back, to the conversation", hasContentDescription(t("Back to {room}", "room" to "Glazes")))
+        // Beside it who sent it, and when; at the foot what was said under it.
+        waitFor("who sent it", hasTestTag("viewer-from") and hasText("kai$run"))
+        waitFor("what was said under it", hasTestTag("viewer-caption") and hasText("the new celadon"))
         waitFor("sharing", hasContentDescription(t("Share")))
         waitFor("keeping", hasContentDescription(t("Download")))
         // Its details come up from below: who sent it, its name, kind and size.
@@ -1821,11 +1812,12 @@ class FilesTest : AppTest() {
         waitUntil("the GIF, moving") {
             runCatching { onView(allOf(withContentDescription(t("Picture: {name}", "name" to "turning.gif")), isAssignableFrom(ImageView::class.java))).check(matches(isDisplayed())) }.isSuccess
         }
-        // Another's, by itself: as wide, on the left, with its time on it.
+        // Another's, by itself: on the left; so small a one (32 by 24) no larger than it is, in
+        // a place of 48 that can be touched, with its time under it, which would cover it.
         val turning = app.onNode(hasContentDescription(t("Picture: {name}", "name" to "turning.gif"))).fetchSemanticsNode().boundsInWindow
-        assertTrue("the GIF ${turning.width} wide of ${screen.width}", abs(turning.width - screen.width * 0.78f) < 3 * dp)
+        assertTrue("the GIF's place ${turning.width} wide", turning.width < 49 * dp)
         assertTrue("the GIF at ${turning.left}, on the left", turning.left < screen.width * 0.1f)
-        assertTrue("the time on the GIF", timesOn(turning))
+        assertTrue("the time under the GIF", !timesOn(turning))
         shot("gif")
 
         // Words under a picture are drawn as a message's are (they were plain words before,
@@ -1837,7 +1829,8 @@ class FilesTest : AppTest() {
         // A file from the other side is named here, and a touch keeps it where the user says.
         val notes = "cone 6, slow cool".toByteArray()
         runBlocking { leas.sendFile(Attachment("firing.txt", "text/plain", notes, null, null, null, null, null, null)) }
-        waitFor("the file, named", hasText("firing.txt", substring = true))
+        waitFor("the file, named, with its kind and size", hasTestTag("file-row") and hasText("firing.txt", substring = true) and hasText("TXT · 17 B", substring = true))
+        shot("file")
         val kept = File(cache, "kept-$run.txt")
         answer(Intent.ACTION_CREATE_DOCUMENT, atHand(kept.name))
         app.onNode(hasText("firing.txt", substring = true)).performClick()

@@ -275,7 +275,7 @@ private struct EditList: View {
     private func rows(_ rooms: [RoomSummary]) -> some View {
         ForEach(rooms) { room in
             let name = nameOf(room)
-            ListRow(name, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+            ListRow(name, leading: .picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl),
                     trailing: .check(ticked(room.id)), density: .compact) { tick(room.id) }
                 .accessibilityIdentifier("own-list-room \(name)")
         }

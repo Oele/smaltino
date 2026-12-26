@@ -126,7 +126,8 @@ func personIn(_ address: String) -> String {
 /// The formatting a message has, if any.
 func formattedOf(_ body: EventBody) -> String? {
     switch body {
-    case let .text(_, html), let .notice(_, html), let .emote(_, html), let .media(_, _, html, _, _, _, _, _, _, _, _, _, _): html
+    case let .text(_, html), let .notice(_, html), let .emote(_, html), let .gallery(_, html, _),
+         let .media(_, _, html, _, _, _, _, _, _, _, _, _, _): html
     default: nil
     }
 }
@@ -138,7 +139,55 @@ func formattedOf(_ body: EventBody) -> String? {
 /// What the writer hid is covered, unless its number is among `shown`. In parts: words, and
 /// the blocks of code and quotes among them, which are drawn each in a look of its own
 /// (MessageWords.swift). `size` is how large the words are drawn, in points: code is 0.9 of it.
-func formatted(_ body: EventBody, people: [String: Named], me: String, shown: Set<Int>, size: CGFloat) -> [SpacedPart] {
+/// Where the message is for everyone in the room (the core says so, `namesRoom`), "@room" in it
+/// is a mention, as a person's name is.
+func formatted(_ body: EventBody, people: [String: Named], me: String, shown: Set<Int>, size: CGFloat, namesRoom: Bool = false) -> [SpacedPart] {
+    let parts = wordsOf(body, people: people, me: me, shown: shown, size: size)
+    return namesRoom ? parts.map(withRoom) : parts
+}
+
+/// "@room" by itself among words, as the core knows a name written there (`stands_alone`,
+/// timeline.rs).
+private let roomAmongWords = try? NSRegularExpression(
+    pattern: #"(?<![^\s(\[{"'“‘«¿])@room(?=[,.;:!?)\]}"'’”»…]*(?:\s|$))"#)
+
+/// A part with "@room" in its words as the mention it is, drawn as a pill (`drawnWords`).
+private func withRoom(_ spaced: SpacedPart) -> SpacedPart {
+    let part: WordsPart = switch spaced.part {
+    case let .words(words): .words(withRoom(words))
+    case .code: spaced.part
+    case let .quote(inner): .quote(inner.map(withRoom))
+    case let .table(table):
+        .table(MessageTable(rows: table.rows.map { $0.map { TableCell(words: withRoom($0.words), heading: $0.heading, align: $0.align) } }))
+    }
+    return SpacedPart(above: spaced.above, part: part)
+}
+
+/// (Not in a link, in code, in someone's name, or under a cover.)
+private func withRoom(_ words: AttributedString) -> AttributedString {
+    let text = String(words.characters)
+    guard text.contains("@room"), let roomAmongWords else { return words }
+    var named = words
+    for match in roomAmongWords.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        guard let range = Range(match.range, in: text),
+              let from = AttributedString.Index(range.lowerBound, within: named),
+              let to = AttributedString.Index(range.upperBound, within: named) else { continue }
+        let plain = named[from..<to].runs.allSatisfy {
+            $0.link == nil && $0[InlineCodeKey.self] == nil && $0[CoveredKey.self] == nil && $0[InlinePictureKey.self] == nil
+        }
+        guard plain else { continue }
+        var looks = AttributeContainer()
+        looks.backgroundColor = Theme.primary
+        looks.foregroundColor = Theme.onPrimary
+        looks.inlinePresentationIntent = .stronglyEmphasized
+        looks[InlinePictureKey.self] = .room
+        named[from..<to].mergeAttributes(looks)
+    }
+    return named
+}
+
+/// `formatted`, but for a mention of the whole room.
+private func wordsOf(_ body: EventBody, people: [String: Named], me: String, shown: Set<Int>, size: CGFloat) -> [SpacedPart] {
     // (The words under a file are drawn as a message's are: a name in them is a pill.)
     let (text, html) = (messageText(body).text, formattedOf(body))
     let plain = [SpacedPart(above: 0, part: .words(linked(text)))]
@@ -220,8 +269,9 @@ enum InlineCodeKey: AttributedStringKey {
 
 /// A picture that stands among the words of a message: an emoji of the sender's own, by its
 /// address, or the pill of someone a mention names (their picture and the words it names
-/// them by; whether it names the reader).
+/// them by; whether it names the reader), or that of everyone in the room.
 enum InlinePicture: Hashable {
+    case room
     case emoji(String)
     case pill(String, words: String, mine: Bool)
 }
@@ -283,8 +333,9 @@ final class InlinePictures {
 /// its edge, then the words it names them by, in bold, on the theme's colour at full strength
 /// (its error colour when it names the reader), with round ends. Drawn whole as one picture
 /// among the words, as high as a line of them reaches from its lowest letters to its highest, and
-/// lowered by as much as they go below the line, so that the line keeps its height. (SwiftUI draws the text background as a rectangle and leaves out inline images) `dark` is the look it is drawn for: its colours are in it.
-@MainActor private func pillPicture(_ userId: String, words: String, mine: Bool, who: Named?, session: Session,
+/// lowered by as much as they go below the line, so that the line keeps its height. Of the whole
+/// room (no `userId`), the words alone. (SwiftUI draws the text background as a rectangle and leaves out inline images) `dark` is the look it is drawn for: its colours are in it.
+@MainActor private func pillPicture(_ userId: String?, words: String, mine: Bool, who: Named?, session: Session,
                                     size: CGFloat, dark: Bool) -> (image: UIImage, drop: CGFloat)? {
     // In the typeface chosen for conversations, at the size its words are drawn (Typefaces.swift).
     let typeface = Typefaces.shared.chat
@@ -294,7 +345,7 @@ final class InlinePictures {
         ?? UIFont.boldSystemFont(ofSize: set.size)
     let high = ceil(plain.ascender - plain.descender)
     let address = who?.avatarUrl
-    let key = "pill \(userId) \(address ?? "") \(words) \(mine) \(Int(high)) \(dark) \(plain.fontName)"
+    let key = "pill \(userId ?? "@room") \(address ?? "") \(words) \(mine) \(Int(high)) \(dark) \(plain.fontName)"
     let made = InlinePictures.shared.picture(key) {
         let looks = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
         // On the theme's error colour where it names the reader, else on its primary; the
@@ -304,16 +355,17 @@ final class InlinePictures {
         // The picture a point inside the pill's edge, round; the words after a third of a
         // letter's width, and as much again after them as before the picture (the web's
         // 0.45 em on each side, less the picture's 0.3 em into it).
-        let round = high - 2
+        let round = userId == nil ? 0 : high - 2
         let edge = (high - round) / 2
         let gap = (set.size * 0.3).rounded()
         let after = (set.size * 0.45).rounded()
+        let before = userId == nil ? after : edge + round + gap
         let drawn = NSAttributedString(string: words, attributes: [.font: bold, .foregroundColor: ink])
         // A very long name is cut short rather than running past the message.
         let wide = min(ceil(drawn.size().width), 260)
         var face: UIImage?
         if let address { face = await session.avatar(address, size: round) }
-        let bounds = CGSize(width: edge + round + gap + wide + after, height: high)
+        let bounds = CGSize(width: before + wide + after, height: high)
         let format = UIGraphicsImageRendererFormat.preferred()
         format.opaque = false
         return UIGraphicsImageRenderer(size: bounds, format: format).image { context in
@@ -327,7 +379,7 @@ final class InlinePictures {
                 let scale = max(round / max(face.size.width, 1), round / max(face.size.height, 1))
                 let (across, tall) = (face.size.width * scale, face.size.height * scale)
                 face.draw(in: CGRect(x: circle.midX - across / 2, y: circle.midY - tall / 2, width: across, height: tall))
-            } else {
+            } else if let userId {
                 // No picture: their initial in their colour, on a lighter ground of it, as everywhere.
                 let hue = Hue.of(userId)
                 UIColor(hue.ground).resolvedColor(with: looks).setFill()
@@ -342,7 +394,7 @@ final class InlinePictures {
             context.cgContext.restoreGState()
             // The words on the line the message's words stand on: as far below the top as
             // the letters reach above it.
-            let line = CGRect(x: edge + round + gap, y: plain.ascender - bold.ascender, width: wide, height: high)
+            let line = CGRect(x: before, y: plain.ascender - bold.ascender, width: wide, height: high)
             drawn.draw(with: line, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
         }
     }
@@ -378,6 +430,7 @@ final class InlinePictures {
         let code = run[InlineCodeKey.self]
         let picture: (image: UIImage, drop: CGFloat)? = switch run[InlinePictureKey.self] {
         case let .emoji(address): emojiPicture(address, session: session, size: size)
+        case .room: pillPicture(nil, words: "@room", mine: false, who: nil, session: session, size: size, dark: dark)
         case let .pill(userId, named, mine):
             pillPicture(userId, words: named, mine: mine, who: people.byId[userId], session: session, size: size, dark: dark)
         case nil: nil
@@ -413,7 +466,8 @@ final class InlinePictures {
 /// Whether a message's formatting names someone: the room's people are wanted then.
 func namesSomeone(_ body: EventBody) -> Bool {
     switch body {
-    case let .text(_, html), let .notice(_, html), let .emote(_, html), let .media(_, _, html, _, _, _, _, _, _, _, _, _, _):
+    case let .text(_, html), let .notice(_, html), let .emote(_, html), let .gallery(_, html, _),
+         let .media(_, _, html, _, _, _, _, _, _, _, _, _, _):
         html?.contains(mentionPrefix) == true
     default: false
     }

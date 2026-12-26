@@ -251,6 +251,9 @@ pub enum ClientError {
     /// the same way.
     #[error("{0}")]
     PackTooLarge(String),
+    /// A picture that cannot go into a pack: the others chosen with it can.
+    #[error("{0}")]
+    PictureRefused(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -261,6 +264,7 @@ impl From<smaltino_core::Error> for ClientError {
             smaltino_core::Error::RoomAddressInvalid(_) => return Self::AddressInvalid(message),
             smaltino_core::Error::MemberCallNotSecure(_) => return Self::MemberNotSecure(message),
             smaltino_core::Error::PackTooLarge => return Self::PackTooLarge(message),
+            smaltino_core::Error::PictureRefused(..) => return Self::PictureRefused(message),
             _ => {}
         }
         // A refused certificate comes with one word for a reason. What Android itself
@@ -2900,57 +2904,45 @@ impl Client {
         .await
     }
 
-    /// Uploads a picture into a pack of a room; resolves to the name it got there.
-    #[allow(clippy::too_many_arguments)]
+    /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`).
     pub async fn add_to_pack(
         self: Arc<Self>,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
         usage: PackUse,
     ) -> Result<String, ClientError> {
         in_runtime(async move {
             Ok(self
                 .app
-                .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
+                .add_to_pack(&room_id, &key, &name, bytes, usage)
                 .await?)
         })
         .await
     }
 
-    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
-    /// taken gets a number. Resolves to the name it got.
-    #[allow(clippy::too_many_arguments)]
+    /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
+    /// number. Resolves to the name it got.
     pub async fn fill_pack(
         self: Arc<Self>,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
     ) -> Result<String, ClientError> {
-        in_runtime(async move {
-            Ok(self
-                .app
-                .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
-                .await?)
-        })
-        .await
+        in_runtime(async move { Ok(self.app.fill_pack(&room_id, &key, &name, bytes).await?) }).await
     }
 
-    /// Uploads a picture, for a pack: resolves to its `mxc://` address.
+    /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of
+    /// it, for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
     pub async fn upload_for_pack(
         self: Arc<Self>,
-        mime: String,
+        name: String,
         bytes: Vec<u8>,
-    ) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.upload_for_pack(&mime, bytes).await?) }).await
+    ) -> Result<PackImage, ClientError> {
+        in_runtime(async move { Ok(self.app.upload_for_pack(&name, bytes).await?) }).await
     }
 
     /// Puts uploaded pictures into the user's own pack.
@@ -3561,6 +3553,12 @@ impl Timeline {
         reason: Option<String>,
     ) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle.report(&id, reason.as_deref()).await?) }).await
+    }
+
+    /// Whether the reader has the end of the conversation before them, the app in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) {
+        self.handle.watching(watching);
     }
 
     /// Notes that the conversation was read up to this event and is being left.
