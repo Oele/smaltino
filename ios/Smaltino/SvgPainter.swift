@@ -25,12 +25,17 @@ import WebKit
 /// app's own asks of the page from a world apart (`WKContentWorld.defaultClient`): a drawing
 /// WebKit cannot draw fails there. Drawings wait their turn, as one web view draws them one
 /// after another; one that takes longer than `allowed` is given up, and its web view with it.
+/// WebKit's own start does not count: its processes took longer than that on a busy device, and
+/// a drawing given up is a file from then on.
 @MainActor
 final class SvgPainter {
     static let shared = SvgPainter()
 
-    /// How long a drawing may take, before it is given up: its web view's start included.
+    /// How long a drawing may take, before it is given up.
     private static let allowed: Duration = .seconds(5)
+
+    /// How long a new web view may take to draw its first, which is nothing (`Sheet.start`).
+    private static let toStart: Duration = .seconds(20)
 
     /// How long the web view is kept for the next drawing, after the last.
     private static let kept: Duration = .seconds(30)
@@ -61,27 +66,43 @@ final class SvgPainter {
         """
     }
 
-    /// The drawing on `page` as a picture of `width` by `height` pixels; nil where it could not
-    /// be drawn, or not in time.
-    func draw(_ page: String, width: Int, height: Int) async -> CGImage? {
+    /// What became of a drawing.
+    enum Outcome {
+        case drawn(CGImage)
+        /// It cannot be drawn, or not in time.
+        case not
+        /// WebKit did not start, which says nothing of the drawing.
+        case noStart
+    }
+
+    /// The drawing on `page` as a picture of `width` by `height` pixels.
+    func draw(_ page: String, width: Int, height: Int) async -> Outcome {
         await turn()
-        defer { next() }
-        let over = Over()
-        let drawing = Task {
-            defer { over.done = true }
-            guard let sheet = await ready() else { return nil as CGImage? }
-            return await sheet.draw(page, width: width, height: height)
+        defer {
+            closeIdle()
+            next()
         }
-        let drawn = await Self.within(Self.allowed) { await drawing.value }
+        guard let sheet = await inTime(Self.toStart, { await self.ready() }) else { return .noStart }
+        guard let drawn = await inTime(Self.allowed, { await sheet.draw(page, width: width, height: height) }) else { return .not }
+        return .drawn(drawn)
+    }
+
+    /// What `work` gives; nil where it gives nothing, or not within `allowed`. A web view that
+    /// took too long, or that stopped, is not used again: the next drawing has one of its own,
+    /// made anew.
+    private func inTime<T>(_ allowed: Duration, _ work: @escaping @MainActor () async -> T?) async -> T? {
+        let over = Over()
+        let working = Task {
+            defer { over.done = true }
+            return await work()
+        }
+        let given = await Self.within(allowed) { await working.value }
         if !over.done || sheet?.closed == true {
-            // (One that took too long, or whose web view stopped, is not used again: the next
-            // drawing has a web view of its own, made anew.)
-            drawing.cancel()
+            working.cancel()
             sheet?.close()
             sheet = nil
         }
-        closeIdle()
-        return drawn
+        return given
     }
 
     /// Lets the web view go, and WebKit's process for it, once no drawing came for a while.
@@ -95,7 +116,7 @@ final class SvgPainter {
         }
     }
 
-    /// The web view to draw in: the one there is, or one made anew.
+    /// The web view to draw in: the one there is, or one made anew and started.
     private func ready() async -> Sheet? {
         if let sheet, !sheet.closed { return sheet }
         if rules == nil {
@@ -106,7 +127,7 @@ final class SvgPainter {
         guard let rules, !Task.isCancelled else { return nil }
         let made = Sheet(rules: rules)
         sheet = made
-        return made
+        return await made.start() ? made : nil
     }
 
     private func turn() async {
@@ -198,6 +219,12 @@ private final class Sheet: NSObject, WKNavigationDelegate {
         view.accessibilityElementsHidden = true
         super.init()
         view.navigationDelegate = self
+    }
+
+    /// Has WebKit start all it draws with, by a drawing of nothing; whether it did.
+    func start() async -> Bool {
+        let nothing = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#.utf8)
+        return await draw(SvgPainter.page(nothing, width: 1, height: 1), width: 1, height: 1) != nil
     }
 
     /// The drawing on `page`, `width` by `height` pixels; nil where it could not be drawn.

@@ -398,10 +398,13 @@ final class Session {
         let attempt = UUID()
         let coming = Task { [client] () -> UIImage? in
             guard let bytes = try? await client.media(source: source, fresh: fresh) else { return nil }
-            let drawn = await Svg.picture(bytes, side: side)
+            switch await Svg.picture(bytes, side: side) {
+            case let .drawn(drawn): return UIImage(cgImage: drawn)
             // (Not where the app went out of sight meanwhile, which WebKit does not draw for.)
-            if drawn == nil, side == Svg.smallSide, UIApplication.shared.applicationState == .active { Undrawn.shared.add(source) }
-            return drawn
+            case .not where side == Svg.smallSide && UIApplication.shared.applicationState == .active: Undrawn.shared.add(source)
+            case .not, .noStart: break
+            }
+            return nil
         }
         drawingsComing[key] = (attempt, coming)
         let drawn = await coming.value
