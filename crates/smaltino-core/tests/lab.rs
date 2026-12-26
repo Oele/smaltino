@@ -14154,12 +14154,12 @@ async fn what_happens_to_a_pinned_message_far_back_is_told() {
         base: dir.path().to_str().unwrap().to_owned(),
         key: None,
     };
-    let name = format!("wiebe{}", common::run());
-    register(&lab, &name, "wiebe-secret-1").await;
-    let (wiebe, _sub, _rooms) = syncing(&store(&dir), &lab, &name, "wiebe-secret-1").await;
-    let room = (wiebe.create_room(Some("Kiln rota"), &[], false, None).await).unwrap();
+    let name = format!("wubbe{}", common::run());
+    register(&lab, &name, "wubbe-secret-1").await;
+    let (wubbe, _sub, _rooms) = syncing(&store(&dir), &lab, &name, "wubbe-secret-1").await;
+    let room = (wubbe.create_room(Some("Kiln rota"), &[], false, None).await).unwrap();
     let (on_items, mut items) = channel::<Vec<TimelineItem>>();
-    let timeline = wiebe.open_timeline(&room, on_items).await.unwrap();
+    let timeline = wubbe.open_timeline(&room, on_items).await.unwrap();
     let sent = |items: &[TimelineItem], text: &str| {
         items.iter().find_map(|item| match item {
             TimelineItem::Event {
@@ -14174,7 +14174,7 @@ async fn what_happens_to_a_pinned_message_far_back_is_told() {
     for text in ["the old rota", "never open it hot"] {
         timeline.send_text(text).await.unwrap();
         let (id, event) = wait_for(&mut items, text, |items| sent(items, text)).await;
-        wiebe.set_pinned(&room, &event, true).await.unwrap();
+        wubbe.set_pinned(&room, &event, true).await.unwrap();
         pinned.push((id, event));
     }
     let [(rota_item, rota), (_, hot)] = &pinned[..] else {
@@ -14190,7 +14190,7 @@ async fn what_happens_to_a_pinned_message_far_back_is_told() {
 
     // The other device holds the latest few of the conversation, and both that are pinned.
     let (other, _other_sub, mut other_rooms) =
-        syncing(&store(&other_dir), &lab, &name, "wiebe-secret-1").await;
+        syncing(&store(&other_dir), &lab, &name, "wubbe-secret-1").await;
     wait_for(&mut other_rooms, "the room on the other device", |rooms| {
         find(rooms, &room).map(|_| ())
     })
@@ -14221,7 +14221,7 @@ async fn what_happens_to_a_pinned_message_far_back_is_told() {
         match what {
             "corrected" => timeline.edit(rota_item, "the new rota").await.unwrap(),
             "deleted" => timeline.delete(rota_item).await.unwrap(),
-            _ => wiebe.set_pinned(&room, hot, false).await.unwrap(),
+            _ => wubbe.set_pinned(&room, hot, false).await.unwrap(),
         }
         wait_for(&mut told, what, |told| (told.len() > before).then_some(())).await;
         let listed = other.pins(&room).await.unwrap().messages;
