@@ -341,7 +341,7 @@ struct RoomListView<Notices: View>: View {
                 // (Its sections one after another, none folded away; or what a filter left.)
                 RoomRail(session: session, sections: state.filters.isEmpty ? shelves.map(\.rooms) : [shown], chosen: chosen,
                          more: hasMore ? showMore : nil, moreAt: [shown.count, growsBaseList ? session.rooms.count : 0]) {
-                    path.append($0.id)
+                    openRow($0)
                 }
             case .full:
                 list(shown: shown, shelves: shelves)
@@ -573,7 +573,7 @@ struct RoomListView<Notices: View>: View {
             // (A button rather than a link: without the link's arrow at the row's end, the
             // time and what is unread stand at the edge, as on Android. No lines between the
             // rows, which Android has none of: ListRow.)
-            RoomRow(session: session, room: room, chosen: room.id == chosen) { path.append(room.id) }
+            RoomRow(session: session, room: room, chosen: room.id == chosen) { openRow(room) }
                 .accessibilityIdentifier("room \(room.name)")
                 // (Lifted for its menu in the shape it lights in.)
                 .contentShape(.contextMenuPreview, InsetRow())
@@ -685,6 +685,16 @@ struct RoomListView<Notices: View>: View {
         tend(priority: .medium) { client in
             listState.heard[room.id] = try await client.chooseHearing(roomId: room.id, how: how)
         }
+    }
+
+    /// Opens a room from its row. The row of the one that is open beside the list opens it once
+    /// more: marked as unread meanwhile (from its row's menu), it is read now, and the mark goes.
+    /// (The conversation itself leaves a mark be that was set while it was open.)
+    private func openRow(_ room: RoomSummary) {
+        if room.id == chosen && room.markedUnread {
+            tend { try await $0.markRoomUnread(roomId: room.id, unread: false) }
+        }
+        path.append(room.id)
     }
 
     /// Does something about a room; a refusal is said above the list.

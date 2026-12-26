@@ -2160,3 +2160,21 @@ clock is behind counts with the next word of the server too: it seems older than
 
 When it can go: when a release of matrix-sdk keeps the count that comes with a thread's root (the
 test passes without the change).
+
+## matrix-sdk-ui 0.21.0 + how far a room is read, without its mark "unread"
+
+Ours, 2026-12-26: `matrix-sdk-ui.patch` (`Timeline::send_fully_read` in `src/timeline/mod.rs`).
+Not reported upstream.
+
+Why it is needed: `Timeline::send_single_receipt` with `m.fully_read` also takes the user's mark
+"unread" (`m.marked_unread`) off the room, sent or not. A room that the user marks as unread from
+its open conversation is left at that moment, which notes how far it was read: the mark was gone
+again a tenth of a second after it was set. The core knows which marks are newer than the
+conversation, and takes the others away itself (`crates/smaltino-core/src/marks.rs`).
+
+What it does: the same request where `send_single_receipt` would send one, and nothing else.
+
+`crates/smaltino-core/tests/lab.rs` has it: `a_mark_set_while_the_conversation_is_open_stays`.
+
+When it can go: when a release of matrix-sdk-ui sends `m.fully_read` without unsetting the flag,
+or lets the caller say so.

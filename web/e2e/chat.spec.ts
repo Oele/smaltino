@@ -9517,6 +9517,59 @@ test("a room marked as unread has a dot in the list until it is marked as read",
   await expect(row(j, kettle).locator(".list-row-headline")).toHaveCSS("font-weight", "400");
 });
 
+// Marked as unread from the list while its conversation is open beside it, a room stays so:
+// what comes in there is seen and read, and the page left and looked at again, and still it is
+// marked, to come back to. (The next message to come in took the mark away, and so did a look
+// at another tab.) Its row chosen once more, it is read. The core's own test has the rest:
+// `a_mark_set_while_the_conversation_is_open_stays`.
+test("a room marked as unread beside its open conversation stays so until it is opened again", async ({ browser }) => {
+  const run = runId();
+  const [ida, udo] = [await register(`ida${run}`), await register(`udo${run}`)];
+  const name = `Kettle ${run}`;
+  const room = await createPlainRoom(await apiToken(ida), name, [udo]);
+  const other = await apiToken(udo);
+  await joinRoom(other, room);
+  const page = await openPage(browser);
+  await signIn(page, ida);
+  await openRow(page, name);
+  await conversationOpen(page);
+  const dot = row(page, name).getByRole("img", { name: "Marked as unread" });
+  /** What the server is told of the mark, in order. */
+  const told: boolean[] = [];
+  page.context().on("request", (request) => {
+    if (request.method() === "PUT" && request.url().endsWith("/account_data/m.marked_unread")) told.push(request.postDataJSON().unread);
+  });
+  const receipt = () => page.context().waitForEvent("request", (request) => request.method() === "POST" && request.url().includes("/receipt/"));
+
+  await row(page, name).click({ button: "right" });
+  await page.getByRole("menu", { name }).getByRole("menuitem", { name: "Mark as unread" }).click();
+  await expect(dot).toBeVisible();
+  const read = receipt();
+  await sendRaw(other, room, { msgtype: "m.text", body: "the kettle boils" });
+  await expect(messages(page).getByText("the kettle boils")).toBeInViewport();
+  await read;
+  // The page out of sight, and looked at again: where the reading stopped is told, and read.
+  const seen = (visible: boolean) =>
+    page.evaluate((visible) => {
+      Object.defineProperty(document, "visibilityState", { value: visible ? "visible" : "hidden", configurable: true });
+      Object.defineProperty(document, "hasFocus", { value: () => visible, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visible);
+  await seen(false);
+  await seen(true);
+  const again = receipt();
+  await sendRaw(other, room, { msgtype: "m.text", body: "the tea is drawn" });
+  await expect(messages(page).getByText("the tea is drawn")).toBeInViewport();
+  await again;
+  await expect(dot).toBeVisible();
+  expect(told).toEqual([true]);
+
+  // Its row chosen once more: read.
+  await row(page, name).click();
+  await expect(dot).toHaveCount(0);
+  expect(told).toEqual([true, false]);
+});
+
 // Rooms that are there to be joined: found among those the server lists, or by address.
 // The room's info, beside the conversation as in Element: the files
 // sent into the room, a link to it; and leaving a room from its row in the list.

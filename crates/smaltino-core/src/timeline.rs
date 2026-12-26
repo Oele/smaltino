@@ -20,7 +20,7 @@ use matrix_sdk::{
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId,
         OwnedUserId, RoomId, UInt, UserId,
-        api::client::{config::get_room_account_data, receipt::create_receipt::v3::ReceiptType},
+        api::client::config::get_room_account_data,
         events::AnyMessageLikeEventContent,
         events::Mentions,
         events::RoomAccountDataEventType,
@@ -66,6 +66,7 @@ use crate::{
     call_items::{CallChanges, CallItems, CallStanding},
     forwards::{ForwardedFrom, Origins},
     ignored::Ignored,
+    marks::Opened,
     one_line,
     pause::{Pausing, cut_off_by_a_pause},
     rooms::settle,
@@ -3258,6 +3259,7 @@ impl App {
         sink: Sink,
         mut distrust_next: bool,
     ) -> Result<TimelineHandle> {
+        let opened = Opened::now();
         let room = self.room(room_id)?;
         let own_user = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let turn = self.turns.of(room.room_id());
@@ -3323,7 +3325,7 @@ impl App {
             (None, Focus::Live) if !read_somewhere => newest_without_a_line(&items),
             _ => None,
         };
-        let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
+        let left = Left::opened(opened, left, &room, &focus, &self.pausing, unplaced);
         let changes = Arc::new(Mutex::new(VecDeque::with_capacity(REMEMBERED_CHANGES)));
         let former = Arc::new(Former::default());
         let updates = Subscription::spawn({
@@ -3540,6 +3542,8 @@ async fn left_at_synced(room: &Room) -> Option<OwnedEventId> {
 /// (`TimelineHandle::left_at`).
 #[derive(Debug)]
 struct Left {
+    /// When the timeline was opened: a mark "unread" that was set since stays (`marks.rs`).
+    opened: Opened,
     place: Mutex<(Option<OwnedEventId>, Option<OwnedEventId>)>,
     /// The messages of the reader's own, sent from here, that were noted as read up to
     /// (`own_read`); and the last event that was, one of those or one they saw come in
@@ -3575,6 +3579,7 @@ impl Left {
     /// `unplaced` is the newest event the room held, where nothing said up to where the
     /// reader had read (see `newest_without_a_line`).
     fn opened(
+        opened: Opened,
         left: Option<OwnedEventId>,
         room: &Room,
         focus: &Focus,
@@ -3583,6 +3588,7 @@ impl Left {
     ) -> Arc<Self> {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
+            opened,
             place: Mutex::new((left, then)),
             noted: Mutex::new((HashSet::new(), None)),
             noting: tokio::sync::Mutex::new(()),
@@ -3741,10 +3747,7 @@ impl Left {
                 return;
             }
             left.pausing.over().await;
-            match timeline
-                .send_single_receipt(ReceiptType::FullyRead, event.clone())
-                .await
-            {
+            match left.tell_read_to(&timeline, event.clone()).await {
                 // (Not sent where the server has it there or further down already.)
                 Ok(false) => {}
                 Ok(true) => {
@@ -3760,6 +3763,23 @@ impl Left {
                 Err(e) => tracing::warn!("could not note up to where the room is read: {e}"),
             }
         });
+    }
+
+    /// Tells the server that the room is read up to `event`, and whether that was further down
+    /// than it had it. The user's mark "unread" goes with it (`take_mark_away`).
+    async fn tell_read_to(&self, timeline: &Timeline, event: OwnedEventId) -> Result<bool> {
+        let further = timeline.send_fully_read(event).await?;
+        self.take_mark_away(timeline.room()).await?;
+        Ok(further)
+    }
+
+    /// Takes the user's mark "unread" off `room`, which is read now: one that was there as the
+    /// conversation was opened, and none that they set here since (`marks.rs`).
+    async fn take_mark_away(&self, room: &Room) -> Result<()> {
+        if !self.opened.before_mark_of(room) {
+            room.set_unread_flag(false).await?;
+        }
+        Ok(())
     }
 
     fn place(&self) -> std::sync::MutexGuard<'_, (Option<OwnedEventId>, Option<OwnedEventId>)> {
@@ -4857,18 +4877,23 @@ impl TimelineHandle {
     /// alone, as their privacy says. A room the user marked as unread is read now, and the
     /// mark goes: the SDK takes it away only for a receipt outside every thread, and this
     /// timeline's receipts are for the main thread (threaded events are hidden in it).
-    /// Only a mark that was there before the receipt went: one set while it was on its way
-    /// stays. (The app sends one as its page is looked at again; a click there on "Mark as
-    /// unread" in the room's info, at once, was undone by the receipt it set off.)
+    /// Only a mark that was there before the receipt went, and that the user did not set here
+    /// while this conversation was open: such a one stays until the room is opened again
+    /// (`marks.rs`). (The app sends one as its page is looked at again; a click there on "Mark
+    /// as unread" in the room's info, at once, was undone by the receipt it set off.)
     pub async fn mark_as_read(&self) -> Result<()> {
         self.pausing
             .through(|| async {
                 let room = self.timeline().room().clone();
                 let marked = room.is_marked_unread();
                 let receipt = self.privacy.read_receipt(&room.client()).await;
-                self.timeline().mark_as_read(receipt).await?;
-                if marked && room.is_marked_unread() {
-                    room.set_unread_flag(false).await?;
+                let timeline = self.timeline();
+                // (With nothing in it to send one for, the SDK would only take the mark away.)
+                if timeline.latest_event_id().await.is_some() {
+                    timeline.mark_as_read(receipt).await?;
+                }
+                if marked {
+                    self.left.take_mark_away(&room).await?;
                 }
                 Ok(())
             })
@@ -4915,9 +4940,7 @@ impl TimelineHandle {
         self.pausing.over().await;
         let event = <&EventId>::try_from(event_id)?.to_owned();
         let timeline = self.timeline();
-        timeline
-            .send_single_receipt(ReceiptType::FullyRead, event.clone())
-            .await?;
+        self.left.tell_read_to(&timeline, event.clone()).await?;
         let room = timeline.room();
         LEFT_AT
             .lock()
