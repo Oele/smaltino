@@ -1454,12 +1454,14 @@ private fun ConversationAt(
     // correcting are not offered; where they may not react, reacting is not.
     val mayAdd = posting(client, roomId)
     fun react(item: TimelineItem.Event, key: String, shortcode: String? = null) {
+        val own = item.reactions.any { it.key == key && it.own }
         // (Suspended, or where only some members react: who gave which can still be looked
-        // at; giving is said not to work.)
+        // at; giving is said not to work. One's own is taken back also where somebody's changed
+        // identity holds back what is sent: that is a deletion.)
         if (suspendedNow) return refuse(suspendedWords())
-        if (mayAdd.heldBack) return refuse(t("Until you verify them again or withdraw the verification, nothing is sent here."))
-        if (!mayAdd.mayReact) return refuse(t("Only some members can react in this conversation."))
-        if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
+        if (mayAdd.heldBack && !own) return refuse(t("Until you verify them again or withdraw the verification, nothing is sent here."))
+        if (!mayAdd.mayReact && !mayAdd.heldBack) return refuse(t("Only some members can react in this conversation."))
+        if (!own) feel.performHapticFeedback(Haptics.done)
         ask {
             if (shortcode == null) it.toggleReaction(item.id, key)
             else it.toggleCustomReaction(item.id, key, shortcode)

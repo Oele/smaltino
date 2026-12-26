@@ -4512,7 +4512,8 @@ impl TimelineHandle {
     }
 
     /// Adds the user's reaction `key` (an emoji) to a message, or takes it back if it is
-    /// there already.
+    /// there already. Taking it back is a deletion, and goes also where somebody's changed
+    /// identity holds back what is sent (`held.rs`).
     pub async fn toggle_reaction(&self, id: &str, key: &str) -> Result<()> {
         self.react(id, key, None).await
     }
@@ -4530,11 +4531,19 @@ impl TimelineHandle {
         key: &str,
         extra: Option<serde_json::Map<String, serde_json::Value>>,
     ) -> Result<()> {
-        let _turn = self.turn_to_send().await?;
+        let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
+        let timeline = self.timeline();
+        // (The SDK deletes one that was sent at once, not behind what waits in the room's queue,
+        // and takes one that still waits there out of it.)
+        let own = (item.reactions().get(key))
+            .is_some_and(|by| by.contains_key(timeline.room().own_user_id()));
+        if !own {
+            crate::held::refuse_where_held(timeline.room()).await?;
+        }
         // The SDK uses the name only for a new reaction to a remote event.
         // Reactions queued on a pending message keep their usual key alone.
-        self.timeline()
+        timeline
             .toggle_reaction_with_extra_content(&item.identifier(), key, extra)
             .await?;
         Ok(())

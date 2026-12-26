@@ -169,6 +169,16 @@ fn item_of(items: &[TimelineItem], words: &str) -> Option<String> {
     })
 }
 
+/// The reactions to the message with these words.
+fn reactions_to(items: &[TimelineItem], words: &str) -> Option<Vec<String>> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event { reactions, .. } if text_of(item) == Some(words) => {
+            Some(reactions.iter().map(|r| r.key.clone()).collect())
+        }
+        _ => None,
+    })
+}
+
 fn poll_of(items: &[TimelineItem], asked: &str) -> Option<(String, String)> {
     items.iter().find_map(|item| match item {
         TimelineItem::Event {
@@ -329,6 +339,12 @@ async fn nothing_goes_to_someone_verified_whose_identity_changed() {
     }
     wait_for(&mut ugo_items, "the first place at ugo", |items| {
         place_of(items).filter(|at| (at - 523_700.0).abs() < 1.0)
+    })
+    .await;
+
+    timeline.toggle_reaction(&coming, "🏺").await.unwrap();
+    wait_for(&mut ugo_items, "her reaction at ugo", |items| {
+        (reactions_to(items, "coming")? == ["🏺"]).then_some(())
     })
     .await;
 
@@ -534,6 +550,21 @@ async fn nothing_goes_to_someone_verified_whose_identity_changed() {
             .unwrap();
     }
 
+    // A reaction of one's own is taken back, which is a deletion; given again, it is refused.
+    timeline.toggle_reaction(&coming, "🏺").await.unwrap();
+    wait_for(&mut ugo_items, "the reaction gone at ugo", |items| {
+        (reactions_to(items, "coming").as_deref() == Some(&[])).then_some(())
+    })
+    .await;
+    wait_for(&mut items, "the reaction gone at tamsin", |items| {
+        (reactions_to(items, "coming").as_deref() == Some(&[])).then_some(())
+    })
+    .await;
+    refused(
+        "a reaction taken back, given again",
+        timeline.toggle_reaction(&coming, "🏺").await,
+        "Ugo",
+    );
     // A deletion goes, at once, also past what waits.
     timeline.delete(&hot).await.unwrap();
     wait_for(&mut ugo_items, "the deletion at ugo", |items| {
@@ -549,7 +580,7 @@ async fn nothing_goes_to_someone_verified_whose_identity_changed() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after = on_the_server(&lab, &tamsin.app, &room, &tamsin.id).await;
     let new = &after[..after.len() - before.len()];
-    assert_eq!(new, ["m.room.redaction"], "{after:?}\n{before:?}");
+    assert_eq!(new, ["m.room.redaction"; 2], "{after:?}\n{before:?}");
     assert!(
         items
             .borrow()
@@ -624,6 +655,7 @@ fn waits(items: &[TimelineItem], words: &str) -> Option<bool> {
 /// but its own question. It waits, also over a new start of the app, and goes once the other is
 /// verified again.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn what_waited_without_a_connection_waits_on_and_goes_when_verified_again() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -648,6 +680,8 @@ async fn what_waited_without_a_connection_waits_on_and_goes_when_verified_again(
         .await;
     let offline = proxy.add(&json!({ "action": "fail" })).await;
     timeline.send_text("written offline").await.unwrap();
+    let before = item_of(&items.borrow(), "before").unwrap();
+    timeline.toggle_reaction(&before, "🏺").await.unwrap();
     ugo.starts_over().await;
     // (Longer than what a hiccup of the connection takes: `ASK_AGAIN_AFTER_MS`, in the SDK.)
     tokio::time::sleep(Duration::from_secs(31)).await;
@@ -659,6 +693,14 @@ async fn what_waited_without_a_connection_waits_on_and_goes_when_verified_again(
     let mut items = items;
     wait_for(&mut items, "what waits, held back", |items| {
         waits(items, "written offline").filter(|waits| *waits)
+    })
+    .await;
+    // A reaction that waits with it is taken back, there where it waits.
+    let given = |items: &[TimelineItem]| reactions_to(items, "before").unwrap();
+    assert_eq!(given(&items.borrow()), ["🏺"]);
+    timeline.toggle_reaction(&before, "🏺").await.unwrap();
+    wait_for(&mut items, "the waiting reaction gone", |items| {
+        given(items).is_empty().then_some(())
     })
     .await;
     // It is not tried again and again, nor given up.
@@ -721,6 +763,12 @@ async fn what_waited_without_a_connection_waits_on_and_goes_when_verified_again(
         is_sent(items, "written offline")
     })
     .await;
+    timeline.send_text("after it").await.unwrap();
+    wait_for(&mut ugo_items, "what came after, at ugo", |items| {
+        has_text(items, "after it")
+    })
+    .await;
+    assert!(given(&ugo_items.borrow()).is_empty(), "what was taken back");
     for app in [ugo.app, tamsin.app] {
         app.logout().await.unwrap();
     }

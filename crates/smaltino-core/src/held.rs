@@ -27,8 +27,8 @@
 //!   no message of the room: a call, which is not joined, and a place that is shared as it changes.
 //!
 //! What waited in the queue, and the latest place, goes out once it is settled ([`Held`]),
-//! wherever that was done. Deleting a message, saying what is read, and the room's own state (its
-//! name, who is in it) go on as before.
+//! wherever that was done. Deleting a message, taking back a reaction (which is a deletion too),
+//! saying what is read, and the room's own state (its name, who is in it) go on as before.
 
 use std::{
     collections::HashMap,

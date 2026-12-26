@@ -4012,13 +4012,14 @@ const EventRow = memo(function EventRow({
               // press, where there is no mouse).
               title={r.by.map((p) => p.display_name ?? localpart(p.user_id)).join(", ")}
               // (Suspended, or where only some members react: who gave it can still be
-              // looked at; giving is said not to work.)
+              // looked at; giving is said not to work. One's own is taken back also where
+              // somebody's changed identity holds back what is sent: that is a deletion.)
               onClick={() =>
                 suspended
                   ? say(suspendedWords())
-                  : adding.held_back
+                  : adding.held_back && !r.own
                     ? say(t("Until you verify them again or withdraw the verification, nothing is sent here."))
-                    : !adding.may_react
+                    : !adding.may_react && !adding.held_back
                       ? say(t("Only some members can react in this conversation."))
                       : inOpen((open) => open.toggleReaction(item.id, r.key))
               }
