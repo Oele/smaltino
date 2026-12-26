@@ -9350,6 +9350,9 @@ test("unread counts can become dots on this device while mentions and totals sta
     }
     return button;
   };
+  // (On a busy machine the list can take its new order only after the counts are there: Wheel, of
+  // which the last message is, goes over Kiln, and Kiln then stands under the pointer.)
+  await expect.poll(async () => (await box(wheelRow)).y < (await box(row(page, "Kiln"))).y).toBe(true);
   // (What unfolds above the list moves its rows from under the pointer.)
   const settled = async () => {
     let before = -1;
