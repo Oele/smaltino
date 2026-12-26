@@ -29,10 +29,27 @@ enum MediaSamples {
 }
 
 /// Pictures, sounds and videos go without what they say of where, when and by whom they were
-/// made (MediaMetadata), and without anything else of them changing; the web app's and
-/// Android's tests strip the same samples. No server and no app: ComposerTests sends some
-/// through the lab.
+/// made (MediaMetadata; of a JPEG, PNG, GIF or WebP the core), and without anything else of them
+/// changing, but for a picture whose file is damaged, which goes in a new one or is not sent; the
+/// web app's and Android's tests strip the same samples. No server and no app: ComposerTests
+/// sends some through the lab.
 final class MediaMetadataTests: XCTestCase {
+    /// What goes of a file, as `withoutNotes` in the app has it (Attachments.swift).
+    static func clean(_ data: Data, name: String? = nil) throws -> Data {
+        switch try pictureForMessage(file: data, name: name) {
+        case .other: MediaMetadata.withoutMetadata(data)
+        case .asItWas(let bytes): bytes
+        case .anew(let bytes, _, _, _): bytes
+        }
+    }
+
+    /// How a picture's EXIF note says it is to be turned, as iOS reads it; 1 for not at all.
+    static func orientation(_ data: Data) -> Int {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return 1 }
+        return properties[kCGImagePropertyOrientation] as? Int ?? 1
+    }
+
     func testEverySampleLosesItsMetadataAndKeepsItsPicturesFramesAndSound() async throws {
         try MediaSamples.here()
         let expected = try MediaSamples.expected()
@@ -41,17 +58,32 @@ final class MediaMetadataTests: XCTestCase {
             let about = expected[name]!
             let mime = about["mime"] as! String
             let original = try MediaSamples.data(name)
-            let stripped = MediaMetadata.withoutMetadata(original)
+            if about["refused"] != nil {
+                XCTAssertThrowsError(try Self.clean(original, name: name), "\(name) is not sent") { error in
+                    guard case ClientError.PictureRefused(let why) = error else { return XCTFail("\(name): \(error)") }
+                    XCTAssertTrue(why.hasPrefix(name), why)
+                }
+                continue
+            }
+            let stripped = try Self.clean(original, name: name)
             for gone in about["forbidden"] as? [String] ?? [] {
                 XCTAssertFalse(MediaSamples.holds(stripped, gone), "\(name) without \"\(gone)\"")
             }
             for kept in about["kept"] as? [String] ?? [] {
                 XCTAssertTrue(MediaSamples.holds(stripped, kept), "\(name) still with \"\(kept)\"")
             }
-            XCTAssertEqual(MediaMetadata.withoutMetadata(stripped), stripped, "\(name) stripped twice")
-            XCTAssertEqual(MediaMetadata.orientationOf(stripped), about["orientation"] as? Int ?? 1, "\(name)'s orientation")
-
+            XCTAssertEqual(try Self.clean(stripped), stripped, "\(name) stripped twice")
             if mime.hasPrefix("image/") {
+                XCTAssertEqual(Self.orientation(stripped), about["orientation"] as? Int ?? 1, "\(name)'s orientation")
+            }
+
+            if about["damaged"] != nil {
+                // (Of one whose file was damaged iOS may have shown nothing, or not all.)
+                let drawn = try XCTUnwrap(drawn(stripped), "\(name) read after")
+                XCTAssertEqual(drawn.width, about["width"] as? Int, "\(name)'s width")
+                XCTAssertEqual(drawn.height, about["height"] as? Int, "\(name)'s height")
+                XCTAssertEqual(drawn.frames, about["frames"] as? Int, "\(name)'s frames")
+            } else if mime.hasPrefix("image/") {
                 let before = drawn(original)
                 let after = drawn(stripped)
                 // (What iOS cannot read before, it need not read after. A BMP that names its

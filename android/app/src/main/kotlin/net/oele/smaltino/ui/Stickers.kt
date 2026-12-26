@@ -547,12 +547,15 @@ private fun ColumnScope.Gifs(client: Client, giphy: String, onPicked: (Attachmen
                                         problem = null
                                         scope.launch {
                                             try {
-                                                // (Without what a program wrote into it, as every picture sent.)
-                                                val bytes = MediaMetadata.withoutMetadata(client.gifBytes(gif.url))
+                                                val bytes = client.gifBytes(gif.url)
                                                 // Named after what it shows, as far as that makes a file name.
                                                 val name = gif.title.filter { it.isLetterOrDigit() || it in " _-" }.trim().ifEmpty { "giphy" } + ".gif"
+                                                val file = Attachment(name, "image/gif", bytes, gif.width, gif.height, null, null, null, null)
                                                 // Handed over as a file, to be sent like one: with words, or taken back.
-                                                onPicked(Attachment(name, "image/gif", bytes, gif.width, gif.height, null, null, null, null))
+                                                // (Without what a program wrote into it, as every picture sent.)
+                                                onPicked(withContext(Dispatchers.Default) { withoutNotes(file) })
+                                            } catch (e: PictureNotSent) {
+                                                problem = e.message
                                             } catch (e: ClientException) {
                                                 problem = e.message
                                             } finally {

@@ -183,6 +183,10 @@ fun notSentWords(why: NotSent?): String = when (why) {
     NotSent.OTHER, null -> t("Could not be sent.")
 }
 
+/** The same of how it went in one: why a picture is not to be sent is said in the core's words ([PictureNotSent]). */
+private fun notSentWords(outcome: SentTo): String =
+    outcome.detail?.takeIf { outcome.why == NotSent.UNREADABLE } ?: notSentWords(outcome.why)
+
 /**
  * What a message not sent says under it of why, in the same words as on the web and iOS: by
  * the kind of failure the core tells apart (`NotSent`, several.rs).
@@ -250,7 +254,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                         ListRow(
                             name,
                             Modifier.outset().testTag("sent-to-room"),
-                            supporting = listOfNotNull(progress, notSentWords(outcome.why)).joinToString("\n"),
+                            supporting = listOfNotNull(progress, notSentWords(outcome)).joinToString("\n"),
                             wrap = true,
                             leading = picture,
                             trailing = Trailing.Control {
@@ -332,17 +336,17 @@ private class ShareBatch(
     // one read is kept: not every video for as long as how it went is on screen.
     private val reading = Mutex()
     private var ready: Pair<Int, Outgoing>? = null
-    private val unreadable = mutableSetOf<Int>()
+    private val unreadable = mutableMapOf<Int, IOException>()
     private suspend fun prepared(index: Int, retry: Boolean): Outgoing = reading.withLock {
         ready?.takeIf { it.first == index }?.let { return@withLock it.second }
         // (One that could not be read is tried again by "Try again" alone, not for the next
         // conversation that comes to it: they all say the same.)
-        if (!retry && index in unreadable) throw IOException("could not read shared file")
+        if (!retry) unreadable[index]?.let { throw it }
         val text = if (index == 0) what.text else null
         val file = try {
             what.files.getOrNull(index)?.let { readShared(context, it) }
         } catch (e: IOException) {
-            unreadable.add(index)
+            unreadable[index] = e
             throw e
         }
         unreadable.remove(index)
@@ -364,7 +368,7 @@ private class ShareBatch(
                 if (waiting.isNotEmpty()) client.sendAgain(id, waiting)
                 else client.sendToRooms(listOf(id), prepared(index, retry), quiet).single()
             } catch (e: IOException) {
-                return SentTo(id, false, NotSent.UNREADABLE, e.message, emptyList())
+                return SentTo(id, false, NotSent.UNREADABLE, (e as? PictureNotSent)?.message, emptyList())
             } catch (e: ClientException) {
                 return SentTo(id, false, NotSent.OTHER, e.message, waiting)
             }

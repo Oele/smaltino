@@ -6,9 +6,10 @@ import { orientationOf, SAMPLE_MARK, withoutMetadata } from "../src/metadata";
 import { apiToken, createPlainRoom, downloadMedia, LAB, rawEvents, register, runId, type User } from "./lab";
 
 // Pictures, sounds and videos go without what they say of where, when and by whom they were
-// made (src/metadata.ts), and without anything else of them changing. The samples, with such
-// metadata in them and nobody named, are in tests/fixtures/metadata (made by make.py there);
-// Android's MediaMetadataTest and iOS's MediaMetadataTests strip the same ones.
+// made (src/metadata.ts; of a JPEG, PNG, GIF or WebP the core, asked in src/media.ts), and
+// without anything else of them changing. The samples, with such metadata in them and nobody
+// named, are in tests/fixtures/metadata (made by make.py there); Android's MediaMetadataTest and
+// iOS's MediaMetadataTests strip the same ones.
 
 const SAMPLES = resolve("../tests/fixtures/metadata");
 
@@ -21,6 +22,12 @@ interface Sample {
   orientation?: number;
   /** How many tracks of timed metadata a video has: they stay, their samples blanked. */
   timed?: number;
+  /** A picture whose file is not made as its kind should be. */
+  damaged?: boolean;
+  /** What such a picture is written anew as; without it, it goes as it is all the same (what is whole of it). */
+  anew?: string;
+  /** Such a picture that moves, and is not to be sent. */
+  refused?: boolean;
   /** What must be gone after stripping (in Latin-1). */
   forbidden: string[];
   /** What must still be there: what showing or playing it needs. */
@@ -28,6 +35,8 @@ interface Sample {
 }
 
 const expected = JSON.parse(readFileSync(join(SAMPLES, "expected.json"), "utf8")) as Record<string, Sample>;
+/** The pictures that the core looks after: sent through the lab below. */
+const pictures = Object.keys(expected).filter((name) => /^image\/(jpeg|png|gif|webp)$/.test(expected[name]!.mime));
 
 function sample(name: string): Uint8Array {
   return new Uint8Array(readFileSync(join(SAMPLES, name)));
@@ -67,9 +76,9 @@ function dataSamples(path: string, index: number): Buffer {
   return result.stdout;
 }
 
-type Facts = { width: number; height: number; frames: number; durationMs: number } | "unreadable";
+type Facts = { width: number; height: number; frames: number; durationMs: number; pixels: string } | "unreadable";
 
-/** What this browser shows of a picture: its size (turned as its note says), frames and how long they last together. */
+/** What this browser shows of a picture: its size (turned as its note says), frames and how long they last together, and a checksum of the first one's pixels. */
 function pictureFacts(page: Page, bytes: Uint8Array, mime: string): Promise<Facts> {
   return page.evaluate(
     async ({ data, mime }) => {
@@ -80,8 +89,12 @@ function pictureFacts(page: Page, bytes: Uint8Array, mime: string): Promise<Fact
       } catch {
         return "unreadable" as const;
       }
-      const facts = { width: bitmap.width, height: bitmap.height, frames: 1, durationMs: 0 };
+      const facts = { width: bitmap.width, height: bitmap.height, frames: 1, durationMs: 0, pixels: "" };
+      const drawn = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+      drawn.drawImage(bitmap, 0, 0);
       bitmap.close();
+      const digest = await crypto.subtle.digest("SHA-256", drawn.getImageData(0, 0, facts.width, facts.height).data);
+      facts.pixels = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
       // Chromium's ImageDecoder counts the frames of a GIF, an animated WebP or PNG.
       type Decoder = {
         tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } | null };
@@ -108,8 +121,9 @@ function pictureFacts(page: Page, bytes: Uint8Array, mime: string): Promise<Fact
 
 test("every sample loses its metadata, and keeps its pictures, frames and sound", async ({ page }, testInfo) => {
   await page.goto("/");
-  expect(Object.keys(expected).length).toBeGreaterThanOrEqual(21);
-  for (const [name, about] of Object.entries(expected)) {
+  const samples = Object.entries(expected).filter(([name]) => !pictures.includes(name));
+  expect(samples.length).toBeGreaterThanOrEqual(14);
+  for (const [name, about] of samples) {
     const original = sample(name);
     const stripped = withoutMetadata(sample(name));
     for (const gone of about.forbidden) expect(holds(stripped, gone), `${name} without ${JSON.stringify(gone)}`).toBe(false);
@@ -117,8 +131,6 @@ test("every sample loses its metadata, and keeps its pictures, frames and sound"
     expect(holds(stripped, SAMPLE_MARK), `${name}: no marker left`).toBe(false);
     // Stripped again, nothing changes.
     expect(Buffer.from(withoutMetadata(stripped.slice())).equals(Buffer.from(stripped)), `${name} stripped twice`).toBe(true);
-    // A turned picture keeps its orientation, and that alone.
-    expect(orientationOf(stripped), `${name}'s orientation`).toBe(about.orientation ?? 1);
 
     if (about.mime.startsWith("image/")) {
       const before = await pictureFacts(page, original, about.mime);
@@ -172,28 +184,29 @@ async function signIn(page: Page, user: User) {
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
 }
 
-// What the app sends, picked as files: as the server keeps it, without the samples' metadata,
-// with "Send pictures smaller" on (a photo made smaller) and off (pictures as they are, but
-// for their metadata, and a turned photo upright). A sound and a video go as they are, but
-// for their tags, place and dates, and a video's timed metadata (where it was, moment by
-// moment, as an iPhone records it, and in fragments).
-test("what is sent says nothing of where, when and by whom it was made", async ({ page }) => {
-  test.setTimeout(180_000);
+/** Signs `who` in and opens a room of their own to send samples to. */
+async function inRoom(page: Page, who: string) {
   const run = runId();
-  const nia = await register(`nia${run}`);
-  const token = await apiToken(nia);
+  const user = await register(`${who}${run}`);
+  const token = await apiToken(user);
   const roomName = `Samples ${run}`;
   const roomId = await createPlainRoom(token, roomName);
-  await signIn(page, nia);
+  await signIn(page, user);
   await page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: roomName }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
 
-  const send = async (name: string, as: string) => {
+  /** Picks the sample `name` as the file `as`. */
+  const pick = async (name: string, as: string) => {
     await page.locator('.composer input[type="file"]').setInputFiles({ name: as, mimeType: expected[name]!.mime, buffer: Buffer.from(sample(name)) });
     await expect(page.getByRole("list", { name: "Files to send" }).getByRole("button", { name: `Remove ${as}` })).toBeVisible();
+  };
+  const send = async (name: string, as: string) => {
+    await pick(name, as);
     await page.getByRole("button", { name: "Send", exact: true }).click();
     await expect(page.getByRole("list", { name: "Files to send" })).toHaveCount(0, { timeout: 30_000 });
   };
+  /** What the messages in the room are called, or say. */
+  const sent = async () => (await rawEvents(token, roomId)).map((e) => e.content.body);
   /** The file sent as `as`, as the server has it, and its event's info. */
   const arrived = async (as: string) => {
     let content: { url?: string; info?: { w?: number; h?: number; mimetype?: string } } | undefined;
@@ -208,18 +221,43 @@ test("what is sent says nothing of where, when and by whom it was made", async (
   const clean = (bytes: Uint8Array, name: string) => {
     for (const gone of expected[name]!.forbidden) expect(holds(bytes, gone), `${name} as sent, without ${JSON.stringify(gone)}`).toBe(false);
   };
+  return { pick, send, sent, arrived, clean };
+}
+
+// What the app sends, picked as files: as the server keeps it, without the samples' metadata,
+// with "Send pictures smaller" on (a photo made smaller) and off (pictures as they are, but
+// for their metadata, and a turned photo upright). A sound and a video go as they are, but
+// for their tags, place and dates, and a video's timed metadata (where it was, moment by
+// moment, as an iPhone records it, and in fragments).
+test("what is sent says nothing of where, when and by whom it was made", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { send, arrived, clean } = await inRoom(page, "nia");
 
   // Smaller: made again as a JPEG, which has nothing of the camera's notes.
   await send("exif.jpg", "smaller.jpg");
   clean((await arrived("smaller.jpg")).bytes, "exif.jpg");
 
   await page.evaluate(() => localStorage.setItem("smaltino.send-smaller", "off"));
-  for (const name of ["exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.mp3", "located.mp4", "timed.mov", "timed.mp4"]) {
+  for (const name of ["tags.wav", "tags.mp3", "located.mp4", "timed.mov", "timed.mp4"]) {
     await send(name, name);
     const { bytes } = await arrived(name);
     clean(bytes, name);
     // As it was, but for its metadata: what the sample stripped here is.
     expect(Buffer.from(bytes).equals(Buffer.from(withoutMetadata(sample(name)))), `${name} as sent, stripped and nothing else`).toBe(true);
+  }
+  // A picture as it was too, every pixel and frame of it.
+  const whole = pictures.filter((name) => !expected[name]!.damaged && !expected[name]!.orientation);
+  expect(whole.length).toBeGreaterThanOrEqual(8);
+  for (const name of whole) {
+    await send(name, name);
+    const { bytes, info } = await arrived(name);
+    clean(bytes, name);
+    const about = expected[name]!;
+    for (const kept of about.kept) expect(holds(bytes, kept), `${name} still with ${JSON.stringify(kept)}`).toBe(true);
+    const facts = await pictureFacts(page, bytes, about.mime);
+    expect(facts, `${name} as this browser shows it`).toEqual(await pictureFacts(page, sample(name), about.mime));
+    expect(facts, `${name}'s size and frames`).toMatchObject({ width: about.width, height: about.height, frames: about.frames });
+    expect(info, name).toMatchObject({ w: about.width, h: about.height, mimetype: about.mime });
   }
   // A turned photo goes upright, as it is shown, without even its orientation note.
   await send("turned.jpg", "turned.jpg");
@@ -228,4 +266,38 @@ test("what is sent says nothing of where, when and by whom it was made", async (
   expect(orientationOf(turned.bytes)).toBe(1);
   expect(holds(turned.bytes, "Exif\0\0")).toBe(false);
   expect(turned.info).toMatchObject({ w: 48, h: 64, mimetype: "image/jpeg" });
+});
+
+// A picture whose file is damaged is never sent with what it says of where, when and by whom it
+// was made: what can be seen of it goes in a new file, or it is not sent and the user is told why.
+test("a damaged picture is sent without its metadata, or not at all", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { pick, send, sent, arrived, clean } = await inRoom(page, "oda");
+  const damaged = pictures.filter((name) => expected[name]!.damaged);
+  expect(damaged.length).toBeGreaterThanOrEqual(6);
+  for (const smaller of ["on", "off"]) {
+    await page.evaluate((value) => localStorage.setItem("smaltino.send-smaller", value), smaller);
+    for (const name of damaged.filter((one) => !expected[one]!.refused)) {
+      const about = expected[name]!;
+      const as = `${smaller}-${name}`;
+      await send(name, as);
+      const { bytes, info } = await arrived(as);
+      clean(bytes, name);
+      const mime = about.anew ?? about.mime;
+      expect(info, as).toMatchObject({ w: about.width, h: about.height, mimetype: mime });
+      expect(await pictureFacts(page, bytes, mime), as).toMatchObject({ width: about.width, height: about.height, frames: about.frames });
+    }
+  }
+  for (const name of damaged.filter((one) => expected[one]!.refused)) {
+    await pick(name, name);
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    // The file is given back to the box, and nothing of it is sent.
+    await expect(page.getByText(`${name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.`)).toBeVisible();
+    await expect(page.getByRole("list", { name: "Files to send" }).getByRole("button", { name: `Remove ${name}` })).toBeVisible();
+    await page.getByRole("list", { name: "Files to send" }).getByRole("button", { name: `Remove ${name}` }).click();
+    // What is sent after it goes, and it never does.
+    await send("exif.jpg", `after-${name}`);
+    await arrived(`after-${name}`);
+    expect(await sent(), name).not.toContain(name);
+  }
 });

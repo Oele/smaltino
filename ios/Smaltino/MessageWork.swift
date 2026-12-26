@@ -95,14 +95,14 @@ final class MessageWork {
     /// Whether the conversation came on screen only just now, and may still be opening.
     var isOpening: Bool { opened.map { Date.now.timeIntervalSince($0) < 3 } ?? true }
 
-    /// Says what was done, for four seconds.
+    /// Says what was done, for four seconds, or as long as it takes to read.
     func tell(_ words: String, onPins: Bool = false) {
         told = onPins ? nil : words
         toldOnPins = onPins ? words : nil
         tellings += 1
         let mine = tellings
         Task {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(max(4, Double(words.count) / 15)))
             if tellings == mine {
                 told = nil
                 toldOnPins = nil

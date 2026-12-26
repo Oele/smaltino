@@ -1,19 +1,21 @@
-//! A picture as it goes up for a pack: the picture, and nothing else that its file says.
+//! A picture as it goes up for a pack or with a message: the picture, and nothing else that its
+//! file says.
 //!
 //! Nothing in a pack is encrypted, and whoever has the address of a picture in it can read all
-//! of its file. A photo's says where it was taken, when and by which camera (EXIF), what
-//! programs wrote beside it (XMP, IPTC, comments), and often holds a small copy of what it was
-//! before it was cut. Whatever is uploaded for a pack or saved with one is a [`Picture`], and
-//! those are made in one place, which leaves all of that out ([`Picture::new`]).
+//! of its file; one in a message is read by all who are in the conversation. A photo's file says
+//! where it was taken, when and by which camera (EXIF), what programs wrote beside it (XMP,
+//! IPTC, comments), and often holds a small copy of what it was before it was cut. All of that is
+//! left out in one place ([`clean`]). Whatever is uploaded for a pack or saved with one is a
+//! [`Picture`], and those are made of what that leaves.
 //!
 //! Nothing of the picture is written anew for it: the parts of the file that are needed to draw
 //! it stay as they are, and the others go, by what the formats' own specifications say of them:
 //! JPEG (ITU T.81, JFIF, Exif 2.32), PNG (third edition), `GIF89a` and WebP's container. What is
-//! not made as they say cannot be followed, and then there is no `Picture` of it: `by_hand.rs`
-//! writes it anew, or refuses it.
+//! not made as they say cannot be followed, and nothing is left of it here: `by_hand.rs` writes
+//! it anew, or refuses it.
 //!
-//! The apps do the same to what goes in a message (the web's `metadata.ts`, Android's and iOS's
-//! `MediaMetadata`), for more kinds of files. They give one that cannot be followed back as it is.
+//! The apps do the same to the other kinds of files that go in a message: sounds, videos and
+//! photos in HEIC, say (the web's `metadata.ts`, Android's and iOS's `MediaMetadata`).
 
 use image::{ImageFormat, metadata::Orientation};
 
@@ -32,17 +34,14 @@ impl Picture {
     /// that stands still and is to be turned: that is said among what goes, and one that moves
     /// alone, which cannot be written anew, keeps it.
     pub(super) fn new(format: ImageFormat, file: &[u8], width: u32, height: u32) -> Option<Self> {
-        let bytes = match format {
-            ImageFormat::Jpeg => jpeg(file),
-            ImageFormat::Png => png(file),
-            ImageFormat::Gif => gif(file),
-            ImageFormat::WebP => webp(file),
-            _ => None,
-        }?;
+        let clean = clean(format, file)?;
+        if clean.to_turn {
+            return None;
+        }
         Some(Self {
             name: String::new(),
             mime: format.to_mime_type(),
-            bytes,
+            bytes: clean.bytes,
             width,
             height,
             format,
@@ -51,6 +50,28 @@ impl Picture {
 
     pub(super) fn format(&self) -> ImageFormat {
         self.format
+    }
+}
+
+/// A file without what it says besides its picture.
+pub(super) struct Clean {
+    pub(super) bytes: Vec<u8>,
+    /// The picture stands still and is to be turned, which is all that is left of what its
+    /// camera noted.
+    to_turn: bool,
+}
+
+/// What is left of a file, its picture as it was. None where it cannot be followed.
+pub(super) fn clean(format: ImageFormat, file: &[u8]) -> Option<Clean> {
+    match format {
+        ImageFormat::Jpeg => jpeg(file),
+        ImageFormat::Png => png(file),
+        ImageFormat::Gif => gif(file).map(|bytes| Clean {
+            bytes,
+            to_turn: false,
+        }),
+        ImageFormat::WebP => webp(file),
+        _ => None,
     }
 }
 
@@ -70,13 +91,13 @@ fn only_turned(turn: Orientation) -> [u8; 26] {
 /// A JPEG without what cameras and programs say in it (the APP segments, but those of its
 /// colours and of its kind), without comments, and without what follows its end: the rest of an
 /// MPF file, a video, a map of its lights.
-fn jpeg(file: &[u8]) -> Option<Vec<u8>> {
+fn jpeg(file: &[u8]) -> Option<Clean> {
     if !file.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
     let mut kept = file[..2].to_vec();
     let mut at = 2;
-    let mut drawn = false;
+    let (mut drawn, mut to_turn) = (false, false);
     // (One that breaks off in the middle of its picture is shown as far as it goes.)
     while !(drawn && at == file.len()) {
         if *file.get(at)? != 0xFF {
@@ -90,6 +111,11 @@ fn jpeg(file: &[u8]) -> Option<Vec<u8>> {
         if marker == 0xD9 {
             break;
         }
+        // These hold nothing, and mean nothing here.
+        if matches!(marker, 0x01 | 0xD0..=0xD7) {
+            at += 2;
+            continue;
+        }
         let length = file.get(at + 2..)?.first_chunk()?;
         let end = at + 2 + usize::from(u16::from_be_bytes(*length));
         let said = file.get(at + 4..end)?;
@@ -100,7 +126,14 @@ fn jpeg(file: &[u8]) -> Option<Vec<u8>> {
                 kept.extend(&said[..12]);
                 kept.extend([0, 0]);
             }
-            0xE1 if turned(said).is_some() => return None,
+            0xE1 if !to_turn => {
+                if let Some(turn) = turned(said) {
+                    kept.extend([0xFF, marker, 0, 34]);
+                    kept.extend(b"Exif\0\0");
+                    kept.extend(only_turned(turn));
+                    to_turn = true;
+                }
+            }
             0xE2 if said.starts_with(b"ICC_PROFILE\0") => kept.extend(&file[at..end]),
             // (How its colours are written.)
             0xEE if said.starts_with(b"Adobe") && said.len() >= 12 => {
@@ -120,7 +153,10 @@ fn jpeg(file: &[u8]) -> Option<Vec<u8>> {
         }
     }
     kept.extend([0xFF, 0xD9]);
-    drawn.then_some(kept)
+    drawn.then_some(Clean {
+        bytes: kept,
+        to_turn,
+    })
 }
 
 /// Where the next part of a JPEG begins after the coded picture that begins at `at`. In that a
@@ -147,7 +183,7 @@ const DRAWN: [&[u8; 4]; 17] = [
 
 /// A PNG without its words, its times and its camera's notes, and without what follows its end:
 /// what an editor left of the picture before it was cut, say.
-fn png(file: &[u8]) -> Option<Vec<u8>> {
+fn png(file: &[u8]) -> Option<Clean> {
     const HEAD: usize = 8 + 25;
     if !file.starts_with(b"\x89PNG\r\n\x1A\n") || file.get(12..16)? != b"IHDR" {
         return None;
@@ -168,13 +204,13 @@ fn png(file: &[u8]) -> Option<Vec<u8>> {
         }
     }
     if let Some(turn) = turn {
-        if !moves {
-            return None;
-        }
         kept.splice(HEAD..HEAD, png_chunk(*b"eXIf", &only_turned(turn)));
     }
     kept.extend(png_chunk(*b"IEND", &[]));
-    Some(kept)
+    Some(Clean {
+        bytes: kept,
+        to_turn: turn.is_some() && !moves,
+    })
 }
 
 /// The parts of a PNG up to its end, with the kind of each; none where it cannot be followed
@@ -208,6 +244,14 @@ pub(super) fn png_turned(file: &[u8]) -> Option<Orientation> {
         .find_map(|(_, chunk)| turned(&chunk[8..chunk.len() - 4]))
 }
 
+/// Whether a PNG says before its picture that it moves, however its file goes on after that.
+pub(super) fn png_moves(file: &[u8]) -> bool {
+    png_parts(file)
+        .map_while(|part| part.map(|(kind, _)| kind))
+        .take_while(|kind| *kind != b"IDAT")
+        .any(|kind| kind == b"acTL")
+}
+
 /// (A few bytes: the check at its end is reckoned without a table.)
 fn png_chunk(kind: [u8; 4], said: &[u8]) -> Vec<u8> {
     let named = [&kind, said].concat();
@@ -238,6 +282,91 @@ pub(super) fn blocks_end(gif: &[u8], mut at: usize) -> Option<usize> {
     }
 }
 
+/// Keeps the frame of a GIF that begins at `at` and what it is drawn with, and says where it ends.
+fn frame(file: &[u8], at: usize, kept: &mut Vec<u8>) -> Option<usize> {
+    let table = at + 10..at + 10 + colours(*file.get(at + 9)?);
+    let written = table.end + 1;
+    let end = blocks_end(file, written)?;
+    let bits = file[table.end];
+    let side = |at: usize| usize::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    let coded = blocks(&file[written..end]).concat();
+    let needed = pixels_end(&coded, bits, side(at + 5) * side(at + 7))?;
+    kept.extend(&file[at..table.start]);
+    // Colours that no code stands for are read by nobody either.
+    let named = table.len().min(3 << bits);
+    kept.extend(&file[table.start..][..named]);
+    kept.resize(kept.len() + table.len() - named, 0);
+    if needed == coded.len() {
+        kept.extend(&file[table.end..end]);
+    } else {
+        // Something else comes after them, in blocks that look like theirs.
+        kept.push(bits);
+        for block in coded[..needed].chunks(255) {
+            kept.push(u8::try_from(block.len()).unwrap_or_default());
+            kept.extend(block);
+        }
+        kept.push(0);
+    }
+    Some(end)
+}
+
+/// What the blocks of a GIF hold, that stand there one after another up to an empty one.
+fn blocks(mut gif: &[u8]) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    while let Some((length @ 1.., after)) = gif.split_first() {
+        let (block, after) = after.split_at(after.len().min(usize::from(*length)));
+        found.push(block);
+        gif = after;
+    }
+    found
+}
+
+/// How many bytes of a GIF's frame are read to draw it: up to the code that says that it ends,
+/// or the one after its last pixel. What follows is read by nobody, whatever it is. The codes
+/// (LZW) are only counted: each new one stands for one pixel more than the one before it did.
+/// None where they would be of a size that there is not: these are not a frame's pixels.
+fn pixels_end(coded: &[u8], bits: u8, pixels: usize) -> Option<usize> {
+    const MOST: usize = 1 << 12;
+    if !(1..=8).contains(&bits) {
+        return None;
+    }
+    let clear = 1_usize << bits;
+    let mut long = [1_u16; MOST];
+    let (mut width, mut next, mut before) = (bits + 1, clear + 2, None);
+    let (mut held, mut has) = (0_usize, 0);
+    let mut drawn = 0;
+    for (n, byte) in coded.iter().enumerate() {
+        held |= usize::from(*byte) << has;
+        has += 8;
+        while has >= width {
+            let code = held & ((1 << width) - 1);
+            held >>= width;
+            has -= width;
+            if code == clear {
+                (width, next, before) = (bits + 1, clear + 2, None);
+                continue;
+            }
+            // (One that stands for nothing yet is where whoever shows it stops.)
+            let known = code < next || (code == next && before.is_some());
+            if code == clear + 1 || drawn >= pixels || !known {
+                return Some(n + 1);
+            }
+            if let Some(before) = before
+                && next < MOST
+            {
+                long[next] = long[before] + 1;
+                next += 1;
+                if next == 1 << width && width < 12 {
+                    width += 1;
+                }
+            }
+            drawn += usize::from(long[code]);
+            before = Some(code);
+        }
+    }
+    Some(coded.len())
+}
+
 /// A GIF without its words and what programs wrote in it, but how often it plays and its
 /// colours, and without what follows its end. All of its frames stay, with their times.
 fn gif(file: &[u8]) -> Option<Vec<u8>> {
@@ -249,8 +378,7 @@ fn gif(file: &[u8]) -> Option<Vec<u8>> {
         match file.get(at) {
             // A frame: where it stands, its own colours, and how its pixels are written.
             Some(0x2C) => {
-                at = blocks_end(file, at + 11 + colours(*file.get(at + 9)?))?;
-                kept.extend(&file[start..at]);
+                at = frame(file, start, &mut kept)?;
                 drawn = true;
             }
             Some(0x21) => {
@@ -283,8 +411,34 @@ fn gif(file: &[u8]) -> Option<Vec<u8>> {
     drawn.then_some(kept)
 }
 
+/// A GIF up to the end of its last whole frame. None where it has none.
+pub(super) fn whole_frames(file: &[u8]) -> Option<&[u8]> {
+    let mut at = 13 + colours(*file.get(10)?);
+    let mut whole = None;
+    loop {
+        let frame = match file.get(at) {
+            Some(0x2C) => true,
+            Some(0x21) => false,
+            _ => break,
+        };
+        let blocks = if frame {
+            file.get(at + 9).map(|said| at + 11 + colours(*said))
+        } else {
+            Some(at + 2)
+        };
+        let Some(end) = blocks.and_then(|blocks| blocks_end(file, blocks)) else {
+            break;
+        };
+        at = end;
+        if frame {
+            whole = Some(at);
+        }
+    }
+    file.get(..whole?)
+}
+
 /// A WebP without its camera's notes, what programs wrote in it, and what follows its end.
-fn webp(file: &[u8]) -> Option<Vec<u8>> {
+fn webp(file: &[u8]) -> Option<Clean> {
     const CLEAR: u8 = 0x10;
     const MOVES: u8 = 0x02;
     if !file.starts_with(b"RIFF") || file.get(8..12)? != b"WEBP" {
@@ -295,6 +449,7 @@ fn webp(file: &[u8]) -> Option<Vec<u8>> {
     let end = usize::try_from(length).ok()?.saturating_add(8);
     let parts = riff_parts(file.get(12..end.min(file.len()))?)?;
     let mut kept = b"RIFF\0\0\0\0WEBP".to_vec();
+    let mut to_turn = false;
     match parts.split_first()? {
         // Without a head there is a picture, and nothing else.
         ((kind @ (b"VP8 " | b"VP8L"), said), _) => riff_part(&mut kept, **kind, said),
@@ -329,10 +484,11 @@ fn webp(file: &[u8]) -> Option<Vec<u8>> {
                     _ => {}
                 }
             }
-            if !drawn || (turn.is_some() && has & MOVES == 0) {
+            if !drawn {
                 return None;
             }
             if let Some(turn) = turn {
+                to_turn = has & MOVES == 0;
                 has |= 0x08;
                 riff_part(&mut kept, *b"EXIF", &only_turned(turn));
             }
@@ -342,7 +498,10 @@ fn webp(file: &[u8]) -> Option<Vec<u8>> {
     }
     let length = u32::try_from(kept.len() - 8).ok()?;
     kept[4..8].copy_from_slice(&length.to_le_bytes());
-    Some(kept)
+    Some(Clean {
+        bytes: kept,
+        to_turn,
+    })
 }
 
 /// The parts of a WebP, or of one of its frames: their kinds, and what they hold.

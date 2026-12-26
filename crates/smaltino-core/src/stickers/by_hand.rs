@@ -1,38 +1,44 @@
-//! A picture that a user puts into a pack by hand, or has stand for one. What goes up is made
-//! of it here, so that it is the same from every app: everyone in the pack's room fetches it
-//! whole, and not every app can show every kind.
+//! A picture that a user puts into a pack by hand, has stand for one, or sends with a message.
+//! What goes is made of it here, so that it is the same from every app.
+//!
+//! Everyone in a pack's room fetches its pictures whole, and not every app can show every kind.
 //!
 //! Within what one emoji of an import may be (`emoji_zip.rs`) it goes as it is, but for what
 //! else its file says (`picture.rs`). A larger one that stands still is made smaller; one that
 //! moves is never made to stand still, and has a limit of its own, which holds for the ZIP of a
 //! pack too. What is none of PNG, JPEG, GIF and WebP is refused.
+//!
+//! In a message a picture goes as it is, however large, but for what else its file says
+//! ([`picture_for_message`]). Where that cannot be told from the picture, as the file is not
+//! made as its kind should be, what can be seen of it is written anew, or it does not go.
 
 use std::io::Cursor;
 
 use image::{
-    DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader, ImageResult,
-    Limits,
-    codecs::{
-        jpeg::JpegEncoder,
-        png::{PngDecoder, PngEncoder},
-        webp::WebPDecoder,
-    },
+    ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader,
+    ImageResult, Limits,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPDecoder},
     metadata::Orientation,
 };
+use serde::Serialize;
 
 use super::{
-    emoji_zip::{MAX_ARCHIVE, MAX_MEMORY, MAX_SIDE, MIB, size_of_one},
-    picture::{Picture, blocks_end, colours, png_turned, turned},
+    emoji_zip::{MAX_ARCHIVE, MAX_SIDE, MIB, size_of_one},
+    picture::{Picture, blocks_end, clean, colours, png_moves, png_turned, turned, whole_frames},
 };
 use crate::{Error, Result};
 
 /// The longer side of a picture that is made smaller, in pixels.
 const SIDE: u32 = 512;
-/// The quality of a JPEG that is made here, as of one that an app makes for a message.
+/// The quality of a JPEG that is made here, as of one that an app makes for a message: smaller,
+/// or at its own size.
 const QUALITY: u8 = 88;
+const FULL_QUALITY: u8 = 92;
 
 /// How large one may be to be made smaller.
 const MAX_STILL_SIDE: u32 = 10_000;
+/// (And to be written anew at its own size: a photo of 48 megapixels takes 140 MiB. A JPEG has at
+/// most 65,535 pixels on a side.)
 const MAX_STILL_MEMORY: u64 = 160 * MIB as u64;
 
 /// How large one that moves may be. (Those of Giphy's that go with a message are a megabyte or
@@ -46,7 +52,8 @@ pub(super) const MAX_MOVING_MEMORY: u64 = 64 * MIB as u64;
 /// A colour profile goes along with a picture made smaller, unless it is larger than this.
 const MAX_PROFILE: usize = 64 * 1024;
 
-/// Why a picture is not taken into a pack ([`Error::PictureRefused`]).
+/// Why a picture is not taken into a pack, or does not go with a message
+/// ([`Error::PictureRefused`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotTaken {
     /// None of the kinds that every app can show.
@@ -56,6 +63,9 @@ pub enum NotTaken {
     TooLarge,
     /// It moves, and is over the limit for that.
     MovesTooLarge,
+    /// For a message: its file is not made as it should be, so that what else it says cannot be
+    /// left out, and the picture cannot be written anew either.
+    Damaged,
 }
 
 impl Error {
@@ -84,12 +94,86 @@ pub(super) fn face(bytes: &[u8]) -> Result<Picture> {
     prepared(bytes, false).map_err(|why| Error::PictureRefused(None, why))
 }
 
+/// What goes of a picture in a message ([`picture_for_message`]).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PictureForMessage {
+    /// None of PNG, JPEG, GIF and WebP: what else its file says is the app's to leave out.
+    Other,
+    /// The picture as it was, and nothing else that its file said. One that is to be turned
+    /// says so still.
+    AsItWas {
+        #[serde(with = "serde_bytes")]
+        #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
+        bytes: Vec<u8>,
+    },
+    /// Its file was not made as it should be: what can be seen of it, upright, in a new one.
+    Anew {
+        #[serde(with = "serde_bytes")]
+        #[cfg_attr(feature = "ts", ts(type = "Uint8Array"))]
+        bytes: Vec<u8>,
+        /// `image/jpeg`, or `image/png` where it can have clear parts.
+        mime: String,
+        /// In pixels, as those of the picture it was made of.
+        width: u32,
+        height: u32,
+    },
+}
+
+/// What goes of a picture in a message, or as someone's or a room's own: all of the picture,
+/// and nothing else that its `file` says. Refused where the two cannot be told apart
+/// ([`NotTaken::Damaged`]), in words that name the file by its `name`: that is never sent as it
+/// is. A picture is not made smaller here, nor refused for its size, unless it is to be written
+/// anew and is too large to be read for it. Takes as long as that takes: up to some seconds.
+pub fn picture_for_message(file: &[u8], name: Option<String>) -> Result<PictureForMessage> {
+    // (Something after the first two bytes of a JPEG does not keep an app from showing it.)
+    let format = match image::guess_format(file) {
+        _ if file.starts_with(&[0xFF, 0xD8]) => ImageFormat::Jpeg,
+        Ok(format @ (ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP)) => format,
+        _ => return Ok(PictureForMessage::Other),
+    };
+    let whole = clean(format, file).or_else(|| {
+        // A GIF that breaks off goes up to there.
+        let frames = (format == ImageFormat::Gif).then(|| whole_frames(file));
+        clean(format, frames.flatten()?)
+    });
+    if let Some(whole) = whole {
+        return Ok(PictureForMessage::AsItWas { bytes: whole.bytes });
+    }
+    let how = Anew {
+        side: u32::MAX,
+        quality: FULL_QUALITY,
+        read: limits(u16::MAX.into(), MAX_STILL_MEMORY),
+        as_far_as_it_goes: true,
+    };
+    let made = if moves(file, format) {
+        None
+    } else {
+        made_anew(file, format, how).ok()
+    };
+    let Some(made) = made else {
+        return Err(Error::PictureRefused(None, NotTaken::Damaged).of_file(name));
+    };
+    Ok(PictureForMessage::Anew {
+        bytes: made.bytes,
+        mime: made.mime.to_owned(),
+        width: made.width,
+        height: made.height,
+    })
+}
+
 fn prepared(bytes: &[u8], keep_moving: bool) -> std::result::Result<Picture, NotTaken> {
     let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) =
         image::guess_format(bytes)
     else {
         return Err(NotTaken::Kind);
     };
+    // How large it may be goes for what is left of its file.
+    let left = (bytes.len() <= MAX_ARCHIVE).then(|| clean(format, bytes));
+    let left = left.flatten().map(|left| left.bytes);
+    let bytes = left.as_deref().unwrap_or(bytes);
     let within = size_of_one(bytes);
     if let Some((width, height)) = within
         && let Some(picture) = as_seen(format, bytes, width, height)
@@ -141,7 +225,13 @@ pub(super) fn as_seen(
 /// A picture at most `side` pixels on its longer side, and small enough for a pack.
 fn written_anew(bytes: &[u8], format: ImageFormat, mut side: u32) -> ImageResult<Picture> {
     loop {
-        let made = made_smaller(bytes, format, side)?;
+        let how = Anew {
+            side,
+            quality: QUALITY,
+            read: limits(MAX_STILL_SIDE, MAX_STILL_MEMORY),
+            as_far_as_it_goes: false,
+        };
+        let made = made_anew(bytes, format, how)?;
         // (More only where no two pixels of a PNG are alike.)
         if made.bytes.len() <= MIB || side < SIDE {
             return Ok(made);
@@ -187,11 +277,11 @@ fn turn_of(bytes: &[u8], format: ImageFormat) -> Option<Orientation> {
 
 /// Whether it has more than one frame. No frame is read for it.
 pub(super) fn moves(bytes: &[u8], format: ImageFormat) -> bool {
-    let file = Cursor::new(bytes);
     match format {
-        ImageFormat::Png => PngDecoder::with_limits(file, limits(u32::MAX, MAX_MEMORY))
-            .is_ok_and(|png| png.is_apng().unwrap_or(false)),
-        ImageFormat::WebP => WebPDecoder::new(file).is_ok_and(|webp| webp.has_animation()),
+        ImageFormat::Png => png_moves(bytes),
+        ImageFormat::WebP => {
+            WebPDecoder::new(Cursor::new(bytes)).is_ok_and(|webp| webp.has_animation())
+        }
         ImageFormat::Gif => has_two_frames(bytes).unwrap_or(false),
         _ => false,
     }
@@ -218,10 +308,22 @@ fn has_two_frames(gif: &[u8]) -> Option<bool> {
     }
 }
 
-/// The picture upright and at most `side` pixels on its longer side: a PNG where it can have
-/// clear parts, and a JPEG otherwise, without any of the camera's notes.
-fn made_smaller(bytes: &[u8], format: ImageFormat, side: u32) -> ImageResult<Picture> {
-    let mut room = limits(MAX_STILL_SIDE, MAX_STILL_MEMORY);
+/// How a picture is written anew.
+struct Anew {
+    /// The most pixels it is to have on its longer side.
+    side: u32,
+    /// That of a JPEG.
+    quality: u8,
+    /// How large it may be to be read.
+    read: Limits,
+    /// Whether what there is of a file that breaks off will do.
+    as_far_as_it_goes: bool,
+}
+
+/// The picture upright and no larger than it is to be: a PNG where it can have clear parts, and
+/// a JPEG otherwise, without any of the camera's notes.
+fn made_anew(bytes: &[u8], format: ImageFormat, how: Anew) -> ImageResult<Picture> {
+    let (side, mut room) = (how.side, how.read);
     let mut decoder = reader(bytes, format, room.clone()).into_decoder()?;
     room.reserve(decoder.total_bytes())?;
     let turn = turn_of(bytes, format);
@@ -232,7 +334,11 @@ fn made_smaller(bytes: &[u8], format: ImageFormat, side: u32) -> ImageResult<Pic
         .ok()
         .flatten()
         .filter(|profile| profile.len() <= MAX_PROFILE && profile.get(16..20) == Some(b"RGB "));
-    let mut picture = DynamicImage::from_decoder(decoder)?;
+    let mut picture = if how.as_far_as_it_goes {
+        DynamicImage::from_decoder(AsFarAsItGoes(decoder, format))?
+    } else {
+        DynamicImage::from_decoder(decoder)?
+    };
     let clear = picture.color().has_alpha();
     picture = if clear {
         picture.into_rgba8().into()
@@ -253,7 +359,7 @@ fn made_smaller(bytes: &[u8], format: ImageFormat, side: u32) -> ImageResult<Pic
         write(PngEncoder::new(&mut made), &picture, profile)?;
         ImageFormat::Png
     } else {
-        let jpeg = JpegEncoder::new_with_quality(&mut made, QUALITY);
+        let jpeg = JpegEncoder::new_with_quality(&mut made, how.quality);
         write(jpeg, &picture, profile)?;
         ImageFormat::Jpeg
     };
@@ -261,6 +367,35 @@ fn made_smaller(bytes: &[u8], format: ImageFormat, side: u32) -> ImageResult<Pic
     Picture::new(format, &made, width, height).ok_or_else(|| {
         ImageError::IoError(std::io::Error::other("a picture that was just written"))
     })
+}
+
+/// Reads a PNG or a GIF that breaks off as far as it goes, line by line, as whoever shows it
+/// does: the rest is black, or clear. (A JPEG is always read so, and a WebP cannot be.)
+struct AsFarAsItGoes<D>(D, ImageFormat);
+
+impl<D: ImageDecoder> ImageDecoder for AsFarAsItGoes<D> {
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn color_type(&self) -> ColorType {
+        self.0.color_type()
+    }
+
+    fn read_image(self, pixels: &mut [u8]) -> ImageResult<()> {
+        let colour = self.0.color_type();
+        // (Colours of two bytes are only put in order once all is read.)
+        let in_lines = matches!(self.1, ImageFormat::Png | ImageFormat::Gif)
+            && colour.bytes_per_pixel() == colour.channel_count();
+        match self.0.read_image(pixels) {
+            Err(_) if in_lines && pixels.iter().any(|byte| *byte != 0) => Ok(()),
+            read => read,
+        }
+    }
+
+    fn read_image_boxed(self: Box<Self>, pixels: &mut [u8]) -> ImageResult<()> {
+        (*self).read_image(pixels)
+    }
 }
 
 fn write(
@@ -478,7 +613,8 @@ mod tests {
                 (mime, 48, 32)
             );
             assert!(picture.bytes == large, "{mime}: not a byte changed");
-            let refusal = for_pack(&padded(&large, MAX_MOVING + 1));
+            let more = samples::enlarged(&bytes, MAX_MOVING + 2);
+            let refusal = for_pack(&more);
             assert_eq!(refused(refusal), NotTaken::MovesTooLarge, "{mime}");
             // Beside a pack's name it need not move.
             let still = face(&large).unwrap();
@@ -486,6 +622,9 @@ mod tests {
             assert!(!moves(&still.bytes, format), "{mime}");
             assert_eq!((still.width, still.height), (48, 32));
         }
+        // What does not go up does not count.
+        let noted = padded(MOVING_GIF, MAX_MOVING + 1);
+        assert!(for_pack(&noted).unwrap().bytes == for_pack(MOVING_GIF).unwrap().bytes);
         // A small file with vast frames, and one with frames that are only large.
         let gif = |side: u32, frames: usize| {
             let mut gif = Vec::new();
@@ -528,6 +667,386 @@ mod tests {
         }
     }
 
+    /// What goes of a file in a message, where it goes as it was.
+    fn as_it_was(file: &[u8]) -> Vec<u8> {
+        match picture_for_message(file, None) {
+            Ok(PictureForMessage::AsItWas { bytes }) => bytes,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The same, where its file is written anew.
+    fn anew(file: &[u8]) -> (String, DynamicImage) {
+        let Ok(PictureForMessage::Anew {
+            bytes,
+            mime,
+            width,
+            height,
+        }) = picture_for_message(file, None)
+        else {
+            panic!("not written anew");
+        };
+        assert!(!samples::says_more(&bytes));
+        // (It can be followed now.)
+        assert!(as_it_was(&bytes) == bytes);
+        let read = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((read.width(), read.height()), (width, height));
+        (mime, read)
+    }
+
+    /// How far two pictures are apart at most, in any colour of any pixel.
+    fn apart(one: &DynamicImage, other: &DynamicImage) -> u8 {
+        let (one, other) = (one.to_rgb8(), other.to_rgb8());
+        assert_eq!(one.dimensions(), other.dimensions());
+        let both = one.as_raw().iter().zip(other.as_raw());
+        both.map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+    }
+
+    /// A photo whose colours change slowly, with a camera's notes that say to turn it so; and
+    /// `between` two of its parts, after those.
+    fn photo(turn: u8, between: &[u8]) -> Vec<u8> {
+        let photo = image::RgbImage::from_fn(600, 400, |x, y| {
+            Rgb([x * 255 / 600, y * 255 / 400, 90].map(|c| u8::try_from(c).unwrap()))
+        });
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&photo)
+            .unwrap();
+        let notes = [&b"Exif\0\0"[..], &samples::exif(turn)].concat();
+        let length = u16::try_from(notes.len() + 2).unwrap().to_be_bytes();
+        // (After its beginning and what says which kind of JPEG it is.)
+        let (head, rest) = jpeg.split_at(4 + usize::from(jpeg[5]));
+        [head, &[0xFF, 0xE1], &length, &notes, between, rest].concat()
+    }
+
+    fn damaged(file: &[u8]) {
+        let refusal = picture_for_message(file, Some("cup.gif".to_owned()));
+        let said = match refusal {
+            Err(e @ Error::PictureRefused(_, NotTaken::Damaged)) => e.to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert!(said.starts_with("cup.gif can't be sent: "), "{said}");
+    }
+
+    #[test]
+    fn in_a_message_a_picture_goes_as_it_is_without_what_its_file_says_besides_it() {
+        for (name, file) in samples::all() {
+            let sent = as_it_was(&file);
+            assert!(
+                samples::says_more(&file) && !samples::says_more(&sent),
+                "{name}"
+            );
+            assert_eq!(
+                image::guess_format(&sent).unwrap(),
+                image::guess_format(&file).unwrap()
+            );
+            assert!(samples::frames(&sent) == samples::frames(&file), "{name}");
+            assert!(
+                name.ends_with("gif") || samples::has_profile(&sent),
+                "{name}"
+            );
+            assert!(as_it_was(&sent) == sent, "{name}: not a byte changed");
+        }
+        // However large: neither is it read for it, nor made smaller.
+        let vast = written(DynamicImage::new_luma8(10_001, 8), ImageFormat::Png);
+        assert!(as_it_was(&vast) == vast);
+        for moving in [samples::gif(3), samples::webp(1, 3), samples::png(1, 3)] {
+            let large = samples::enlarged(&moving, 2 * MAX_MOVING);
+            assert!(as_it_was(&large) == large);
+        }
+    }
+
+    /// Nothing is read for that: who shows it reads the note.
+    #[test]
+    fn in_a_message_a_picture_that_is_to_be_turned_says_so_and_no_more() {
+        let files = [
+            samples::jpeg(6),
+            samples::png(6, 1),
+            samples::png(6, 3),
+            samples::png_turned_at_its_end(6),
+            samples::webp(6, 1),
+        ];
+        for (n, file) in files.iter().enumerate() {
+            let sent = as_it_was(file);
+            assert!(
+                samples::says_more(file) && !samples::says_more(&sent),
+                "{n}"
+            );
+            assert_eq!(samples::turn(&sent), Orientation::Rotate90, "{n}");
+            assert!(samples::frames(&sent) == samples::frames(file), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_photo_whose_file_is_not_made_as_it_should_be_is_written_anew() {
+        let whole = image::load_from_memory(&photo(1, b"")).unwrap();
+        for (what, between) in [
+            ("bytes that belong to nothing", &b"stray"[..]),
+            ("a part that nobody knows", b"\xFF\xF5\0\x0ESECRET-PLACE"),
+            ("a second beginning", b"\xFF\xD8\0\x04.."),
+        ] {
+            let file = photo(1, between);
+            assert!(samples::says_more(&file));
+            let (mime, sent) = anew(&file);
+            assert_eq!(mime, "image/jpeg", "{what}");
+            assert!(
+                apart(&sent, &whole) < 12,
+                "{what}: {}",
+                apart(&sent, &whole)
+            );
+            // Upright, as nothing in it is noted any more.
+            let (_, turned) = anew(&photo(6, between));
+            assert!(apart(&turned, &whole.rotate90()) < 12, "{what}, turned");
+        }
+        // The same where the first part does not follow at once.
+        let file = photo(1, b"");
+        let (_, sent) = anew(&[&file[..2], b"stray", &file[2..]].concat());
+        assert!(apart(&sent, &whole) < 12);
+        // What holds nothing does no harm: the photo is not coded once more for it.
+        for nothing in [b"\xFF\x01", b"\xFF\xD3"] {
+            assert!(as_it_was(&photo(1, nothing)) == as_it_was(&photo(1, b"")));
+        }
+        // Its colours stay with it.
+        let file = samples::jpeg(1);
+        let length = usize::from(u16::from_be_bytes([file[4], file[5]]));
+        let stray = [&file[..4 + length], b"stray", &file[4 + length..]].concat();
+        let Ok(PictureForMessage::Anew { bytes, .. }) = picture_for_message(&stray, None) else {
+            panic!("not written anew");
+        };
+        assert!(!samples::says_more(&bytes));
+    }
+
+    #[test]
+    fn a_picture_that_breaks_off_goes_as_far_as_it_goes() {
+        // A photo: what there is of it is not coded again.
+        let file = photo(1, b"");
+        let sent = as_it_was(&file[..file.len() / 2]);
+        assert!(!samples::says_more(&sent) && sent.ends_with(&[0xFF, 0xD9]));
+        assert_eq!(image::load_from_memory(&sent).unwrap().width(), 600);
+
+        let shade = |x: u32, y: u32| [x, y, x * y].map(|c| u8::try_from(c % 250 + 1).unwrap());
+        let opaque = image::RgbImage::from_fn(300, 200, |x, y| Rgb(shade(x / 4, y / 4)));
+        let clear = RgbaImage::from_fn(300, 200, |x, y| {
+            let [r, g, b] = shade(x, y);
+            Rgba([r, g, b, if x < 100 { 60 } else { 255 }])
+        });
+        let noted = |png: Vec<u8>| {
+            let note = samples::chunk(*b"tEXt", b"Author\0SECRET-PLACE");
+            [&png[..33], &note, &png[33..]].concat()
+        };
+        // In what follows the picture: all of it is there, and stays as it was.
+        let file = noted(written(clear.clone(), ImageFormat::Png));
+        assert!(samples::says_more(&file));
+        for cut in [1, 11, 13, 20] {
+            let (mime, sent) = anew(&file[..file.len() - cut]);
+            assert_eq!(mime, "image/png", "{cut}");
+            assert!(sent.to_rgba8() == clear, "{cut}");
+        }
+        let (_, half) = anew(&file[..file.len() / 2]);
+        let half = half.to_rgba8();
+        assert_eq!(half.get_pixel(299, 60), clear.get_pixel(299, 60));
+        assert_eq!(half.get_pixel(299, 199).0, [0; 4]);
+        // Nothing in it is clear: a photo, say.
+        let file = noted(written(opaque.clone(), ImageFormat::Png));
+        let (mime, sent) = anew(&file[..file.len() - 20]);
+        assert_eq!(mime, "image/jpeg");
+        assert!(apart(&sent, &opaque.into()) < 60);
+
+        // A GIF that moves keeps its whole frames, and one that does not what there is of it.
+        let whole = samples::gif(3);
+        let frames = samples::frames(&whole);
+        // (Without the copy of all of it that follows its end.)
+        let whole = &whole[..whole.len() / 2];
+        let last = whole
+            .windows(3)
+            .rposition(|at| at == [0x21, 0xF9, 4])
+            .unwrap()
+            + 60;
+        let sent = as_it_was(&whole[..last]);
+        assert!(samples::says_more(&whole[..last]) && !samples::says_more(&sent));
+        assert_eq!(samples::frames(&sent).len(), 2);
+        assert!(frames.starts_with(&samples::frames(&sent)));
+        let one = written(clear.clone(), ImageFormat::Gif);
+        let (mime, sent) = anew(&one[..one.len() * 3 / 4]);
+        assert_eq!(mime, "image/png");
+        let shown = image::load_from_memory(&one).unwrap().into_rgba8();
+        let sent = sent.into_rgba8();
+        assert_eq!(sent.get_pixel(299, 40), shown.get_pixel(299, 40));
+        assert_eq!(sent.get_pixel(299, 199).0, [0; 4]);
+    }
+
+    /// What stands in the blocks of a GIF's pixels after the last of those, and in its list of
+    /// colours after the last that a pixel can have, is seen by nobody.
+    #[test]
+    fn nothing_goes_along_behind_the_pixels_of_a_gif() {
+        let gif = as_it_was(&samples::gif(3));
+        let shown = samples::frames(&gif);
+        let last = gif
+            .windows(3)
+            .rposition(|at| at == [0x21, 0xF9, 4])
+            .unwrap()
+            + 8;
+        let mut behind = gif.clone();
+        let end = behind.len() - 2;
+        behind.splice(end..end, *b"\x0CSECRET-PLACE");
+        // (Its own colours are 256 now, of which only the first can be named.)
+        let had = colours(gif[last + 9]);
+        behind[last + 9] |= 7;
+        let more = b"SECRET-PLACE".repeat(64);
+        behind.splice(last + 10 + had..last + 10 + had, more[had..].to_vec());
+        let same = |file: &[u8]| samples::frames(file) == shown;
+        assert!(same(&behind));
+        let sent = as_it_was(&behind);
+        assert!(samples::says_more(&behind) && !samples::says_more(&sent));
+        assert!(same(&sent));
+    }
+
+    #[test]
+    fn what_moves_and_cannot_be_followed_is_not_sent() {
+        for file in [samples::png(1, 3), samples::webp(1, 3)] {
+            for cut in [file.len() / 4, file.len() / 3] {
+                damaged(&file[..cut]);
+            }
+        }
+        // How long a frame is shown, in a block of another size.
+        let mut gif = as_it_was(&samples::gif(3));
+        let at = gif.windows(3).position(|at| at == [0x21, 0xF9, 4]).unwrap();
+        gif.splice(at + 2..at + 3, [5, 0]);
+        damaged(&gif);
+    }
+
+    #[test]
+    fn a_damaged_picture_that_cannot_be_written_anew_is_not_sent() {
+        // Neither where nothing can be seen of it.
+        let still = samples::webp(1, 1);
+        for broken in [
+            &PHOTO[..40],
+            &PNG[..40],
+            &MOVING_GIF[..20],
+            &still[..still.len() / 3],
+        ] {
+            damaged(broken);
+        }
+        // Nor where it is, or says it is, too large to be read for it.
+        let at = |file: &[u8]| file.windows(2).position(|at| at == [0xFF, 0xC0]).unwrap();
+        let mut vast = photo(1, b"stray");
+        let size = at(&vast) + 5;
+        vast[size..size + 4].copy_from_slice(&[0xF0; 4]);
+        damaged(&vast);
+        // The same one goes where nothing is to be written.
+        let mut vast = photo(1, b"");
+        vast[size - 5..size - 1].copy_from_slice(&[0xF0; 4]);
+        assert!(!samples::says_more(&as_it_was(&vast)));
+    }
+
+    #[test]
+    fn the_app_looks_after_other_kinds_of_files() {
+        for other in [HEIC, AVIF, BMP, b"<svg/>", b"%PDF-1.7", b""] {
+            let left = picture_for_message(other, None).unwrap();
+            assert_eq!(left, PictureForMessage::Other);
+        }
+    }
+
+    /// The samples that the tests of the three apps send and strip (`tests/fixtures/metadata`).
+    #[test]
+    fn the_apps_samples_go_as_their_list_says() {
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/metadata");
+        let read = |name: &str| std::fs::read(folder.join(name)).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(&read("expected.json")).unwrap();
+        let mut seen = [0; 4];
+        for (name, said) in expected.as_object().unwrap() {
+            let file = read(name);
+            let has = |bytes: &[u8], word: &serde_json::Value| {
+                let word = word.as_str().unwrap().chars();
+                let word: Vec<u8> = word.map(|c| u8::try_from(c).unwrap()).collect();
+                bytes.windows(word.len()).any(|part| part == word)
+            };
+            let (way, sent) = match picture_for_message(&file, None) {
+                Ok(PictureForMessage::Other) => {
+                    seen[0] += 1;
+                    let kind = said["mime"].as_str().unwrap();
+                    assert!(
+                        !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&kind)
+                    );
+                    continue;
+                }
+                Ok(PictureForMessage::AsItWas { bytes }) => {
+                    if said["damaged"] != true {
+                        assert!(samples::frames(&bytes) == samples::frames(&file), "{name}");
+                    }
+                    (1, bytes)
+                }
+                Ok(PictureForMessage::Anew { bytes, mime, .. }) => {
+                    assert_eq!(said["anew"], mime.as_str(), "{name}");
+                    (2, bytes)
+                }
+                Err(_) => {
+                    assert_eq!(said["refused"], true, "{name}");
+                    seen[3] += 1;
+                    continue;
+                }
+            };
+            seen[way] += 1;
+            assert_eq!(way == 2, said["anew"].is_string(), "{name}");
+            for gone in said["forbidden"].as_array().unwrap() {
+                assert!(!has(&sent, gone), "{name}: {gone}");
+            }
+            for kept in said["kept"].as_array().unwrap() {
+                assert!(has(&sent, kept), "{name}: {kept}");
+            }
+            let frames = samples::frames(&sent);
+            assert_eq!(said["frames"], frames.len(), "{name}");
+            assert_eq!(
+                samples::turn(&sent) == Orientation::Rotate90,
+                said["orientation"] == 6,
+                "{name}"
+            );
+            let mut picture = DynamicImage::from(frames[0].0.clone());
+            picture.apply_orientation(samples::turn(&sent));
+            let sides = [picture.width(), picture.height()].map(|side| Some(side.into()));
+            let size = [said["width"].as_u64(), said["height"].as_u64()];
+            assert_eq!(sides, size, "{name}");
+        }
+        assert_eq!(
+            seen,
+            [14, 10, 4, 1],
+            "other files, as they were, anew, refused"
+        );
+    }
+
+    /// Whatever breaks off or is wrong in a file: what goes says no more than its picture.
+    #[test]
+    fn no_damaged_file_says_more_in_a_message() {
+        let says_more = |file: &[u8]| match picture_for_message(file, None) {
+            Ok(PictureForMessage::AsItWas { bytes } | PictureForMessage::Anew { bytes, .. }) => {
+                samples::says_more(&bytes)
+            }
+            Ok(PictureForMessage::Other) => samples::says_more(file),
+            Err(_) => false,
+        };
+        let mut wrong = Vec::new();
+        for (name, whole) in samples::all() {
+            for length in (0..whole.len()).step_by(7) {
+                if says_more(&whole[..length]) {
+                    wrong.push(format!("{name}: {length}"));
+                }
+            }
+            let mut other = whole;
+            // (From what says which kind of file it is on.)
+            for at in 12..other.len() {
+                for byte in [0, 0x7F, 0xFF] {
+                    let was = std::mem::replace(&mut other[at], byte);
+                    if says_more(&other) {
+                        wrong.push(format!("{name}: {byte} at {at}"));
+                    }
+                    other[at] = was;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// The user is told of the file they chose, as they know it.
     #[test]
     fn a_refusal_names_the_file_with_its_ending_and_makes_up_no_name() {
@@ -544,6 +1063,7 @@ mod tests {
         );
         // Whatever is wrong with it.
         for why in [
+            NotTaken::Damaged,
             NotTaken::Unread,
             NotTaken::TooLarge,
             NotTaken::MovesTooLarge,

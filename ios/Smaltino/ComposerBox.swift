@@ -660,14 +660,14 @@ final class ComposerTextView: UITextView {
 
 /// Reads a picture that was pasted in or handed over by the keyboard, to go with the next
 /// message: a GIF as the GIF it is, anything else as the first kind of picture it comes as.
-@MainActor func readPicked(_ provider: NSItemProvider) async -> Picked? {
+@MainActor func readPicked(_ provider: NSItemProvider) async throws -> Picked {
     let kinds = provider.registeredTypeIdentifiers.compactMap { UTType($0) }.filter { $0.conforms(to: .image) }
-    guard let kind = kinds.first(where: { $0.conforms(to: .gif) }) ?? kinds.first else { return nil }
+    guard let kind = kinds.first(where: { $0.conforms(to: .gif) }) ?? kinds.first else { throw NotRead() }
     let data: Data? = await withCheckedContinuation { continuation in
         _ = provider.loadDataRepresentation(forTypeIdentifier: kind.identifier) { data, _ in
             continuation.resume(returning: data)
         }
     }
-    guard let data, !data.isEmpty else { return nil }
-    return await attachment(named: pictureName(kind.preferredFilenameExtension ?? "png"), data: data, type: kind)
+    guard let data, !data.isEmpty else { throw NotRead() }
+    return try await attachment(named: pictureName(kind.preferredFilenameExtension ?? "png"), data: data, type: kind)
 }

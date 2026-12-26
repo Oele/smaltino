@@ -251,7 +251,7 @@ pub enum ClientError {
     /// the same way.
     #[error("{0}")]
     PackTooLarge(String),
-    /// A picture that cannot go into a pack: the others chosen with it can.
+    /// A picture that cannot go into a pack, or with a message: the others chosen with it can.
     #[error("{0}")]
     PictureRefused(String),
 }
@@ -454,6 +454,19 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
         ogg: voice.ogg,
         millis: voice.millis,
     })
+}
+
+/// What goes of a picture in a message, or as someone's or a room's own: see
+/// `smaltino_core::picture_for_message`. One that cannot go is refused (`PictureRefused`), in
+/// words that name it by its `name`, where it has one. Takes a while for a large picture whose
+/// file is damaged: never called on the main thread.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export(default(name = None))]
+pub fn picture_for_message(
+    file: Vec<u8>,
+    name: Option<String>,
+) -> Result<smaltino_core::PictureForMessage, ClientError> {
+    Ok(smaltino_core::picture_for_message(&file, name)?)
 }
 
 /// The words of the language the app speaks, for what the core says itself (why something

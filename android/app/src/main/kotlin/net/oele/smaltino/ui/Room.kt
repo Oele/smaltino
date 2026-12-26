@@ -4359,8 +4359,8 @@ private fun Composer(
             for (uri in uris) {
                 try {
                     picked = picked + read(uri)
-                } catch (_: IOException) {
-                    problem = t("A file could not be read.")
+                } catch (e: IOException) {
+                    problem = notRead(e, t("A file could not be read."))
                 } catch (_: SecurityException) {
                     // (One of the recent ones, no longer allowed since it was shown.)
                     problem = t("A file could not be read.")
@@ -4407,8 +4407,8 @@ private fun Composer(
                 problem = null
                 try {
                     picked = picked + read(Uri.parse(at))
-                } catch (_: IOException) {
-                    problem = t("What the camera took could not be read.")
+                } catch (e: IOException) {
+                    problem = notRead(e, t("What the camera took could not be read."))
                 }
             }
         }
@@ -4459,9 +4459,9 @@ private fun Composer(
             try {
                 val ready = read(file, shared = true)
                 picked = picked + ready
-            } catch (_: IOException) {
+            } catch (e: IOException) {
                 // (The others are laid ready all the same.)
-                problem = t("What was shared could not be read.")
+                problem = notRead(e, t("What was shared could not be read."))
             } catch (e: CancellationException) {
                 // Left while they were being read: the rest is for when it is opened again.
                 Sharing.laid.compareAndSet(null, Laid(laid.account, roomId, Shared(null, shared.files.drop(at))))
@@ -4548,8 +4548,8 @@ private fun Composer(
             try {
                 if (!givenByAnotherApp(uri)) throw SecurityException("not the giver's to give: $uri")
                 picked = picked + read(uri)
-            } catch (_: IOException) {
-                problem = t("That picture could not be read.")
+            } catch (e: IOException) {
+                problem = notRead(e, t("That picture could not be read."))
             } catch (_: SecurityException) {
                 problem = t("That picture could not be read.")
             } finally {

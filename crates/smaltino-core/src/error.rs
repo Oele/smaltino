@@ -138,9 +138,9 @@ pub enum Error {
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
-    /// A picture chosen for a pack that cannot go into one (`stickers/by_hand.rs`), and what its
-    /// file is called, where that is known ([`Error::of_file`]): others that were chosen with it
-    /// can.
+    /// A picture chosen for a pack that cannot go into one, or for a message and cannot go with
+    /// that (`stickers/by_hand.rs`), and what its file is called, where that is known
+    /// ([`Error::of_file`]): others that were chosen with it can.
     PictureRefused(Option<String>, NotTaken),
     /// More, or larger, pictures than a ZIP of a pack holds.
     PackTooLarge,
@@ -377,6 +377,10 @@ impl std::fmt::Display for Error {
                     }
                     NotTaken::MovesTooLarge => t_with(
                         "{name} moves and is too large. A picture that moves can be up to 4 MB, and 2048 pixels on each side.",
+                        name,
+                    ),
+                    NotTaken::Damaged => t_with(
+                        "{name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.",
                         name,
                     ),
                 }

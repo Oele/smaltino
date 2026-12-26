@@ -92,7 +92,8 @@ pub enum NotSent {
     /// until the user has settled that, in the conversation (`held.rs`).
     IdentityChanged,
     /// What was to be sent could not be read, a file another app shared: what the apps say
-    /// of their own, before the core has it.
+    /// of their own, before the core has it. (Or a picture is not to go: `detail` then says why,
+    /// for the user, `NotTaken::Damaged`.)
     Unreadable,
     /// A file to be forwarded could not be fetched: the server does not have it (any more),
     /// or what it gave is not that file.

@@ -1401,12 +1401,16 @@ struct RoomView: View {
     }
 
     /// Reads what was chosen, to go with the next message.
-    private func take(_ reading: @escaping () async -> [Picked?]) {
+    private func take<Chosen>(_ chosen: [Chosen], _ read: @escaping (Chosen) async throws -> Picked) {
         preparing += 1
         Task {
-            let read = await reading()
-            picked += read.compactMap { $0 }
-            if read.contains(where: { $0 == nil }) { conversation.tell(t("A file could not be read.")) }
+            var ready: [Picked] = []
+            var problem: String?
+            for one in chosen {
+                do { ready.append(try await read(one)) } catch { problem = notRead(error, t("A file could not be read.")) }
+            }
+            picked += ready
+            if let problem { conversation.tell(problem) }
             preparing -= 1
         }
     }
@@ -1433,10 +1437,10 @@ struct RoomView: View {
         guard let file else { return }
         preparing += 1
         Task {
-            if let read = await readPicked(file) {
-                picked.append(read)
-            } else {
-                conversation.tell(t("What the camera took could not be read."))
+            do {
+                picked.append(try await readPicked(file))
+            } catch {
+                conversation.tell(notRead(error, t("What the camera took could not be read.")))
             }
             try? FileManager.default.removeItem(at: file)
             preparing -= 1
@@ -1635,7 +1639,7 @@ struct RoomView: View {
                     if !draft.isEdit, let fresh = justTaken.asset {
                         JustTakenChip(picture: justTaken.picture) {
                             justTaken.done()
-                            take { [await readPicked(fresh)] }
+                            take([fresh]) { try await readPicked($0) }
                         } dismiss: {
                             justTaken.done()
                         }
@@ -1714,11 +1718,11 @@ struct RoomView: View {
             let chosen = photos
             guard !chosen.isEmpty else { return }
             photos = []
-            take { var read: [Picked?] = []; for item in chosen { read.append(await readPicked(item)) }; return read }
+            take(chosen) { try await readPicked($0) }
         }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case let .success(urls) = result, !urls.isEmpty else { return }
-            take { var read: [Picked?] = []; for url in urls { read.append(await readPicked(url)) }; return read }
+            take(urls) { try await readPicked($0) }
         }
     }
 
@@ -1750,7 +1754,7 @@ struct RoomView: View {
                 attaching = false
             } add: { assets in
                 attaching = false
-                take { var read: [Picked?] = []; for asset in assets { read.append(await readPicked(asset)) }; return read }
+                take(assets) { try await readPicked($0) }
             }
         }
     }
@@ -1798,7 +1802,7 @@ struct RoomView: View {
                     guard !draft.isEdit else {
                         return conversation.tell(t("A picture can't be added while editing a message."))
                     }
-                    take { var read: [Picked?] = []; for one in pictures { read.append(await readPicked(one)) }; return read }
+                    take(pictures) { try await readPicked($0) }
                 })
                 .overlay(alignment: .topLeading) {
                     if words.isEmpty {

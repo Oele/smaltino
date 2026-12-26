@@ -1832,6 +1832,7 @@
   "This picture": "Deze afbeelding",
   "{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.": "{name} kan niet in elke app worden getoond. Kies een PNG-, JPEG-, GIF- of WebP-afbeelding.",
   "{name} could not be read. It may be damaged.": "{name} kon niet worden gelezen. Misschien is het bestand beschadigd.",
+  "{name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.": "{name} kan niet worden verstuurd: het bestand is beschadigd, en privégegevens erin, zoals de plaats, kunnen er niet uit worden gehaald.",
   "{name} is too large. Choose a smaller picture.": "{name} is te groot. Kies een kleinere afbeelding.",
   "{name} moves and is too large. A picture that moves can be up to 4 MB, and 2048 pixels on each side.": "{name} beweegt en is te groot. Een afbeelding die beweegt mag hoogstens 4 MB zijn, en 2048 pixels aan elke kant.",
   "This pack is too large to save as a ZIP.": "Dit pakket is te groot om als ZIP te bewaren.",
