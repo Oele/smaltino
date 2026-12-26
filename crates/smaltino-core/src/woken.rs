@@ -393,6 +393,11 @@ async fn look_up(
     drop(RENEWING.lock().await);
 
     let client = client(session, key, false).await?;
+    let newest = match &keeper {
+        Some(_) => crate::renewals::newest(&client, session.clone()).await,
+        None => session.clone(),
+    };
+    let session = &newest;
     let rooms = RoomLoadSettings::One(room_id.to_owned());
     let mut shared = None;
     match (&session.oauth_client, keeper) {
