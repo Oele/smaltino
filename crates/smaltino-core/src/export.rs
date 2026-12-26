@@ -330,7 +330,9 @@ fn exported<'a>(
                     sender,
                     sender_name,
                     timestamp,
-                    body,
+                    // (What a message hides is not in every one's plain text, and what is kept
+                    // elsewhere is to say all.)
+                    body: body.kept(),
                     edited,
                     in_thread,
                 }),

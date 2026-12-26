@@ -25,12 +25,21 @@ enum Way {
     Escaped,
 }
 
+/// From how many bytes of HTML on a message is a long one.
+const LONG: usize = 4096;
+
 /// The Markdown that makes the message of this (safe) HTML, which hides something; `None`
 /// where what it hides would not be hidden again.
 pub(crate) fn as_typed(html: &str) -> Option<String> {
     let said = Shape::of(html);
     let mut last = None;
-    for way in [Way::Plain, Way::Stars, Way::Escaped] {
+    // (A long one, which a stranger may have sent, at once in the way that Markdown reads as fast
+    // as it is long: row upon row of marks that open nothing it reads far slower.)
+    let ways = match html.len() {
+        0..LONG => &[Way::Plain, Way::Stars, Way::Escaped][..],
+        _ => &[Way::Escaped],
+    };
+    for &way in ways {
         let typed = Writer::new(way).write(html);
         let again = Shape::of(&crate::timeline::made_of(&typed));
         if again.all == said.all {
@@ -267,34 +276,8 @@ impl<'a> Writer<'a> {
             return self.add(&words);
         }
         match name {
-            "td" | "th" => {
-                let words = element.line.trim().replace('\n', " ").replace('|', "\\|");
-                let words = words.replace("\\\\|", "\\|");
-                let align = match attribute(tag, "align") {
-                    Some("left") => ":--",
-                    Some("center") => ":-:",
-                    Some("right") => "--:",
-                    _ => "---",
-                };
-                if let Some(table) = self.open.iter_mut().find(|e| is(e, "table"))
-                    && table.blocks.is_empty()
-                {
-                    let _ = write!(table.line, "| {align} ");
-                }
-                return self.add(&format!("| {words} "));
-            }
-            "tr" => {
-                let row = format!("{}|", element.line);
-                if let Some(table) = self.open.iter_mut().find(|e| is(e, "table")) {
-                    table.blocks.push(row);
-                    // (Under the first row, how the words of each column stand.)
-                    if !table.line.is_empty() {
-                        let line = std::mem::take(&mut table.line);
-                        table.blocks.push(format!("{line}|"));
-                    }
-                }
-                return;
-            }
+            "td" | "th" => return self.end_cell(&element),
+            "tr" => return self.end_row(&element),
             "thead" | "tbody" => return,
             "table" => return self.stand(vec![element.blocks.join("\n")]),
             "pre" => {
@@ -335,9 +318,13 @@ impl<'a> Writer<'a> {
             "li" => {
                 let between = if element.marked { "\n\n" } else { "\n" };
                 let words = element.blocks.join(between);
-                if let Some(list) = self.open.last_mut() {
-                    list.blocks.push(words);
-                    list.marked |= element.marked;
+                match self.open.last_mut() {
+                    Some(list) if is(list, "ul") || is(list, "ol") => {
+                        list.blocks.push(words);
+                        list.marked |= element.marked;
+                    }
+                    // (One that is in no list.)
+                    _ => self.stand(vec![each_line(&words, "- ", "  ")]),
                 }
             }
             _ => {
@@ -345,6 +332,36 @@ impl<'a> Writer<'a> {
                     thing.marked = true;
                 }
                 self.stand(element.blocks);
+            }
+        }
+    }
+
+    /// Ends a cell of a table: words on one line, among which a `|` would be its end.
+    fn end_cell(&mut self, cell: &Element) {
+        let words = cell.line.trim().replace('\n', " ").replace('|', "\\|");
+        // (Kept from being read as a mark already, where they all are.)
+        let words = words.replace("\\\\|", "\\|");
+        let align = match attribute(cell.tag, "align") {
+            Some("left") => ":--",
+            Some("center") => ":-:",
+            Some("right") => "--:",
+            _ => "---",
+        };
+        if let Some(table) = self.open.iter_mut().find(|e| is(e, "table"))
+            && table.blocks.is_empty()
+        {
+            let _ = write!(table.line, "| {align} ");
+        }
+        self.add(&format!("| {words} "));
+    }
+
+    /// Ends a row of a table; under the first one goes how the words of each column stand.
+    fn end_row(&mut self, row: &Element) {
+        if let Some(table) = self.open.iter_mut().find(|e| is(e, "table")) {
+            table.blocks.push(format!("{}|", row.line));
+            if !table.line.is_empty() {
+                let line = std::mem::take(&mut table.line);
+                table.blocks.push(format!("{line}|"));
             }
         }
     }
@@ -461,8 +478,10 @@ fn kept(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use matrix_sdk::ruma::events::room::message::FormattedBody;
+
     use super::as_typed;
-    use crate::timeline::made_of;
+    use crate::timeline::{made_of, safe_html};
 
     /// The message of what comes back into the box is the one that was sent.
     fn back(typed: &str) -> String {
@@ -564,6 +583,63 @@ mod tests {
             ),
         ] {
             assert_eq!(as_typed(html).as_deref(), Some(typed), "{html}");
+        }
+    }
+
+    /// It is done with whatever others send, too: what that costs grows no faster than the
+    /// message, and nothing in it is too much.
+    #[test]
+    fn a_long_message_is_written_back_at_once() {
+        for one in [
+            "a",
+            "*",
+            "_*[",
+            "`",
+            "||",
+            "\\",
+            "|",
+            "&lt;",
+            "https://",
+            "<b>a</b>",
+            "<b>",
+            "<b><i>a",
+            "<a href=\"https://example.org/((\">[</a>",
+            "<span data-mx-spoiler>a",
+            "<span data-mx-spoiler>a</span>",
+            "<span data-mx-spoiler><p>a</p></span>",
+            "<ul><li>a",
+            "<ul><li>a</li></ul>",
+            "<ol start=\"999999999\"><li>a</li></ol>",
+            "<blockquote>a",
+            "<table><tr><td>a|",
+            "<table><tr><td>a|</td></tr></table>",
+            "<td>a</td>",
+            "<li>a</li>",
+            "<pre>`</pre>",
+            "<pre><code class=\"language-a\">",
+            "</span></p>",
+        ] {
+            // (What is left open is in what comes after it: no deeper than the test's stack.)
+            let most = if one.contains('<') && !one.contains("</") {
+                1_000
+            } else {
+                60_000
+            };
+            let html = format!(
+                "<span data-mx-spoiler>x</span>{}",
+                one.repeat((60_000 / one.len()).min(most))
+            );
+            let safe = safe_html(Some(&FormattedBody::html(html))).unwrap();
+            let began = std::time::Instant::now();
+            let typed = as_typed(&safe);
+            let took = began.elapsed();
+            assert!(took.as_secs() < 5, "{one}: {took:?}");
+            if let Some(typed) = typed {
+                assert!(
+                    typed.starts_with("||x") || typed.contains("data-mx-spoiler"),
+                    "{one}"
+                );
+            }
         }
     }
 }

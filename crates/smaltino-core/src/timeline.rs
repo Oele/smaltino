@@ -269,17 +269,33 @@ impl EventBody {
     }
 
     /// What was typed, where its plain text does not say all of it: one that hides something,
-    /// or a message in words that underlines some. (The words under a file go as they are typed,
-    /// but for what they hide.)
-    fn typed(&self) -> Option<String> {
+    /// or, where its writer is to correct it (`editable`), a message in words that underlines
+    /// some. (The words under a file go as they are typed, but for what they hide.)
+    fn typed(&self, editable: bool) -> Option<String> {
         let (text, html) = self.formatted()?;
         if one_line::hides_something(html) {
             return crate::as_typed::as_typed(html);
         }
         match self {
-            Self::Text { .. } | Self::Emote { .. } => crate::underline::typed(text, html),
+            Self::Text { .. } | Self::Emote { .. } if editable => {
+                crate::underline::typed(text, html)
+            }
             _ => None,
         }
+    }
+
+    /// The same with all it says in its `text`, for keeping elsewhere: what it hides too, with
+    /// the marks that say so.
+    pub(crate) fn kept(mut self) -> Self {
+        if let Some(typed) = self.typed(false)
+            && let Self::Text { text, .. }
+            | Self::Notice { text, .. }
+            | Self::Emote { text, .. }
+            | Self::Media { text, .. } = &mut self
+        {
+            *text = typed;
+        }
+        self
     }
 
     /// The same as [`Self::preview`] where there is room for all of it, with each paragraph on a
@@ -578,8 +594,10 @@ pub enum TimelineItem {
         /// hides nothing.
         links: Option<Vec<crate::MessageLink>>,
         /// What goes into the box to correct it, where that is not its `text`: with the marks
-        /// for what is underlined, which the plain text goes without (`underline.rs`), and with
-        /// what it hides, which the plain text does not say (`spoilers.rs`).
+        /// for what is underlined, which the plain text goes without (`underline.rs`). And of
+        /// any message that hides something (`links` is there), by whomever, what makes the same
+        /// message, `||` around what is hidden: that is what is copied of it, as its plain text
+        /// lacks what it hides, or has it with nothing that says so (`spoilers.rs`).
         typed: Option<String>,
         /// A change of the room that says little by itself (`folds`): where three or more of
         /// them follow each other, an app shows them as one line that opens.
@@ -801,7 +819,7 @@ const NOT_TEXT: [&str; 17] = [
 /// message. Pictures in the text are hardly ever anything else.) One from elsewhere than
 /// the server is left as the words it stands for. Before something hidden (a spoiler) stands why
 /// its writer hid it, where they say so ([`reasons_shown`]).
-fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
+pub(crate) fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
     let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
     let config = SanitizerConfig::strict()
         .remove_reply_fallback()
@@ -1431,7 +1449,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 emoji_only: crate::emoji_only::emoji_only(&body),
                 words: body.words_unlike_text(),
                 links: body.links_beside_hidden(),
-                typed: event.is_editable().then(|| body.typed()).flatten(),
+                typed: body.typed(event.is_editable()),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
                 folds: body.folds(),
                 body,
@@ -5419,7 +5437,11 @@ mod tests {
         // As it is shown, and what its writer corrects.
         let body = super::describe_msgtype(&content.msgtype, text.body.clone());
         assert_eq!(body.preview(), "Message with a spoiler");
-        assert_eq!(body.typed().as_deref(), Some("||:wave: @room||"));
+        for editable in [true, false] {
+            assert_eq!(body.typed(editable).as_deref(), Some("||:wave: @room||"));
+        }
+        // And what is kept of the conversation elsewhere (`export.rs`).
+        assert!(matches!(body.kept(), EventBody::Text { text, .. } if text == "||:wave: @room||"));
     }
 
     /// Under a file words go as they are typed; but what somebody hides is hidden there too.

@@ -159,8 +159,7 @@ fn without_lines_of_marks(text: Cow<'_, str>) -> (Cow<'_, str>, Vec<Part>) {
     let mut out = String::new();
     let mut done = 0;
     let mut found = Vec::new();
-    for pair in lines.chunks_exact(2) {
-        let (opens, closes) = (pair[0], pair[1]);
+    for &[opens, closes] in lines.as_chunks::<2>().0 {
         let between = opens + MARK.len()..closes;
         if text[between.clone()].trim().is_empty() {
             continue;
@@ -188,12 +187,12 @@ fn marks(text: &str, events: &[Placed], found: &mut Vec<Part>) -> Vec<Range<usiz
     let mut open: Vec<usize> = Vec::new();
     let mut cuts = Vec::new();
     // Where the last thing that was hidden ends.
-    let mut closed = 0;
+    let mut done = 0;
     for Range { start, end } in runs(text, events) {
         let opens = text[end..].starts_with(|c: char| !c.is_whitespace());
         let closes = !open.is_empty() && text[..start].ends_with(|c: char| !c.is_whitespace());
         // An address that is no link to Markdown is made one by the app that shows it.
-        let word = text[closed..start]
+        let word = text[done..start]
             .rsplit(char::is_whitespace)
             .next()
             .unwrap_or_default();
@@ -208,11 +207,11 @@ fn marks(text: &str, events: &[Placed], found: &mut Vec<Part>) -> Vec<Range<usiz
         if let Some(closes) = closes
             && let Some(opened) = open.pop()
         {
-            closed = closes + MARK.len();
+            done = closes + MARK.len();
             cuts.push(opened..opened + MARK.len());
-            cuts.push(closes..closed);
+            cuts.push(closes..done);
             found.push(Part {
-                at: opened..closed,
+                at: opened..done,
                 opens: OPENS.to_owned(),
             });
         }
