@@ -242,6 +242,18 @@ func callOnlyWaiting(_ state: CallState, _ others: [CallMember]) -> String? {
     return callWaiting(state)
 }
 
+/// That whoever is `unheard` hears and sees nothing of us, and why: the first by name, the others
+/// counted (as on Android and the web).
+func callUnheard(_ unheard: [Person]) -> String {
+    let name = unheard.first.map { $0.displayName ?? localpart($0.userId) } ?? ""
+    return switch unheard.count {
+    case 0: ""
+    case 1: t("{name} can't hear or see you: their identity changed.", ["name": name])
+    case 2: t("{name} and 1 other can't hear or see you: their identity changed.", ["name": name])
+    default: t("{name} and {n} others can't hear or see you: their identity changed.", ["name": name, "n": unheard.count - 1])
+    }
+}
+
 /// What a member goes by: as the room has them in its call (`people`), or, waited for, as the
 /// call has them.
 func callMemberName(_ state: CallState, _ people: [Person], _ userId: String) -> String {

@@ -963,7 +963,17 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             go(inCall.roomId)
         }
         BackHandler(onBack = back)
-        CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, known = list != null, onBack = back)
+        CallScreen(
+            client,
+            inCall,
+            list?.rooms?.find { it.id == inCall.roomId },
+            known = list != null,
+            onVerifying = {
+                back()
+                openAccount(VERIFYING_PAGE)
+            },
+            onBack = back,
+        )
     }
     ToastOverAll(spaceTold)
     JoinFailedToast()

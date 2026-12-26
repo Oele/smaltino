@@ -80,6 +80,10 @@ struct CallState {
     /// device may not use (on plain HTTP elsewhere). Each with the core's words for who and
     /// why, said beside the call until they leave it or can be reached. As Android's.
     var unreachable: [String: String] = [:]
+    /// Whoever in it hears and sees nothing of us, longest in it first: their identity changed
+    /// since the user verified them, and they get no key until that is settled. Said beside the
+    /// call. As Android's.
+    var unheard: [Person] = []
     /// The call is over; nothing more will come of it.
     var over = false
 
@@ -388,7 +392,7 @@ final class CallSession {
         switch update {
         case .status(let status):
             change { $0.status = status }
-        case let .members(members, away, left):
+        case let .members(members, away, left, unheard):
             // Heard as well: a member whose sound was decrypted before the core told of them,
             // or who was away from the core's list for a moment (as a homeserver that restarts
             // may have them) while their sound went on coming.
@@ -419,6 +423,7 @@ final class CallSession {
                 $0.members = members
                 $0.away = away
                 $0.left = left
+                $0.unheard = unheard
                 $0.heard = kept.union(through.keys)
                 $0.pictures = pictures
                 $0.unreachable = $0.unreachable.filter { id, _ in members.contains { $0.memberId == id } }

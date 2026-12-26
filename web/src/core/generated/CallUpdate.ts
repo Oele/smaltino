@@ -5,6 +5,7 @@ import type { CallKey } from "./CallKey";
 import type { CallLeaver } from "./CallLeaver";
 import type { CallMember } from "./CallMember";
 import type { CallStatus } from "./CallStatus";
+import type { Person } from "./Person";
 
 /**
  * Something that happened in a call this device is in.
@@ -28,7 +29,14 @@ away: Array<CallAway>,
  * looks twice that the other is gone: `Company`); an iPhone showed "Calling …" then
  * (4 December 2026).
  */
-left: CallLeaver | null, } | { "kind": "key", key: CallKey, } | { "kind": "declined", user_id: string, 
+left: CallLeaver | null, 
+/**
+ * Whoever of them hears and sees nothing of this device, longest in it first: they came
+ * into the call with another identity than the one the user had verified, and get no
+ * key until the user has verified them again or withdrawn the verification, and then at
+ * once (`call_unheard.rs`). To be said so, with those two ways to settle it.
+ */
+unheard: Array<Person>, } | { "kind": "key", key: CallKey, } | { "kind": "declined", user_id: string, 
 /**
  * Their display name in the room, if they have one.
  */

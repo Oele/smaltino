@@ -1242,8 +1242,38 @@ fn keys_of(all: &[CallUpdate], whose: &OwnedUserId) -> usize {
         .count()
 }
 
+/// Who hears nothing of this device, by each list of who is in the call that was told, the last
+/// one last.
+fn unheard(all: &[CallUpdate]) -> Vec<Vec<String>> {
+    all.iter()
+        .filter_map(|u| match u {
+            CallUpdate::Members { unheard, .. } => Some(
+                unheard
+                    .iter()
+                    .map(|person| person.user_id.clone())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits until this is who hears nothing of this device.
+async fn unheard_are(heard: &mut watch::Receiver<Vec<CallUpdate>>, who: &[&OwnedUserId]) {
+    let who: Vec<_> = who.iter().map(ToString::to_string).collect();
+    wait_within(AT_ONCE, heard, &format!("{who:?} unheard"), |all| {
+        unheard(all).last().filter(|now| **now == who).map(|_| ())
+    })
+    .await;
+}
+
+/// How long what follows at once may take. Vermiculatum tries a key again that did not get to
+/// somebody after 3, 6, 12, 24, 48 and 60 seconds, so that it says nothing where that is due.
+const AT_ONCE: Duration = Duration::from_secs(10);
+
 /// In a call that is going on, a device of the new identity of somebody verified gets no key to
-/// this device's media, whoever else comes in does, and it follows once that is settled.
+/// this device's media, and that is told, by who it is; whoever else comes in does get it. Once it
+/// is settled, the key follows at once, and it is told no more.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_going_on_gives_a_new_identity_no_key() {
     let Some(lab) = lab_url() else { return };
@@ -1284,6 +1314,7 @@ async fn a_call_going_on_gives_a_new_identity_no_key() {
         how_many(all).filter(|n| *n == 1)
     })
     .await;
+    assert_eq!(unheard(&heard.borrow()).concat(), Vec::<String>::new());
 
     // He comes back with another identity, and Vera after him: she gets the key, he does not.
     let (_posting_sub, mut posting) = tamsin.told_of_posting(&room);
@@ -1294,6 +1325,7 @@ async fn a_call_going_on_gives_a_new_identity_no_key() {
         how_many(all).filter(|n| *n == 2)
     })
     .await;
+    unheard_are(&mut heard, &[&ugo.id]).await;
     let (veras, mut vera_heard) = vera.calls(&room).await;
     wait_for(&mut vera_heard, "her key at vera", |all| {
         (keys_of(all, &tamsin.id) > 0).then_some(())
@@ -1303,8 +1335,10 @@ async fn a_call_going_on_gives_a_new_identity_no_key() {
         (keys_of(all, &vera.id) > 0).then_some(())
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    // (Between two tries of vermiculatum's, the next of them twenty seconds away.)
+    tokio::time::sleep(Duration::from_secs(24)).await;
     assert_eq!(keys_of(&ugo_heard.borrow(), &tamsin.id), 0);
+    unheard_are(&mut heard, &[&ugo.id]).await;
     // The call went on for her, and she has his key: he is heard.
     assert!(
         !(heard.borrow().iter()).any(|u| matches!(u, CallUpdate::Ended { .. })),
@@ -1313,20 +1347,101 @@ async fn a_call_going_on_gives_a_new_identity_no_key() {
     );
     assert!(keys_of(&heard.borrow(), &ugo.id) > 0);
 
-    // Settled, it follows by itself.
+    // Settled, it follows by itself, at once.
     tamsin
         .app
         .withdraw_verification(ugo.id.as_str())
         .await
         .unwrap();
-    wait_within(
-        TIMEOUT * 2,
-        &mut ugo_heard,
-        "her key at ugo after it",
-        |all| (keys_of(all, &tamsin.id) > 0).then_some(()),
-    )
+    wait_within(AT_ONCE, &mut ugo_heard, "her key at ugo after it", |all| {
+        (keys_of(all, &tamsin.id) > 0).then_some(())
+    })
     .await;
+    unheard_are(&mut heard, &[]).await;
     for call in [veras, ugos, call] {
+        call.leave();
+    }
+    for app in [vera.app, ugo.app, tamsin.app] {
+        app.logout().await.unwrap();
+    }
+}
+
+/// Somebody whose identity changes while they are in the call has this device's key still, and
+/// nothing is told of them until it is replaced: as somebody else comes in. Verified again, they
+/// have the new one at once, and it is replaced again when they leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_changes_in_a_call_is_unheard_from_the_next_key_on() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let tamsin = someone(&store, &lab, &lab, "nexttamsin").await;
+    if !common::offers_calls(&tamsin.app).await {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    let mut ugo = someone(&store, &lab, &lab, "nextugo").await;
+    let mut vera = someone(&store, &lab, &lab, "nextvera").await;
+    let both = [ugo.id.to_string(), vera.id.to_string()];
+    let room = (tamsin.app)
+        .create_room(Some("Loom"), &both, true, None)
+        .await
+        .unwrap();
+    ugo.joins(&room).await;
+    vera.joins(&room).await;
+    (tamsin.app.client().encryption())
+        .request_user_identity(&ugo.id)
+        .await
+        .unwrap();
+    tamsin.verifies(&ugo.id).await;
+    let (call, mut heard) = tamsin.calls(&room).await;
+    let (ugos, mut ugo_heard) = ugo.calls(&room).await;
+    wait_for(&mut ugo_heard, "her key at ugo", |all| {
+        (keys_of(all, &tamsin.id) > 0).then_some(())
+    })
+    .await;
+
+    // His identity changes there and then: he hears her still.
+    let (_posting_sub, mut posting) = tamsin.told_of_posting(&room);
+    ugo.starts_over().await;
+    held(&mut posting, true).await;
+    // (Until her key is old enough to be replaced for whoever comes in: ten seconds.)
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert!(
+        unheard(&heard.borrow()).concat().is_empty(),
+        "{:?}",
+        heard.borrow()
+    );
+    let had = keys_of(&ugo_heard.borrow(), &tamsin.id);
+
+    let (veras, mut vera_heard) = vera.calls(&room).await;
+    wait_for(&mut vera_heard, "her key at vera", |all| {
+        (keys_of(all, &tamsin.id) > 0).then_some(())
+    })
+    .await;
+    unheard_are(&mut heard, &[&ugo.id]).await;
+    assert_eq!(keys_of(&ugo_heard.borrow(), &tamsin.id), had);
+
+    tamsin.verifies(&ugo.id).await;
+    wait_within(AT_ONCE, &mut ugo_heard, "her new key at ugo", |all| {
+        (keys_of(all, &tamsin.id) > had).then_some(())
+    })
+    .await;
+    unheard_are(&mut heard, &[]).await;
+    // He leaves with that key: she gets another, which Vera has.
+    let (hers, veras_of_hers) = (
+        keys_of(&heard.borrow(), &tamsin.id),
+        keys_of(&vera_heard.borrow(), &tamsin.id),
+    );
+    ugos.leave();
+    wait_within(AT_ONCE, &mut heard, "another key of her own", |all| {
+        (keys_of(all, &tamsin.id) > hers).then_some(())
+    })
+    .await;
+    wait_within(AT_ONCE, &mut vera_heard, "that key at vera", |all| {
+        (keys_of(all, &tamsin.id) > veras_of_hers).then_some(())
+    })
+    .await;
+    for call in [veras, call] {
         call.leave();
     }
     for app in [vera.app, ugo.app, tamsin.app] {

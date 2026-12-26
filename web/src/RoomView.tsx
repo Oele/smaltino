@@ -48,6 +48,7 @@ import { attending, onAttention } from "./notify";
 import { effectsWanted, playEffect, stopEffect } from "./effects";
 import { PeoplePicker } from "./PeoplePicker";
 import { PersonPanel } from "./PersonPanel";
+import { useSettling } from "./LostVerification";
 import { PinnedBar, pinsToShow } from "./PinnedBar";
 import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
@@ -991,8 +992,7 @@ function shieldMeaning(shield: Shield): string {
  */
 function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) {
   const [changed, setChanged] = useState<IdentityChange[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string>();
+  const { busy, problem, settle } = useSettling();
   useEffect(() => {
     setChanged([]);
     return client.onIdentityChanges(roomId, setChanged);
@@ -1003,17 +1003,6 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
   const name = first.person.display_name ?? first.person.user_id;
   // (Not where it is the user's own identity that is new: nobody else did anything.)
   const serious = first.was_verified && !first.own_is_new;
-  const settle = (done: Promise<void>) => {
-    setBusy(true);
-    setProblem(undefined);
-    done.then(
-      () => setBusy(false),
-      (e) => {
-        setProblem(e instanceof Error ? e.message : String(e));
-        setBusy(false);
-      },
-    );
-  };
   // Wrong now where they had been verified; else something to know. Its name as the title, as
   // the words alone do not say whom it is about.
   return (

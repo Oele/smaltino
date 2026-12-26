@@ -2371,12 +2371,15 @@ hundred and fifty lines, in `matrix-sdk.patch`.
 
 What goes encrypted straight to devices, which is how a call hands out the key to one's sound and
 picture (`Encryption::encrypt_and_send_raw_to_device`, called by Vermiculatum with every strategy
-of the SDK's that lets a call go on), leaves out the devices of such a person: they come back among
-those it did not reach, as a device does with which no session could be made, and the others get it.
-Vermiculatum tries those again by itself, a minute apart at most, so that they have it soon after
-it is settled. Without this a device of the new identity that joined a call going on was handed the
-key: the SDK's strategies either give it to everybody, or give it to nobody in the call while one
-such person is in it, or leave out everybody who was never verified.
+of the SDK's that lets a call go on), leaves out the devices of such a person, and the others get
+it. What it kept from whom is told to whoever listens (`Encryption::held_back_to_devices`, a
+`HeldBackToDevices`): the core does while it is in a call (`crates/smaltino-core/src/call_unheard.rs`),
+has the apps say who cannot hear or see us, and sends them that key as soon as it is settled. With
+nobody listening they come back among the devices it did not reach, as one does with which no
+session could be made, and Vermiculatum tries those again by itself, a minute apart at most. Without
+all this a device of the new identity that joined a call going on was handed the key: the SDK's
+strategies either give it to everybody, or give it to nobody in the call while one such person is in
+it, or leave out everybody who was never verified.
 
 What goes out all the same: what verifies them again (`m.key.verification.*` and its request, which
 are messages in that very room), what says who is in a call and that a ring is declined
@@ -2394,7 +2397,8 @@ their own; and (5) the send queue gives such a request up for good.
 `crates/smaltino-core/tests/held_back.rs` fails without the change:
 `what_waited_without_a_connection_waits_on_and_goes_when_verified_again` for the queue, the
 core refusing the rest before it gets here, and for what goes to devices
-`what_goes_to_devices_leaves_out_whoever_changed` and `a_call_going_on_gives_a_new_identity_no_key`.
+`what_goes_to_devices_leaves_out_whoever_changed`, `a_call_going_on_gives_a_new_identity_no_key`
+and `whoever_changes_in_a_call_is_unheard_from_the_next_key_on`.
 
 When it can go: when the SDK has a strategy that refuses only for a changed identity, for all that
 goes to the room, lets verification through, and has the send queue wait for it; and one that

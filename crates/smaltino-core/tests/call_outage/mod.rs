@@ -216,6 +216,7 @@ fn told(all: &[CallUpdate]) -> Option<(Vec<CallMember>, Vec<CallAway>, Option<St
             members,
             away,
             left,
+            ..
         } => Some((
             members.clone(),
             away.clone(),
@@ -428,6 +429,7 @@ async fn a_shorter_silence_changes_nothing_in_a_call() {
             members,
             away,
             left,
+            ..
         } = update
         {
             assert!(

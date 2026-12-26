@@ -2,6 +2,7 @@ package net.oele.smaltino.ui
 
 import android.Manifest
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -554,15 +556,80 @@ private fun CallReactions(up: Boolean, onDismiss: () -> Unit) {
     }
 }
 
+/** That whoever is [unheard] hears and sees nothing of us, and why: the first by name, the others counted (as on the web and iOS). */
+private fun unheardWords(unheard: List<Person>): String {
+    val name = unheard.first().let { it.displayName ?: localpart(it.userId) }
+    return when (unheard.size) {
+        1 -> t("{name} can't hear or see you: their identity changed.", "name" to name)
+        2 -> t("{name} and 1 other can't hear or see you: their identity changed.", "name" to name)
+        else -> t("{name} and {n} others can't hear or see you: their identity changed.", "name" to name, "n" to unheard.size - 1)
+    }
+}
+
+/** The two ways to settle somebody's changed identity from the call, each by their Matrix ID. */
+@Immutable
+internal class IdentityWays(val withdraw: suspend (String) -> Unit = {}, val verify: suspend (String) -> Unit = {})
+
+/**
+ * That whoever is [unheard] hears and sees nothing of us, for as long as it is so; with the two
+ * [ways] to settle it that the notice in the conversation has (Identities.kt), for the one who is
+ * named: the next is named then. Once it is settled they hear and see us at once.
+ */
+@Composable
+private fun CallUnheard(unheard: List<Person>, ways: IdentityWays) {
+    val userId = unheard.first().userId
+    val settling = rememberSettling(userId)
+    val ink = MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = ink,
+        shape = RoundedCornerShape(Radius.l),
+        modifier = Modifier.testTag("call-unheard"),
+    ) {
+        Column(Modifier.padding(start = Space.m, end = Space.m, top = Space.xs), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                unheardWords(unheard),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            settling.problem?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.xs).semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
+                val colours = ButtonDefaults.textButtonColors(contentColor = ink)
+                TextButton(
+                    onClick = { settling.by { ways.withdraw(userId) } },
+                    enabled = !settling.busy,
+                    colors = colours,
+                    modifier = Modifier.testTag("call-identity-settle"),
+                ) { Text(t("Withdraw verification")) }
+                TextButton(
+                    onClick = { settling.by { ways.verify(userId) } },
+                    enabled = !settling.busy,
+                    colors = colours,
+                    modifier = Modifier.testTag("call-identity-verify"),
+                ) { Text(t("Verify again")) }
+            }
+        }
+    }
+}
+
 /**
  * Over the top of the call: who cannot be heard or seen, and why (on an SFU this device may not
  * use), in the core's words, as on the web and iOS, in the order they are in it, a person's
- * devices once; and under them who has a hand up (CallGestures). They scroll where there is no
+ * devices once; who cannot hear or see us, with the [ways] to settle that (CallUnheard); and under
+ * them who has a hand up (CallGestures). They scroll where there is no
  * room for all of them, with large text or in a low window: those further down lay under the
  * call's bar, where nobody saw them.
  */
 @Composable
-internal fun CallOver(state: CallState, nameOf: (String) -> String, modifier: Modifier = Modifier) {
+internal fun CallOver(state: CallState, nameOf: (String) -> String, modifier: Modifier = Modifier, ways: IdentityWays = IdentityWays()) {
     val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
     Column(
         modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -591,6 +658,7 @@ internal fun CallOver(state: CallState, nameOf: (String) -> String, modifier: Mo
                 }
             }
         }
+        if (!state.over && state.unheard.isNotEmpty()) CallUnheard(state.unheard, ways)
         CallGestures(state, nameOf)
     }
 }
@@ -801,7 +869,7 @@ private val CallInk = Color(0xFFF1E8DE)
  * named: not by their user ID, which would give way to their name a moment later.
  */
 @Composable
-fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Boolean, onBack: () -> Unit) {
+fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Boolean, onVerifying: () -> Unit, onBack: () -> Unit) {
     val people = if (known) room?.inCall.orEmpty() else null
     fun nameOf(of: String): String {
         val member = state.members.firstOrNull { it.memberId == of } ?: return t("Someone")
@@ -893,7 +961,16 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     )
                 }
             }
-            CallOver(state, ::nameOf, Modifier.align(Alignment.TopCenter))
+            // (Comparing emoji is in the settings, under Security, as from the conversation: the
+            // call goes on in its bar meanwhile.)
+            val verifying by rememberUpdatedState(onVerifying)
+            val ways = remember(client) {
+                IdentityWays(client::withdrawVerification) {
+                    client.requestVerificationOfPerson(it)
+                    verifying()
+                }
+            }
+            CallOver(state, ::nameOf, Modifier.align(Alignment.TopCenter), ways)
         }
         CallBar(client, state, people, onBack = onBack)
     }

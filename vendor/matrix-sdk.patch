@@ -789,7 +789,7 @@ diff -ruN a/src/encryption/identities/users.rs b/src/encryption/identities/users
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs
-@@ -12,6 +12,15 @@
+@@ -12,6 +12,16 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -800,12 +800,13 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +// (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
 +// keys of its device, all the requests with a person, and a way in for a verification message
 +// that could be read only late; and nothing encrypted goes straight to the devices of somebody
-+// verified who has another identity since (`encrypt_and_send_raw_to_device`). See
-+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++// verified who has another identity since (`encrypt_and_send_raw_to_device`), which is told to
++// whoever listens (`HeldBackToDevices`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
  
  #![doc = include_str!("../docs/encryption.md")]
  #![cfg_attr(target_family = "wasm", allow(unused_imports))]
-@@ -24,7 +33,10 @@
+@@ -24,7 +34,10 @@
      iter, mem,
      path::{Path, PathBuf},
      str::FromStr,
@@ -817,7 +818,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      time::Duration,
  };
  
-@@ -59,7 +71,8 @@
+@@ -59,7 +72,8 @@
  };
  use matrix_sdk_common::{executor::spawn, locks::Mutex as StdMutex};
  use ruma::{
@@ -827,7 +828,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      api::{
          client::{
              keys::{get_keys, upload_keys, upload_signing_keys},
-@@ -75,9 +88,12 @@
+@@ -75,9 +89,12 @@
          error::{ErrorBody, StandardErrorBody},
      },
      assign,
@@ -843,7 +844,16 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      },
  };
  #[cfg(feature = "experimental-send-custom-to-device")]
-@@ -118,6 +134,7 @@
+@@ -88,6 +105,8 @@
+ };
+ use serde::{Deserialize, de::Error as _};
+ use tasks::BundleReceiverTask;
++#[cfg(feature = "experimental-send-custom-to-device")]
++use tokio::sync::broadcast;
+ use tokio::sync::{Mutex, RwLockReadGuard};
+ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+ use tracing::{Instrument, Span, debug, error, instrument, warn};
+@@ -118,6 +137,7 @@
  pub mod identities;
  pub mod recovery;
  pub mod secret_storage;
@@ -851,7 +861,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
  pub(crate) mod tasks;
  pub mod verification;
  
-@@ -216,6 +233,14 @@
+@@ -216,6 +236,18 @@
      /// All state related to secret storage recovery.
      pub recovery_state: SharedObservable<RecoveryState>,
  
@@ -863,19 +873,25 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +    /// none was made here (see `Encryption::shows_signs_of_an_identity`).
 +    pub identity_missing: AtomicBool,
 +
++    /// (smaltino) Who listens to what `Encryption::encrypt_and_send_raw_to_device` holds back.
++    #[cfg(feature = "experimental-send-custom-to-device")]
++    pub held_back_to_devices: broadcast::Sender<HeldBackToDevices>,
++
      /// State for the dehydrated-devices manager (event channel, scheduled
      /// rotation task).
      #[cfg(feature = "unstable-msc3814")]
-@@ -230,6 +255,8 @@
+@@ -230,6 +262,10 @@
              tasks: StdMutex::new(Default::default()),
              backup_state: Default::default(),
              recovery_state: Default::default(),
 +            secrets_behind_done: Default::default(),
 +            identity_missing: Default::default(),
++            #[cfg(feature = "experimental-send-custom-to-device")]
++            held_back_to_devices: broadcast::Sender::new(64),
              #[cfg(feature = "unstable-msc3814")]
              dehydrated_devices_state: Default::default(),
          }
-@@ -991,36 +1018,52 @@
+@@ -991,36 +1027,52 @@
  
      #[instrument(skip_all)]
      pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
@@ -912,17 +928,17 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +        } else if !behind_done.is_empty() {
 +            debug!("Our verification done did not go out; secret requests wait for it");
 +        }
-+
+ 
+-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
 +        Ok(())
 +    }
  
--        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
+-        requests
+-            .for_each(|r| async move {
 +    /// Sends `requests` side by side; returns whether every done among them is through.
 +    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
 +        const MAX_CONCURRENT_REQUESTS: usize = 20;
- 
--        requests
--            .for_each(|r| async move {
++
 +        stream::iter(requests)
 +            .map(|r| async move {
 +                let done = secrets_behind_done::carries_done(&r);
@@ -947,7 +963,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      }
  }
  
-@@ -1186,6 +1229,26 @@
+@@ -1186,6 +1238,26 @@
          self.client.inner.e2ee.encryption_settings
      }
  
@@ -974,7 +990,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get the public ed25519 key of our own device. This is usually what is
      /// called the fingerprint of the device.
      pub async fn ed25519_key(&self) -> Option<String> {
-@@ -1346,6 +1409,51 @@
+@@ -1346,6 +1418,51 @@
              .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
      }
  
@@ -1026,7 +1042,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get a specific device of a user.
      ///
      /// # Arguments
-@@ -1791,6 +1899,9 @@
+@@ -1791,6 +1908,9 @@
      /// This will only create a new cross-signing identity if the user had never
      /// done it before. If the user did it before, then this is a no-op.
      ///
@@ -1036,7 +1052,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
      /// behavior of this function.
      ///
-@@ -1844,12 +1955,48 @@
+@@ -1844,12 +1964,48 @@
          self.ensure_initial_key_query().await?;
  
          if self.client.encryption().get_user_identity(user_id).await?.is_none() {
@@ -1085,7 +1101,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Export E2EE keys that match the given predicate encrypting them with the
      /// given passphrase.
      ///
-@@ -2368,7 +2515,11 @@
+@@ -2368,7 +2524,11 @@
  
                      if is_verified {
                          self.client.inner.verification_state.set(VerificationState::Verified);
@@ -1098,7 +1114,22 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
                          // We don't know our own identity yet, so we can't tell
                          // whether we're verified; it'll be updated after the
                          // next keys query.
-@@ -2459,6 +2610,11 @@
+@@ -2450,6 +2610,14 @@
+         });
+     }
+ 
++    /// (smaltino) What [`Self::encrypt_and_send_raw_to_device`] holds back from now on. Whoever
++    /// listens sends it once it is settled, by the same function, which looks again: to whoever
++    /// called it, those devices have it.
++    #[cfg(feature = "experimental-send-custom-to-device")]
++    pub fn held_back_to_devices(&self) -> broadcast::Receiver<HeldBackToDevices> {
++        self.client.inner.e2ee.held_back_to_devices.subscribe()
++    }
++
+     /// Encrypts then send the given content via the `/sendToDevice` end-point
+     /// using Olm encryption.
+     ///
+@@ -2459,6 +2627,13 @@
      /// # Returns
      ///
      /// A list of failures. The list of devices that couldn't get the messages.
@@ -1106,17 +1137,20 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +    /// (smaltino) Among them those of somebody whom the user had verified and who has another
 +    /// identity since ([`has_changed_since_verified`]), whatever the strategy: what goes out
 +    /// this way, such as the media key of a call, is not for whoever that is until the user has
-+    /// settled it. The other devices get it, and the caller can try those again.
++    /// settled it. The other devices get it, and the caller can try those again. Where somebody
++    /// listens ([`Self::held_back_to_devices`]) it is theirs to send later, and those devices are
++    /// not among the failures.
      #[cfg(feature = "experimental-send-custom-to-device")]
      pub async fn encrypt_and_send_raw_to_device(
          &self,
-@@ -2477,9 +2633,38 @@
+@@ -2477,9 +2652,50 @@
          let olm = self.client.olm_machine().await;
          let olm = olm.as_ref().expect("Olm machine wasn't started");
  
 +        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
 +
 +        let mut changed: BTreeMap<OwnedUserId, bool> = Default::default();
++        let mut without = Vec::new();
 +        let mut devices = Vec::new();
 +        for device in recipient_devices {
 +            let user_id = device.user_id();
@@ -1134,9 +1168,20 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +                }
 +            };
 +            if held_back {
-+                failures.push((user_id.to_owned(), device.device_id().to_owned()));
++                without.push((user_id.to_owned(), device.device_id().to_owned()));
 +            } else {
 +                devices.push(device.deref().clone());
++            }
++        }
++        if !without.is_empty() {
++            let told = self.client.inner.e2ee.held_back_to_devices.send(HeldBackToDevices {
++                devices: without,
++                event_type: event_type.to_owned(),
++                content: content.clone(),
++                share_strategy: share_strategy.clone(),
++            });
++            if let Err(nobody_listens) = told {
++                failures.extend(nobody_listens.0.devices);
 +            }
 +        }
 +        if devices.is_empty() {
@@ -1150,7 +1195,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
                  event_type,
                  &content
                      .deserialize_as::<serde_json::Value>()
-@@ -2488,8 +2673,6 @@
+@@ -2488,8 +2704,6 @@
              )
              .await?;
  
@@ -1159,10 +1204,26 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
          // Push the withhelds in the failures
          withhelds.iter().for_each(|(d, _)| {
              failures.push((d.user_id().to_owned(), d.device_id().to_owned()));
-@@ -2531,6 +2714,20 @@
+@@ -2531,6 +2745,36 @@
      }
  }
  
++/// (smaltino) What was to go to devices of somebody whom the user had verified and who has another
++/// identity since, as it was to go. (Not for a log: it may hold a key.)
++#[cfg(feature = "experimental-send-custom-to-device")]
++#[derive(Clone)]
++#[allow(missing_debug_implementations)]
++pub struct HeldBackToDevices {
++    /// The devices it did not go to.
++    pub devices: Vec<(OwnedUserId, OwnedDeviceId)>,
++    /// The type it was to go by.
++    pub event_type: String,
++    /// What it says.
++    pub content: Raw<AnyToDeviceEventContent>,
++    /// The strategy it was to go with.
++    pub share_strategy: CollectStrategy,
++}
++
 +/// (smaltino) Whether this is the identity of somebody else whom the user had verified, and who
 +/// has another one since: neither verified again, nor taken for it by the user, who withdraws
 +/// the verification for that. Not where theirs is the identity that was verified, and it is the

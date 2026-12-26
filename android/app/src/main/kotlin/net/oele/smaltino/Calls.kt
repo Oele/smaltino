@@ -54,6 +54,7 @@ import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.CallUpdate
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.RoomSummary
 
 /** What a call looks like from outside, for whatever shows it. */
@@ -118,6 +119,12 @@ data class CallState(
      * why, said beside the call until they leave it or can be reached. As the web's.
      */
     val unreachable: Map<String, String> = emptyMap(),
+    /**
+     * Whoever in it hears and sees nothing of us, longest in it first: their identity changed
+     * since the user verified them, and they get no key until that is settled. Said beside the
+     * call. As the web's.
+     */
+    val unheard: List<Person> = emptyList(),
     /** The call is over; nothing more will come of it. */
     val over: Boolean = false,
 ) {
@@ -501,6 +508,7 @@ internal class CallSession(
                         members = now,
                         away = update.away,
                         left = update.left,
+                        unheard = update.unheard,
                         heard = kept + through.keys,
                         pictures = pictures,
                         unreachable = unreachable.filterKeys { id -> now.any { it.memberId == id } },
