@@ -13,14 +13,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Changed for smaltino to persist a restored membership under the state-store lock, and to
-// take over the user's own change of what rooms are direct before a sync brings it.
+// Changed for smaltino to persist a restored membership under the state-store lock, to
+// take over the user's own change of what rooms are direct before a sync brings it, and to
+// keep nobody waiting for good who holds the OlmMachine while it is made anew.
 // See vendor/README.md and vendor/matrix-sdk-base.patch.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::collections::BTreeMap;
 #[cfg(feature = "e2e-encryption")]
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 #[cfg(all(feature = "e2e-encryption", feature = "unstable-msc4354"))]
 use std::sync::Mutex as StdMutex;
 use std::{
@@ -35,6 +36,8 @@ use futures_util::Stream;
 #[cfg(all(feature = "e2e-encryption", feature = "unstable-msc4354"))]
 use matrix_sdk_common::executor::AbortOnDrop;
 use matrix_sdk_common::{cross_process_lock::CrossProcessLockConfig, timer};
+#[cfg(feature = "e2e-encryption")]
+use matrix_sdk_common::{sleep::sleep, timeout::timeout};
 #[cfg(feature = "experimental-x509-identity-verification")]
 use matrix_sdk_crypto::x509::{RawX509Signer, RawX509Verifier};
 #[cfg(feature = "e2e-encryption")]
@@ -466,7 +469,18 @@ impl BaseClient {
         #[cfg(feature = "unstable-msc4354")]
         let room_keys_stream = olm_machine.store().room_keys_received_stream();
 
-        *self.olm_machine.write().await = Some(olm_machine);
+        // Not simply `write().await`: who waits for that keeps every new reader out, and there
+        // are those who hold a guard while they ask the server something, and take a second one
+        // for the answer (`Encryption::request_user_identity`). They would wait for this, and
+        // this for them, for good. So the place in the queue is given up now and then.
+        let mut current = loop {
+            match timeout(self.olm_machine.write(), Duration::from_millis(250)).await {
+                Ok(current) => break current,
+                Err(_) => sleep(Duration::from_millis(20)).await,
+            }
+        };
+        *current = Some(olm_machine);
+        drop(current);
 
         // Retry pending encrypted sticky events as this machine receives room
         // keys; the task bound to the previous machine, if any, is dropped.
