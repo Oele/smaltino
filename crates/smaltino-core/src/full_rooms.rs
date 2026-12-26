@@ -20,8 +20,8 @@ const READ_BEFORE_FOR: Duration = Duration::from_mins(10);
 
 /// The rooms of which the sync connection delivers every event: the room on screen, the
 /// rooms read last before it, for a while, the room in which a verification with another
-/// person is going on, the room of a call this device is in, and a room in which the user
-/// is being rung.
+/// person is going on or has been asked for by somebody whose device is not known here yet,
+/// the room of a call this device is in, and a room in which the user is being rung.
 ///
 /// Of any other room the room list asks for the latest event alone. When two arrive
 /// between one answer and the next, the first is never delivered, and the answer says
@@ -30,7 +30,9 @@ const READ_BEFORE_FOR: Duration = Duration::from_mins(10);
 /// device that is not looking at the room loses one and waits for it for good. A limited
 /// answer also makes the SDK fetch the room's members anew at the next send and start a
 /// new room key, and the message after that can arrive before its key (see
-/// `Verifier::read_late`).
+/// `Verifier::read_late`). And a request that waits for the keys of who asks
+/// (`Verifier::learn_who_asks`) can be called off meanwhile: that is not to be lost behind
+/// what was said after it, or the user is asked to verify by somebody who no longer does.
 ///
 /// A call is a conversation of that kind too, in a room that need not be open: who joins
 /// it in sticky events (MSC4354, the reference client's way), which came in the timeline
@@ -100,8 +102,9 @@ struct Wanted {
     /// moment it is let go of: the latest also lasts longest.
     read_before: VecDeque<(OwnedRoomId, Instant)>,
     verifying: Option<OwnedRoomId>,
-    /// The rooms of the calls this device is in, once for each call.
-    calls: Vec<OwnedRoomId>,
+    /// The rooms held by a [`HeldRoom`], once for each: those of the calls this device is
+    /// in, and of the requests to verify that wait.
+    held: Vec<OwnedRoomId>,
     /// The rooms in which the user is being rung.
     rung: Vec<OwnedRoomId>,
 }
@@ -131,21 +134,28 @@ impl Wanted {
     }
 }
 
-/// A call of this device, which keeps its room delivered in full until it is dropped.
-pub(crate) struct CallRoom {
+/// What keeps a room delivered in full until it is dropped: a call of this device in it, or a
+/// request to verify in it that waits.
+pub(crate) struct HeldRoom {
     full_rooms: Arc<FullRooms>,
     room: OwnedRoomId,
 }
 
-impl Drop for CallRoom {
+impl HeldRoom {
+    pub(crate) fn id(&self) -> &RoomId {
+        &self.room
+    }
+}
+
+impl Drop for HeldRoom {
     fn drop(&mut self) {
-        // (Dropped in the call's task, also when that is cut short: in the runtime.)
+        // (Dropped in a task, also when that is cut short: in the runtime.)
         let (full_rooms, room) = (self.full_rooms.clone(), self.room.clone());
         matrix_sdk::executor::spawn(async move {
             full_rooms
                 .change(|wanted| {
-                    if let Some(at) = wanted.calls.iter().position(|call| *call == room) {
-                        wanted.calls.remove(at);
+                    if let Some(at) = wanted.held.iter().position(|held| *held == room) {
+                        wanted.held.remove(at);
                     }
                 })
                 .await;
@@ -179,12 +189,11 @@ impl FullRooms {
             .await;
     }
 
-    /// A call of this device in `room`: the room is delivered in full from now on, until
-    /// what this returns is dropped.
-    pub(crate) async fn call(self: &Arc<Self>, room: &RoomId) -> CallRoom {
-        self.change(|wanted| wanted.calls.push(room.to_owned()))
+    /// `room` is delivered in full from now on, until what this returns is dropped.
+    pub(crate) async fn hold(self: &Arc<Self>, room: &RoomId) -> HeldRoom {
+        self.change(|wanted| wanted.held.push(room.to_owned()))
             .await;
-        CallRoom {
+        HeldRoom {
             full_rooms: self.clone(),
             room: room.to_owned(),
         }
@@ -256,7 +265,7 @@ impl FullRooms {
             .into_iter()
             .flatten()
             .chain(wanted.read_before.iter().map(|(room, _)| room))
-            .chain(&wanted.calls)
+            .chain(&wanted.held)
             .chain(&wanted.rung)
             .map(|room| &**room)
             .collect();

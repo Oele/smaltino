@@ -489,7 +489,7 @@ impl App {
             }));
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
-        let in_full = self.full_rooms.call(room.room_id()).await;
+        let in_full = self.full_rooms.hold(room.room_id()).await;
         let joined_at = now_ms();
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await

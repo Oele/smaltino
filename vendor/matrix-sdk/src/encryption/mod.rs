@@ -17,8 +17,9 @@
 // `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
 // 2026-12-25: no new cross-signing identity where the account shows signs of having had one
 // (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
-// keys of its device, and a way in for a verification message that could be read only late. See
-// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+// keys of its device, all the requests with a person, and a way in for a verification message
+// that could be read only late. See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -1415,10 +1416,24 @@ impl Encryption {
         &self,
         user_id: &UserId,
         flow_id: impl AsRef<str>,
-    ) -> bool {
+    ) -> Result<bool> {
         let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(false) };
 
-        olm.as_ref().is_some_and(|olm| olm.is_verification_request_waiting(user_id, flow_id))
+        Ok(olm.is_verification_request_waiting(user_id, flow_id).await?)
+    }
+
+    /// (smaltino) All the `VerificationRequest` objects there are with the given
+    /// user.
+    pub async fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
+        let olm = self.client.olm_machine().await;
+        let requests = olm.as_ref().map(|olm| olm.get_verification_requests(user_id));
+
+        requests
+            .into_iter()
+            .flatten()
+            .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+            .collect()
     }
 
     /// (smaltino) Hands a verification message of a room to the crypto machine

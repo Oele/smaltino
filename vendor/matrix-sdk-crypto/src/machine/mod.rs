@@ -981,7 +981,7 @@ impl OlmMachine {
         let changes =
             self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
         // (smaltino) Requests to verify can have come before these keys.
-        self.inner.verification_machine.take_up_early_requests().await?;
+        self.inner.verification_machine.take_up_early_requests(None).await?;
 
         Ok(changes)
     }
@@ -1642,13 +1642,14 @@ impl OlmMachine {
     /// asks for them.
     ///
     /// It waits for as long as a request stands, ten minutes from when it was
-    /// sent, unless it is called off or the device asks again.
-    pub fn is_verification_request_waiting(
+    /// sent, unless it is called off, answered on another device of our user's,
+    /// or the device asks again.
+    pub async fn is_verification_request_waiting(
         &self,
         user_id: &UserId,
         flow_id: impl AsRef<str>,
-    ) -> bool {
-        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref())
+    ) -> StoreResult<bool> {
+        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
     }
 
     /// Get all the verification requests of a given user.

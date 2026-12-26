@@ -244,7 +244,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +        let changes =
 +            self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
 +        // (smaltino) Requests to verify can have come before these keys.
-+        self.inner.verification_machine.take_up_early_requests().await?;
++        self.inner.verification_machine.take_up_early_requests(None).await?;
 +
 +        Ok(changes)
      }
@@ -277,7 +277,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      pub async fn receive_verification_event(&self, event: &AnyMessageLikeEvent) -> StoreResult<()> {
          self.inner.verification_machine.receive_any_event(event).await
      }
-@@ -1601,6 +1636,21 @@
+@@ -1601,6 +1636,22 @@
          self.inner.verification_machine.get_request(user_id, flow_id)
      }
  
@@ -287,19 +287,20 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +    /// asks for them.
 +    ///
 +    /// It waits for as long as a request stands, ten minutes from when it was
-+    /// sent, unless it is called off or the device asks again.
-+    pub fn is_verification_request_waiting(
++    /// sent, unless it is called off, answered on another device of our user's,
++    /// or the device asks again.
++    pub async fn is_verification_request_waiting(
 +        &self,
 +        user_id: &UserId,
 +        flow_id: impl AsRef<str>,
-+    ) -> bool {
-+        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref())
++    ) -> StoreResult<bool> {
++        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
 +    }
 +
      /// Get all the verification requests of a given user.
      pub fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
          self.inner.verification_machine.get_requests(user_id)
-@@ -1767,10 +1817,10 @@
+@@ -1767,10 +1818,10 @@
          };
  
          // New sessions modify the account so we need to save that one as well.
@@ -1017,7 +1018,7 @@ diff -ruN a/src/types/mod.rs b/src/types/mod.rs
 diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests.rs
 --- a/src/verification/early_requests.rs
 +++ b/src/verification/early_requests.rs
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,256 @@
 +// (smaltino) Not in matrix-sdk-crypto 0.21.0: requests to verify from devices that we
 +// do not know yet. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
 +// smaltino repository.
@@ -1034,20 +1035,24 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +
 +use super::{FlowId, event_enums::RequestContent};
 +
-+/// How many requests of one person wait at most, and of everybody together.
++/// How many requests of one person wait at most, and of everybody but our user together. What
++/// is said of requests that are not here ([`EarlyRequests::over`]) is kept as sparingly.
 +const FROM_ONE_AT_MOST: usize = 4;
 +const KEPT_AT_MOST: usize = 32;
 +
 +/// The requests to verify that came before the keys of the device they are from, which wait for
-+/// them; and when each device last asked, by which a request that comes by again is told from a
-+/// new one.
-+#[derive(Debug, Default)]
++/// them; and what a request that comes by again, or late, is told from a new one by.
++#[derive(Debug)]
 +pub(super) struct EarlyRequests {
++    own_user_id: OwnedUserId,
 +    /// In the order in which they came.
 +    waiting: VecDeque<EarlyRequest>,
 +    /// When the latest request in a room was sent of each device that is known, as its server
 +    /// says.
 +    asked: HashMap<(OwnedUserId, OwnedDeviceId), MilliSecondsSinceUnixEpoch>,
++    /// Requests that are over though they were never taken up here: called off, or answered on
++    /// another device of our user's. In the order in which that was heard.
++    over: VecDeque<Over>,
 +}
 +
 +/// A request to verify from a device that we do not know yet.
@@ -1063,6 +1068,14 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +enum Content {
 +    ToDevice(ToDeviceKeyVerificationRequestEventContent),
 +    Room(KeyVerificationRequestEventContent),
++}
++
++/// Whose word it is that the request `flow_id` is over, and since when we have it.
++#[derive(Debug)]
++struct Over {
++    said_by: OwnedUserId,
++    flow_id: FlowId,
++    heard: MilliSecondsSinceUnixEpoch,
 +}
 +
 +impl EarlyRequest {
@@ -1098,32 +1111,91 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +    }
 +}
 +
++/// What is kept here of what others send, whoever they are.
++trait Sent {
++    fn by(&self) -> &UserId;
++    /// Whether it was sent in a room, which takes being in one with our user. Anybody can
++    /// send to a device.
++    fn in_room(&self) -> bool;
++}
++
++impl Sent for EarlyRequest {
++    fn by(&self) -> &UserId {
++        &self.sender
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++impl Sent for Over {
++    fn by(&self) -> &UserId {
++        &self.said_by
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++/// Puts `new` last in `kept`, in the place of the oldest where there are enough: of the same
++/// person's, where they have their share; else of others', and of those first one that was not
++/// sent in a room, which cannot take the place of one that was. Our user's own make room for
++/// nobody else's.
++fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, own_user_id: &UserId) {
++    let of_others = |kept: &T| kept.by() != own_user_id;
++    let theirs = |kept: &T| kept.by() == new.by();
++
++    if kept.iter().filter(|kept| theirs(kept)).count() >= FROM_ONE_AT_MOST {
++        let oldest = kept.iter().position(theirs);
++        kept.remove(oldest.unwrap_or_default());
++    } else if of_others(&new) && kept.iter().filter(|kept| of_others(kept)).count() >= KEPT_AT_MOST
++    {
++        let stranger = kept.iter().position(|kept| of_others(kept) && !kept.in_room());
++        let oldest = || new.in_room().then(|| kept.iter().position(of_others)).flatten();
++        let Some(goes) = stranger.or_else(oldest) else { return };
++        kept.remove(goes);
++    }
++
++    kept.push_back(new);
++}
++
 +impl EarlyRequests {
++    pub fn new(own_user_id: &UserId) -> Self {
++        Self {
++            own_user_id: own_user_id.to_owned(),
++            waiting: Default::default(),
++            asked: Default::default(),
++            over: Default::default(),
++        }
++    }
++
 +    /// Keeps `request`, in the place of an earlier one of the same device: a device that asks
-+    /// again has given up on that.
++    /// again has given up on that. (Not one that is of the past itself: see
++    /// [`EarlyRequests::is_of_the_past`], to be asked first and under the same lock.)
 +    pub fn keep(&mut self, request: EarlyRequest) {
 +        self.waiting.retain(|kept| {
 +            kept.sender != request.sender || kept.device_id() != request.device_id()
 +        });
-+        let theirs = self.waiting.iter().filter(|kept| kept.sender == request.sender);
-+        if theirs.count() >= FROM_ONE_AT_MOST {
-+            let oldest = self.waiting.iter().position(|kept| kept.sender == request.sender);
-+            self.waiting.remove(oldest.unwrap_or_default());
-+        } else if self.waiting.len() >= KEPT_AT_MOST {
-+            self.waiting.pop_front();
-+        }
-+        self.waiting.push_back(request);
++        put(&mut self.waiting, request, &self.own_user_id);
 +    }
 +
-+    /// Lets go of a request, for having been called off or taken up. Whether it was kept.
++    /// Lets go of a request that is taken up. Whether it was kept.
 +    pub fn let_go(&mut self, sender: &UserId, flow_id: &str) -> bool {
 +        let kept = self.waiting.len();
 +        self.waiting.retain(|kept| !kept.is(sender, flow_id));
 +        self.waiting.len() < kept
 +    }
 +
-+    pub fn holds(&self, sender: &UserId, flow_id: &str) -> bool {
-+        self.waiting.iter().any(|kept| kept.is(sender, flow_id))
++    /// Whether the request waits, and still `stands` by when it was sent.
++    pub fn holds(
++        &self,
++        sender: &UserId,
++        flow_id: &str,
++        stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool,
++    ) -> bool {
++        self.waiting.iter().any(|kept| kept.is(sender, flow_id) && stands(kept.sent))
 +    }
 +
 +    /// Those that wait, the latest first.
@@ -1145,30 +1217,62 @@ diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests
 +        }
 +    }
 +
-+    /// Whether the device has asked again in a room since `sent`. A room's messages can come a
-+    /// second time, and late; what is sent to a device comes once, in order, with a time that
-+    /// is only as good as the sender's clock.
-+    pub fn asked_since(
++    /// `said_by` sent a message that follows the request `flow_id`, which is not among those
++    /// that this device has taken up. So it is over for this device: it was called off, or our
++    /// user has answered it on another one. That is so if the one who asked says it, or our
++    /// user. A request that waits is let go of; and one that is yet to come (its key can be
++    /// late, and a room's messages can come by a second time) is known by it.
++    pub fn note_over(&mut self, said_by: &UserId, flow_id: &FlowId) {
++        let waiting = self.waiting.len();
++        let ours = said_by == self.own_user_id;
++        self.waiting.retain(|kept| kept.flow_id != *flow_id || !(ours || kept.sender == said_by));
++        let waited = self.waiting.len() < waiting;
++
++        // What is sent to a device comes once, and in order.
++        let can_come = waited || flow_id.room_id().is_some();
++        let known = self.over.iter().any(|over| over.said_by == said_by && over.flow_id == *flow_id);
++        if can_come && !known {
++            let over = Over {
++                said_by: said_by.to_owned(),
++                flow_id: flow_id.to_owned(),
++                heard: MilliSecondsSinceUnixEpoch::now(),
++            };
++            put(&mut self.over, over, &self.own_user_id);
++        }
++    }
++
++    /// Whether a request that comes in is one of the past: over as far as we have heard
++    /// ([`EarlyRequests::note_over`]), or of a device that has asked again in a room since
++    /// `sent`. A room's messages can come a second time, and late; what is sent to a device
++    /// comes once, in order, with a time that is only as good as the sender's clock.
++    pub fn is_of_the_past(
 +        &self,
 +        sender: &UserId,
 +        device_id: &DeviceId,
 +        flow_id: &FlowId,
 +        sent: MilliSecondsSinceUnixEpoch,
 +    ) -> bool {
++        let over = self.over.iter().any(|over| {
++            over.flow_id == *flow_id
++                && (over.said_by == sender || over.said_by == self.own_user_id)
++        });
 +        let of_known = self.asked.get(&(sender.to_owned(), device_id.to_owned())).copied();
 +        let waiting = self
 +            .waiting
 +            .iter()
 +            .filter(|kept| kept.sender == sender && kept.device_id() == device_id)
 +            .map(|kept| kept.sent);
++        let asked_since = flow_id.room_id().is_some()
++            && of_known.into_iter().chain(waiting).any(|last| last > sent);
 +
-+        flow_id.room_id().is_some() && of_known.into_iter().chain(waiting).any(|last| last > sent)
++        over || asked_since
 +    }
 +
 +    /// Lets go of what is too old by now to matter, as `stands` says of when it was sent.
 +    pub fn let_go_of_old(&mut self, stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool) {
 +        self.waiting.retain(|kept| stands(kept.sent));
 +        self.asked.retain(|_, sent| stands(*sent));
++        self.over.retain(|over| stands(over.heard));
 +    }
 +}
 diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
@@ -1185,9 +1289,9 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +// MAC is on its way can wait for it (`Sas::hold_until_mac_sent`); a start in a request that
 +// has ended here is ignored also once the request is gone (`ended_requests`). And on
 +// 2026-12-26: a request from a device that we do not know yet waits for its keys, and one
-+// that has ended here, or was asked again since, is ignored when it comes by again
-+// (`early_requests`). See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-+// smaltino repository.
++// that is over for this device, or was asked again since, is ignored when it comes by again
++// (`early_requests`); a request that is done does not have the next one cancelled. See
++// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
 +use std::{
 +    collections::{HashMap, VecDeque},
@@ -1232,12 +1336,17 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  }
  
  impl VerificationMachine {
-@@ -61,7 +89,82 @@
+@@ -57,10 +85,115 @@
+         identity: Arc<Mutex<PrivateCrossSigningIdentity>>,
+         store: Arc<CryptoStoreWrapper>,
+     ) -> Self {
++        let early_requests = EarlyRequests::new(&account.user_id);
+         Self {
              store: VerificationStore { account, private_identity: identity, inner: store },
              verifications: VerificationCache::new(),
              requests: Default::default(),
 +            ended_requests: Default::default(),
-+            early_requests: Default::default(),
++            early_requests: Arc::new(StdRwLock::new(early_requests)),
 +        }
 +    }
 +
@@ -1247,37 +1356,41 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +        self.ended_requests.read().iter().any(|(user, flow)| user == user_id && flow == flow_id)
 +    }
 +
-+    /// Notes that the request `flow_id` with `user_id` has ended (see
-+    /// [`VerificationMachine::ended_requests`]).
-+    fn note_ended(&self, user_id: &UserId, flow_id: &str) {
-+        if self.request_has_ended(user_id, flow_id) {
-+            return;
-         }
-+        let mut ended_requests = self.ended_requests.write();
-+        if ended_requests.len() == ENDED_REQUESTS_KEPT {
-+            ended_requests.pop_front();
-+        }
-+        ended_requests.push_back((user_id.to_owned(), flow_id.to_owned()));
-+    }
-+
 +    /// (smaltino) Whether the request `flow_id` of `user_id` waits here for the keys of the
-+    /// device it is from.
-+    pub fn is_request_waiting(&self, user_id: &UserId, flow_id: &str) -> bool {
-+        self.early_requests.read().holds(user_id, flow_id)
++    /// device it is from. Where they have come in, it is taken up by the time this returns,
++    /// and waits no more.
++    pub async fn is_request_waiting(
++        &self,
++        user_id: &UserId,
++        flow_id: &str,
++    ) -> Result<bool, CryptoStoreError> {
++        let holds =
++            || self.early_requests.read().holds(user_id, flow_id, Self::is_timestamp_valid);
++        if !holds() {
++            return Ok(false);
++        }
++        self.take_up_early_requests(Some(user_id)).await?;
++
++        Ok(holds())
 +    }
 +
 +    /// (smaltino) Takes up the requests that wait for the keys of the device they are from,
-+    /// where that device is known by now: to be called when keys have come in.
++    /// where that device is known by now: to be called when keys have come in. Those of
++    /// everybody, or of one person.
 +    ///
 +    /// Of one person's the latest is taken up, and none while another verification with them
 +    /// is going on: that one is not to end for a request that comes in its midst out of the
 +    /// past.
-+    pub(crate) async fn take_up_early_requests(&self) -> Result<(), CryptoStoreError> {
-+        let waiting = {
++    pub(crate) async fn take_up_early_requests(
++        &self,
++        of: Option<&UserId>,
++    ) -> Result<(), CryptoStoreError> {
++        let mut waiting = {
 +            let mut early_requests = self.early_requests.write();
 +            early_requests.let_go_of_old(Self::is_timestamp_valid);
 +            early_requests.latest_first()
 +        };
++        waiting.retain(|early| of.is_none_or(|of| early.sender == of));
 +
 +        for early in waiting {
 +            let device_id = early.device_id();
@@ -1292,15 +1405,16 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +                // Called off in the meantime, or taken up.
 +                continue;
 +            }
-+            early_requests.note_asked(&early.sender, device_id, &early.flow_id, early.sent);
 +
 +            let flow_id = early.flow_id.as_str();
 +            if self.get_requests(&early.sender).iter().any(|r| !r.is_cancelled() && !r.is_done()) {
 +                debug!(sender = ?early.sender, flow_id, "Leaving out a request that waited");
++                early_requests.note_over(&early.sender, &early.flow_id);
 +                continue;
 +            }
 +
 +            info!(sender = ?early.sender, flow_id, "Taking up a request whose device is known now");
++            early_requests.note_asked(&early.sender, device_id, &early.flow_id, early.sent);
 +            self.insert_request(VerificationRequest::from_request(
 +                self.verifications.clone(),
 +                self.store.clone(),
@@ -1312,10 +1426,43 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +        }
 +
 +        Ok(())
++    }
++
++    /// (smaltino) Hears of a message that follows a request, whatever it says, for the
++    /// requests that this device has not taken up: see [`EarlyRequests::note_over`].
++    fn hear_what_follows(&self, event: &AnyEvent<'_>, flow_id: &FlowId) {
++        // (What was sent longer ago than a request stands is about none that could come.)
++        if event.timestamp().is_some_and(|sent| !Self::is_timestamp_valid(sent)) {
++            return;
++        }
++
++        // Held while we look whether it is one of those we have, as where one is taken up.
++        let mut early_requests = self.early_requests.write();
++        let sender = event.sender();
++        let flow = flow_id.as_str();
++        let known = if sender == self.own_user_id() && event.is_room_event() {
++            // (Kept by who the request is with, which our own messages do not say.)
++            self.requests.read().values().any(|requests| requests.contains_key(flow))
++                || self.ended_requests.read().iter().any(|(_, ended)| ended == flow)
++        } else {
++            self.get_request(sender, flow).is_some() || self.request_has_ended(sender, flow)
++        };
++        if !known {
++            early_requests.note_over(sender, flow_id);
+         }
      }
  
-     pub(crate) fn own_user_id(&self) -> &UserId {
-@@ -251,11 +354,19 @@
+@@ -183,7 +316,8 @@
+         // have for this user if someone tries to have two verifications going
+         // on at once.
+         for old_verification in user_requests.values_mut() {
+-            if !old_verification.is_cancelled() {
++            // (smaltino) Nor one that is done and was not removed yet.
++            if !old_verification.is_cancelled() && !old_verification.is_done() {
+                 warn!(
+                     user_id = ?request.other_user(),
+                     old_flow_id = old_verification.flow_id().as_str(),
+@@ -251,12 +385,25 @@
      pub fn garbage_collect(&self) -> Vec<Raw<AnyToDeviceEvent>> {
          let mut events = vec![];
  
@@ -1324,19 +1471,25 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
          let mut requests: Vec<OutgoingVerificationRequest> = {
              let mut requests = self.requests.write();
  
++            let mut ended_requests = self.ended_requests.write();
              for user_verification in requests.values_mut() {
 -                user_verification.retain(|_, v| !(v.is_done() || v.is_cancelled()));
 +                user_verification.retain(|flow_id, v| {
 +                    let ended = v.is_done() || v.is_cancelled();
 +                    if ended {
-+                        self.note_ended(v.other_user(), flow_id);
++                        if ended_requests.len() == ENDED_REQUESTS_KEPT {
++                            ended_requests.pop_front();
++                        }
++                        ended_requests.push_back((v.other_user().to_owned(), flow_id.clone()));
 +                    }
 +                    !ended
 +                });
              }
++            drop(ended_requests);
              requests.retain(|_, v| !v.is_empty());
  
-@@ -290,7 +401,7 @@
+             requests.values().flatten().filter_map(|(_, v)| v.cancel_if_timed_out()).collect()
+@@ -290,7 +437,7 @@
      ) -> Result<(), CryptoStoreError> {
          match sas.mark_as_done().await? {
              VerificationResult::Ok => {
@@ -1345,7 +1498,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -302,7 +413,7 @@
+@@ -302,7 +449,7 @@
              VerificationResult::SignatureUpload(r) => {
                  self.verifications.add_request(r.into());
  
@@ -1354,68 +1507,103 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -389,15 +500,43 @@
+@@ -343,6 +490,9 @@
+         };
+ 
+         let Some(content) = event.verification_content() else { return Ok(()) };
++        if !matches!(content, AnyVerificationContent::Request(_)) {
++            self.hear_what_follows(&event, &flow_id);
++        }
+         match &content {
+             AnyVerificationContent::Request(r) => {
+                 info!(
+@@ -389,26 +539,67 @@
                      return Ok(());
                  }
  
-+                // (smaltino) A room's messages can come by a second time, and late. A new
-+                // request made of one of the past would end the one that is going on.
-+                if self.request_has_ended(event.sender(), flow_id.as_str())
-+                    || self.early_requests.read().asked_since(
-+                        event.sender(),
-+                        r.from_device(),
-+                        &flow_id,
-+                        timestamp,
-+                    )
-+                {
-+                    info!(
-+                        from_device = r.from_device().as_str(),
-+                        "The received verification request has ended or was asked again since, \
-+                         ignoring it",
-+                    );
-+                    return Ok(());
-+                }
-+
-                 let Some(device_data) =
-                     self.store.get_device(event.sender(), r.from_device()).await?
-                 else {
-+                    // (smaltino) 0.21.0 ignores the request here.
-                     warn!(
-                         "Could not retrieve the device data for the incoming verification request, \
+-                let Some(device_data) =
+-                    self.store.get_device(event.sender(), r.from_device()).await?
+-                else {
+-                    warn!(
+-                        "Could not retrieve the device data for the incoming verification request, \
 -                         ignoring it"
-+                         keeping it until the device is known"
-                     );
+-                    );
 -                    return Ok(());
-+                    let early = EarlyRequest::new(event.sender(), flow_id, r, timestamp);
-+                    self.early_requests.write().keep(early);
-+                    // The keys can have come in since we looked.
-+                    return Box::pin(self.take_up_early_requests()).await;
-                 };
-+                self.early_requests.write().note_asked(
-+                    event.sender(),
-+                    r.from_device(),
-+                    &flow_id,
-+                    timestamp,
-+                );
+-                };
++                let device_data = self.store.get_device(event.sender(), r.from_device()).await?;
  
-                 let request = VerificationRequest::from_request(
-                     self.verifications.clone(),
-@@ -411,8 +550,14 @@
-                 self.insert_request(request);
+-                let request = VerificationRequest::from_request(
+-                    self.verifications.clone(),
+-                    self.store.clone(),
+-                    event.sender(),
+-                    flow_id,
+-                    r,
+-                    device_data,
+-                );
++                // (smaltino) From here on nothing else comes in between, as it can while the
++                // store is asked: held until the request is with the others, or kept.
++                let is_kept = {
++                    let mut early_requests = self.early_requests.write();
++
++                    // A room's messages can come by a second time, and late. A new request made
++                    // of one of the past would end the one that is going on.
++                    if self.request_has_ended(event.sender(), flow_id.as_str())
++                        || early_requests.is_of_the_past(
++                            event.sender(),
++                            r.from_device(),
++                            &flow_id,
++                            timestamp,
++                        )
++                    {
++                        info!(
++                            from_device = r.from_device().as_str(),
++                            "The received verification request has ended or was asked again \
++                             since, ignoring it",
++                        );
++                        return Ok(());
++                    }
++
++                    if let Some(device_data) = device_data {
++                        early_requests.note_asked(
++                            event.sender(),
++                            r.from_device(),
++                            &flow_id,
++                            timestamp,
++                        );
++                        self.insert_request(VerificationRequest::from_request(
++                            self.verifications.clone(),
++                            self.store.clone(),
++                            event.sender(),
++                            flow_id,
++                            r,
++                            device_data,
++                        ));
++                        false
++                    } else {
++                        // 0.21.0 ignores the request here.
++                        warn!(
++                            "Could not retrieve the device data for the incoming verification \
++                             request, keeping it until the device is known"
++                        );
++                        early_requests.keep(EarlyRequest::new(
++                            event.sender(),
++                            flow_id,
++                            r,
++                            timestamp,
++                        ));
++                        true
++                    }
++                };
+ 
+-                self.insert_request(request);
++                if is_kept {
++                    // The keys can have come in since we looked.
++                    Box::pin(self.take_up_early_requests(Some(event.sender()))).await?;
++                }
              }
              AnyVerificationContent::Cancel(c) => {
-+                // (smaltino) Before its device was known.
-+                self.early_requests.write().let_go(event.sender(), flow_id.as_str());
-+
                  if let Some(verification) = self.get_request(event.sender(), flow_id.as_str()) {
-                     verification.receive_cancel(event.sender(), c);
-+                } else if event.sender() != self.own_user_id() || !event.is_room_event() {
-+                    // (smaltino) The request may still come: its key can be late.
-+                    self.note_ended(event.sender(), flow_id.as_str());
-                 }
- 
-                 if let Some(verification) = self.get_verification(event.sender(), flow_id.as_str())
-@@ -451,6 +596,15 @@
+@@ -451,6 +642,15 @@
                      } else {
                          flow_id_mismatch();
                      }
@@ -1431,7 +1619,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                  } else if let FlowId::ToDevice(_) = flow_id {
                      // TODO remove this soon, this has been deprecated by
                      // MSC3122
-@@ -514,6 +668,8 @@
+@@ -514,6 +714,8 @@
                      // side of the verification process, but the other side has
                      // not yet sent their "done".
                      let Some((content, request_id)) = content else { return Ok(()) };
@@ -1440,12 +1628,12 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  
                      self.queue_up_content(
                          s.other_user_id(),
-@@ -608,6 +764,8 @@
+@@ -608,6 +810,8 @@
              store,
              verifications: VerificationCache::new(),
              requests: Default::default(),
 +            ended_requests: Default::default(),
-+            early_requests: Default::default(),
++            early_requests: Arc::new(super::StdRwLock::new(super::EarlyRequests::new(alice_id()))),
          };
  
          (machine, bob_store)

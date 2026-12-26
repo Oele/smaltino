@@ -14,20 +14,24 @@ use ruma::{
 
 use super::{FlowId, event_enums::RequestContent};
 
-/// How many requests of one person wait at most, and of everybody together.
+/// How many requests of one person wait at most, and of everybody but our user together. What
+/// is said of requests that are not here ([`EarlyRequests::over`]) is kept as sparingly.
 const FROM_ONE_AT_MOST: usize = 4;
 const KEPT_AT_MOST: usize = 32;
 
 /// The requests to verify that came before the keys of the device they are from, which wait for
-/// them; and when each device last asked, by which a request that comes by again is told from a
-/// new one.
-#[derive(Debug, Default)]
+/// them; and what a request that comes by again, or late, is told from a new one by.
+#[derive(Debug)]
 pub(super) struct EarlyRequests {
+    own_user_id: OwnedUserId,
     /// In the order in which they came.
     waiting: VecDeque<EarlyRequest>,
     /// When the latest request in a room was sent of each device that is known, as its server
     /// says.
     asked: HashMap<(OwnedUserId, OwnedDeviceId), MilliSecondsSinceUnixEpoch>,
+    /// Requests that are over though they were never taken up here: called off, or answered on
+    /// another device of our user's. In the order in which that was heard.
+    over: VecDeque<Over>,
 }
 
 /// A request to verify from a device that we do not know yet.
@@ -43,6 +47,14 @@ pub(super) struct EarlyRequest {
 enum Content {
     ToDevice(ToDeviceKeyVerificationRequestEventContent),
     Room(KeyVerificationRequestEventContent),
+}
+
+/// Whose word it is that the request `flow_id` is over, and since when we have it.
+#[derive(Debug)]
+struct Over {
+    said_by: OwnedUserId,
+    flow_id: FlowId,
+    heard: MilliSecondsSinceUnixEpoch,
 }
 
 impl EarlyRequest {
@@ -78,32 +90,91 @@ impl EarlyRequest {
     }
 }
 
+/// What is kept here of what others send, whoever they are.
+trait Sent {
+    fn by(&self) -> &UserId;
+    /// Whether it was sent in a room, which takes being in one with our user. Anybody can
+    /// send to a device.
+    fn in_room(&self) -> bool;
+}
+
+impl Sent for EarlyRequest {
+    fn by(&self) -> &UserId {
+        &self.sender
+    }
+
+    fn in_room(&self) -> bool {
+        self.flow_id.room_id().is_some()
+    }
+}
+
+impl Sent for Over {
+    fn by(&self) -> &UserId {
+        &self.said_by
+    }
+
+    fn in_room(&self) -> bool {
+        self.flow_id.room_id().is_some()
+    }
+}
+
+/// Puts `new` last in `kept`, in the place of the oldest where there are enough: of the same
+/// person's, where they have their share; else of others', and of those first one that was not
+/// sent in a room, which cannot take the place of one that was. Our user's own make room for
+/// nobody else's.
+fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, own_user_id: &UserId) {
+    let of_others = |kept: &T| kept.by() != own_user_id;
+    let theirs = |kept: &T| kept.by() == new.by();
+
+    if kept.iter().filter(|kept| theirs(kept)).count() >= FROM_ONE_AT_MOST {
+        let oldest = kept.iter().position(theirs);
+        kept.remove(oldest.unwrap_or_default());
+    } else if of_others(&new) && kept.iter().filter(|kept| of_others(kept)).count() >= KEPT_AT_MOST
+    {
+        let stranger = kept.iter().position(|kept| of_others(kept) && !kept.in_room());
+        let oldest = || new.in_room().then(|| kept.iter().position(of_others)).flatten();
+        let Some(goes) = stranger.or_else(oldest) else { return };
+        kept.remove(goes);
+    }
+
+    kept.push_back(new);
+}
+
 impl EarlyRequests {
+    pub fn new(own_user_id: &UserId) -> Self {
+        Self {
+            own_user_id: own_user_id.to_owned(),
+            waiting: Default::default(),
+            asked: Default::default(),
+            over: Default::default(),
+        }
+    }
+
     /// Keeps `request`, in the place of an earlier one of the same device: a device that asks
-    /// again has given up on that.
+    /// again has given up on that. (Not one that is of the past itself: see
+    /// [`EarlyRequests::is_of_the_past`], to be asked first and under the same lock.)
     pub fn keep(&mut self, request: EarlyRequest) {
         self.waiting.retain(|kept| {
             kept.sender != request.sender || kept.device_id() != request.device_id()
         });
-        let theirs = self.waiting.iter().filter(|kept| kept.sender == request.sender);
-        if theirs.count() >= FROM_ONE_AT_MOST {
-            let oldest = self.waiting.iter().position(|kept| kept.sender == request.sender);
-            self.waiting.remove(oldest.unwrap_or_default());
-        } else if self.waiting.len() >= KEPT_AT_MOST {
-            self.waiting.pop_front();
-        }
-        self.waiting.push_back(request);
+        put(&mut self.waiting, request, &self.own_user_id);
     }
 
-    /// Lets go of a request, for having been called off or taken up. Whether it was kept.
+    /// Lets go of a request that is taken up. Whether it was kept.
     pub fn let_go(&mut self, sender: &UserId, flow_id: &str) -> bool {
         let kept = self.waiting.len();
         self.waiting.retain(|kept| !kept.is(sender, flow_id));
         self.waiting.len() < kept
     }
 
-    pub fn holds(&self, sender: &UserId, flow_id: &str) -> bool {
-        self.waiting.iter().any(|kept| kept.is(sender, flow_id))
+    /// Whether the request waits, and still `stands` by when it was sent.
+    pub fn holds(
+        &self,
+        sender: &UserId,
+        flow_id: &str,
+        stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool,
+    ) -> bool {
+        self.waiting.iter().any(|kept| kept.is(sender, flow_id) && stands(kept.sent))
     }
 
     /// Those that wait, the latest first.
@@ -125,29 +196,61 @@ impl EarlyRequests {
         }
     }
 
-    /// Whether the device has asked again in a room since `sent`. A room's messages can come a
-    /// second time, and late; what is sent to a device comes once, in order, with a time that
-    /// is only as good as the sender's clock.
-    pub fn asked_since(
+    /// `said_by` sent a message that follows the request `flow_id`, which is not among those
+    /// that this device has taken up. So it is over for this device: it was called off, or our
+    /// user has answered it on another one. That is so if the one who asked says it, or our
+    /// user. A request that waits is let go of; and one that is yet to come (its key can be
+    /// late, and a room's messages can come by a second time) is known by it.
+    pub fn note_over(&mut self, said_by: &UserId, flow_id: &FlowId) {
+        let waiting = self.waiting.len();
+        let ours = said_by == self.own_user_id;
+        self.waiting.retain(|kept| kept.flow_id != *flow_id || !(ours || kept.sender == said_by));
+        let waited = self.waiting.len() < waiting;
+
+        // What is sent to a device comes once, and in order.
+        let can_come = waited || flow_id.room_id().is_some();
+        let known = self.over.iter().any(|over| over.said_by == said_by && over.flow_id == *flow_id);
+        if can_come && !known {
+            let over = Over {
+                said_by: said_by.to_owned(),
+                flow_id: flow_id.to_owned(),
+                heard: MilliSecondsSinceUnixEpoch::now(),
+            };
+            put(&mut self.over, over, &self.own_user_id);
+        }
+    }
+
+    /// Whether a request that comes in is one of the past: over as far as we have heard
+    /// ([`EarlyRequests::note_over`]), or of a device that has asked again in a room since
+    /// `sent`. A room's messages can come a second time, and late; what is sent to a device
+    /// comes once, in order, with a time that is only as good as the sender's clock.
+    pub fn is_of_the_past(
         &self,
         sender: &UserId,
         device_id: &DeviceId,
         flow_id: &FlowId,
         sent: MilliSecondsSinceUnixEpoch,
     ) -> bool {
+        let over = self.over.iter().any(|over| {
+            over.flow_id == *flow_id
+                && (over.said_by == sender || over.said_by == self.own_user_id)
+        });
         let of_known = self.asked.get(&(sender.to_owned(), device_id.to_owned())).copied();
         let waiting = self
             .waiting
             .iter()
             .filter(|kept| kept.sender == sender && kept.device_id() == device_id)
             .map(|kept| kept.sent);
+        let asked_since = flow_id.room_id().is_some()
+            && of_known.into_iter().chain(waiting).any(|last| last > sent);
 
-        flow_id.room_id().is_some() && of_known.into_iter().chain(waiting).any(|last| last > sent)
+        over || asked_since
     }
 
     /// Lets go of what is too old by now to matter, as `stands` says of when it was sent.
     pub fn let_go_of_old(&mut self, stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool) {
         self.waiting.retain(|kept| stands(kept.sent));
         self.asked.retain(|_, sent| stands(*sent));
+        self.over.retain(|over| stands(over.heard));
     }
 }

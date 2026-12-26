@@ -35,8 +35,8 @@ use matrix_sdk::{
     },
     event_cache::RedecryptorReport,
     ruma::{
-        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId,
-        UserId,
+        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId,
+        TransactionId, UserId,
         api::client::to_device::send_event_to_device,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, AnyToDeviceEventContent,
@@ -54,6 +54,7 @@ use matrix_sdk::{
             },
         },
         serde::Raw,
+        time::Instant,
         to_device::DeviceIdOrAllDevices,
     },
     sleep::sleep,
@@ -61,7 +62,12 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
-use crate::{App, Callback, Error, Result, Subscription, full_rooms::FullRooms};
+use crate::{
+    App, Callback, Error, Result, Subscription,
+    full_rooms::{FullRooms, HeldRoom},
+    pause::Pausing,
+    session_end::SessionEnd,
+};
 
 /// One of the seven pictures both devices show.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -260,8 +266,16 @@ const UNREAD_REASON: &str = "A message of the verification could not be read whe
 
 /// How long after the first time the server is asked again for the keys of someone whose
 /// request waits for them, when it did not have them; each time after that twice as long, up to
-/// a minute.
+/// [`ASK_FOR_KEYS_AT_LAST`].
 const ASK_FOR_KEYS_AGAIN: Duration = Duration::from_secs(1);
+const ASK_FOR_KEYS_AT_LAST: Duration = Duration::from_mins(1);
+
+/// How long after the last time at least, where they send another request meanwhile: that is a
+/// reason not to wait for a minute, but not one to ask as often as somebody likes.
+const ASK_FOR_KEYS_FOR_ANOTHER: Duration = Duration::from_secs(5);
+
+/// Of how many people requests wait at most: as many as the SDK keeps (vendor/README.md).
+const WHO_ASK_AT_MOST: usize = 32;
 
 /// How often a verification with a person is asked for again without the user doing it.
 const ASK_AGAIN: u32 = 2;
@@ -413,29 +427,47 @@ struct Again {
 }
 
 /// A request from a device that is not known here yet: see [`Verifier::learn_who_asks`].
-#[derive(Clone)]
 struct Early {
     from: OwnedDeviceId,
     flow_id: String,
     user_name: Option<String>,
+    /// The room it was made in, delivered in full while it waits (see [`FullRooms`]): what is
+    /// said of it meanwhile is not to be missed.
+    room: Option<HeldRoom>,
+}
+
+/// Somebody whose requests wait, one of each of their devices at most, the latest last.
+struct WhoAsks {
+    requests: Vec<Early>,
+    /// Has the task that asks for their keys look at the requests now.
+    look: Arc<Notify>,
+}
+
+/// When somebody's keys were last asked for, and how long after that they may be again.
+struct KeysAsked {
+    last: Instant,
+    wait: Duration,
 }
 
 pub(crate) struct Verifier {
     client: Client,
     /// Keeps the room of a verification with a person delivered in full.
     full_rooms: Arc<FullRooms>,
+    pausing: Arc<Pausing>,
+    /// How the server ended this device's session, once it has.
+    ended: watch::Receiver<Option<SessionEnd>>,
     stage: watch::Sender<Verification>,
     flow: Mutex<Flow>,
     again: Mutex<Again>,
     /// Held while a message of ours is being sent, so that no nudge flushes a queued
     /// answer meanwhile (see `Verifier::nudge`).
     sending: tokio::sync::Mutex<()>,
-    /// Who asks to verify from a device that is not known here yet, each with their latest
-    /// request; their keys are being asked for (see [`Self::learn_who_asks`]).
-    early: Mutex<BTreeMap<OwnedUserId, Early>>,
-    /// Told when a request has come to be among `early`, and when the SDK has learned of a
-    /// device of someone among them by itself.
-    asked_early: Arc<Notify>,
+    /// Who asks to verify from a device that is not known here yet; the keys of each are
+    /// being asked for (see [`Self::learn_who_asks`]).
+    early: Mutex<BTreeMap<OwnedUserId, WhoAsks>>,
+    /// Whose keys were asked for within the last minute. Kept beyond the requests: another
+    /// one is not to begin it all anew.
+    keys_asked: Mutex<BTreeMap<OwnedUserId, KeysAsked>>,
     /// The tasks that watch for verification messages that could be read only late, and for
     /// the devices of who is among `early`.
     watching: Mutex<Vec<Subscription>>,
@@ -452,20 +484,36 @@ pub(crate) struct Verifier {
     scans: AtomicBool,
 }
 
+/// Whether `message` is a request to verify.
+fn asks(message: &AnySyncMessageLikeEvent) -> bool {
+    matches!(
+        message,
+        AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(said))
+            if matches!(said.content.msgtype, MessageType::VerificationRequest(_))
+    )
+}
+
 impl Verifier {
     // In the browser nothing here is `Send`, and nothing needs to be: there is one thread.
     // `Arc` is kept there too, so that both targets run the same code.
     #[allow(clippy::arc_with_non_send_sync)]
-    pub(crate) fn new(client: &Client, full_rooms: Arc<FullRooms>) -> Arc<Self> {
+    pub(crate) fn new(
+        client: &Client,
+        full_rooms: Arc<FullRooms>,
+        pausing: &Arc<Pausing>,
+        ended: watch::Receiver<Option<SessionEnd>>,
+    ) -> Arc<Self> {
         let verifier = Arc::new(Self {
             client: client.clone(),
             full_rooms,
+            pausing: pausing.clone(),
+            ended,
             stage: watch::Sender::new(Verification::Idle),
             flow: Mutex::default(),
             again: Mutex::default(),
             sending: tokio::sync::Mutex::new(()),
             early: Mutex::default(),
-            asked_early: Arc::default(),
+            keys_asked: Mutex::default(),
             watching: Mutex::default(),
             nudges: watch::Sender::new(0),
             over: Mutex::default(),
@@ -498,7 +546,9 @@ impl Verifier {
                 if let Some(verifier) = weak.upgrade() {
                     let flow_id = event.content.transaction_id.as_str();
                     let from = &event.content.from_device;
-                    verifier.incoming(&event.sender, from, flow_id, None).await;
+                    verifier
+                        .incoming(&event.sender, from, flow_id, None, None)
+                        .await;
                 }
             }
         });
@@ -637,21 +687,32 @@ impl Verifier {
             .ok()
             .flatten()
             .and_then(|member| member.display_name().map(str::to_owned));
-        self.incoming(sender, &content.from_device, event_id.as_str(), name)
+        let (from, flow_id) = (&content.from_device, event_id.as_str());
+        self.incoming(sender, from, flow_id, name, Some(room.room_id()))
             .await;
     }
 
-    /// Another device of this account, or another person, asks to verify.
+    /// Another device of this account, or another person, asks to verify: in `room`, or this
+    /// device directly.
     async fn incoming(
         self: &Arc<Self>,
         sender: &UserId,
         from: &DeviceId,
         flow_id: &str,
         user_name: Option<String>,
+        room: Option<&RoomId>,
     ) {
         // A device that asks again has given up on its earlier request, whatever this side
-        // was doing with it; the new request takes its place.
-        let asks_again = self.flow().asked_by.as_deref() == Some(from);
+        // was doing with it; the new request takes its place. (Two people can have devices
+        // of one name.)
+        let asks_again = {
+            let flow = self.flow();
+            let with = flow
+                .request
+                .as_ref()
+                .map(VerificationRequest::other_user_id);
+            flow.asked_by.as_deref() == Some(from) && with == Some(sender)
+        };
         if self.busy() && !asks_again {
             tracing::debug!(%sender, flow_id, "not taking up a verification request");
             return;
@@ -680,23 +741,14 @@ impl Verifier {
                 return;
             }
         }
+        // (In this order: one that the SDK takes up in between is there by the second.)
+        let waits = encryption.is_verification_request_waiting(sender, flow_id);
+        let waits = waits.await.unwrap_or(false);
         let Some(request) = encryption.get_verification_request(sender, flow_id).await else {
-            // From a device that the SDK has not heard of yet: a new sign-in that asks within
-            // moments of existing, or someone whose keys were never fetched, as when this
-            // device is the new one. The SDK keeps the request until it knows the device (our
-            // change to matrix-sdk-crypto, vendor/README.md). Any other it left out: it has
-            // ended here, or was asked again since.
-            if encryption
-                .is_verification_request_waiting(sender, flow_id)
-                .await
-            {
-                tracing::debug!(%sender, flow_id, "a verification request from an unknown device");
-                let early = Early {
-                    from: from.to_owned(),
-                    flow_id: flow_id.to_owned(),
-                    user_name,
-                };
-                self.learn_who_asks(sender, early);
+            // One that does not wait was left out: it is over, or was asked again since.
+            if waits {
+                self.keep_waiting(sender, from, flow_id, user_name, room)
+                    .await;
             }
             return;
         };
@@ -759,8 +811,40 @@ impl Verifier {
         }
     }
 
-    fn early(&self) -> std::sync::MutexGuard<'_, BTreeMap<OwnedUserId, Early>> {
+    /// [`Self::incoming`], for a request from a device that the SDK has not heard of yet: a new
+    /// sign-in that asks within moments of existing, or someone whose keys were never fetched,
+    /// as when this device is the new one. The SDK keeps the request until it knows the device
+    /// (our change to matrix-sdk-crypto, vendor/README.md).
+    async fn keep_waiting(
+        self: &Arc<Self>,
+        sender: &UserId,
+        from: &DeviceId,
+        flow_id: &str,
+        user_name: Option<String>,
+        room: Option<&RoomId>,
+    ) {
+        tracing::debug!(%sender, flow_id, "a verification request from an unknown device");
+        let room = match room {
+            Some(room) => Some(self.full_rooms.hold(room).await),
+            None => None,
+        };
+        let early = Early {
+            from: from.to_owned(),
+            flow_id: flow_id.to_owned(),
+            user_name,
+            room,
+        };
+        self.learn_who_asks(sender, early);
+    }
+
+    fn early(&self) -> std::sync::MutexGuard<'_, BTreeMap<OwnedUserId, WhoAsks>> {
         self.early.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn keys_asked(&self) -> std::sync::MutexGuard<'_, BTreeMap<OwnedUserId, KeysAsked>> {
+        self.keys_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Asks for the keys of `sender`, whose request `early` waits for them in the SDK, until it
@@ -768,38 +852,119 @@ impl Verifier {
     /// no network, or the server may have to ask another one, or not have heard itself of a
     /// device made a moment ago.
     ///
-    /// One at a time for a person, however many requests they send: of those the latest
-    /// counts, here and in the SDK.
+    /// Anybody can send a request from a device that there is not, also somebody who shares
+    /// no room with the user, and their server says what it likes about their devices. So it is
+    /// asked at times of our own: no answer has it asked sooner, and another request of theirs
+    /// not much (`ASK_FOR_KEYS_FOR_ANOTHER`). There is one task for a person, however many
+    /// requests they send, and it ends with the last of them that the SDK keeps.
     fn learn_who_asks(self: &Arc<Self>, sender: &UserId, early: Early) {
-        let known = self.early().insert(sender.to_owned(), early);
-        self.asked_early.notify_waiters();
-        if known.is_some() {
-            return;
-        }
-        let (weak, sender) = (Arc::downgrade(self), sender.to_owned());
-        let asked_early = self.asked_early.clone();
-        // On its own: the sync that brought the request goes on meanwhile.
-        matrix_sdk::executor::spawn(async move {
-            let mut wait = ASK_FOR_KEYS_AGAIN;
-            loop {
-                // (From before the keys are asked for: a request that comes while they are is
-                // not to wait for the next time.)
-                let mut another = pin!(asked_early.notified());
-                another.as_mut().enable();
-                {
-                    let Some(this) = weak.upgrade() else { return };
-                    if Box::pin(this.keys_of_who_asks(&sender)).await {
-                        return;
-                    }
+        let look = Arc::new(Notify::new());
+        {
+            let mut all = self.early();
+            if let Some(who) = all.get_mut(sender) {
+                // (The sync can bring the same one twice.)
+                let requests = &mut who.requests;
+                let is_new = !requests.iter().any(|known| known.flow_id == early.flow_id);
+                requests.retain(|known| known.from != early.from);
+                requests.push(early);
+                if is_new && let Some(asked) = self.keys_asked().get_mut(sender) {
+                    asked.wait = asked.wait.min(ASK_FOR_KEYS_FOR_ANOTHER);
                 }
-                select(another, pin!(sleep(wait))).await;
-                wait = (wait * 2).min(Duration::from_mins(1));
+                who.look.notify_one();
+                return;
             }
-        });
+            if all.len() >= WHO_ASK_AT_MOST {
+                // Some of them the SDK has let go of by now, in favour of others.
+                for who in all.values() {
+                    who.look.notify_one();
+                }
+            }
+            self.keys_asked().retain(|user, asked| {
+                all.contains_key(user) || asked.last.elapsed() < ASK_FOR_KEYS_AT_LAST
+            });
+            if let Some(asked) = self.keys_asked().get_mut(sender) {
+                asked.wait = asked.wait.min(ASK_FOR_KEYS_FOR_ANOTHER);
+            }
+            let who = WhoAsks {
+                requests: vec![early],
+                look: look.clone(),
+            };
+            all.insert(sender.to_owned(), who);
+        }
+        // On its own: the sync that brought the request goes on meanwhile.
+        let task = Self::keys_of_who_asks(Arc::downgrade(self), sender.to_owned(), look);
+        matrix_sdk::executor::spawn(task);
     }
 
-    /// Has the request of someone whose device the SDK has just learned of by itself taken up
-    /// now, and not when their keys are next asked for ([`Self::learn_who_asks`]).
+    /// The task of [`Self::learn_who_asks`].
+    async fn keys_of_who_asks(weak: Weak<Self>, sender: OwnedUserId, look: Arc<Notify>) {
+        let Some((pausing, ended)) = weak
+            .upgrade()
+            .map(|this| (this.pausing.clone(), this.ended.clone()))
+        else {
+            return;
+        };
+        loop {
+            let due = {
+                let Some(this) = weak.upgrade() else { return };
+                if Box::pin(this.look_who_asks(&sender)).await {
+                    return;
+                }
+                // Nothing more comes of it.
+                if pausing.is_put_away() || ended.borrow().is_some() {
+                    this.early().remove(&sender);
+                    return;
+                }
+                this.keys_due_in(&sender)
+            };
+            let told = pin!(look.notified());
+            if !pausing.is_awake() {
+                // With the stores closed no answer could be kept. (Now and then it looks all
+                // the same whether the request still stands, and the app.)
+                let over = pin!(pausing.over());
+                select(told, select(over, pin!(sleep(ASK_FOR_KEYS_AT_LAST)))).await;
+            } else if !due.is_zero() {
+                select(told, pin!(sleep(due))).await;
+            } else if let Some(this) = weak.upgrade() {
+                Box::pin(this.ask_for_keys_of(&sender)).await;
+            }
+        }
+    }
+
+    /// How long it is until the keys of `sender` may be asked for.
+    fn keys_due_in(&self, sender: &UserId) -> Duration {
+        let asked = self.keys_asked();
+        asked.get(sender).map_or(Duration::ZERO, |asked| {
+            (asked.last + asked.wait).saturating_duration_since(Instant::now())
+        })
+    }
+
+    async fn ask_for_keys_of(&self, sender: &UserId) {
+        {
+            let mut asked = self.keys_asked();
+            let now = Instant::now();
+            asked
+                .entry(sender.to_owned())
+                .and_modify(|asked| {
+                    asked.last = now;
+                    asked.wait = (asked.wait * 2).min(ASK_FOR_KEYS_AT_LAST);
+                })
+                .or_insert(KeysAsked {
+                    last: now,
+                    wait: ASK_FOR_KEYS_AGAIN,
+                });
+        }
+        if let Err(e) = self.client.encryption().request_user_identity(sender).await {
+            tracing::warn!("could not fetch the devices of {sender}: {e}");
+        }
+        // (From the answer on, however long that took.)
+        if let Some(asked) = self.keys_asked().get_mut(sender) {
+            asked.last = Instant::now();
+        }
+    }
+
+    /// Has a request looked at whose device the SDK has just learned of by itself: it need not
+    /// wait for the next time that the keys are asked for ([`Self::learn_who_asks`]).
     async fn watch_devices(weak: Weak<Self>, client: Client) {
         let Ok(updates) = client.encryption().devices_stream().await else {
             return;
@@ -808,44 +973,59 @@ impl Verifier {
         while let Some(updates) = updates.next().await {
             let Some(this) = weak.upgrade() else { return };
             let early = this.early();
-            if updates.new.keys().any(|user| early.contains_key(user)) {
-                this.asked_early.notify_waiters();
+            for (user, devices) in &updates.new {
+                if let Some(who) = early.get(user)
+                    && who.requests.iter().any(|r| devices.contains_key(&r.from))
+                {
+                    who.look.notify_one();
+                }
             }
         }
     }
 
-    /// Asks for the keys of `sender` once, and takes up their request if it can be by then.
-    /// Whether there is nothing more to wait for.
-    async fn keys_of_who_asks(self: &Arc<Self>, sender: &UserId) -> bool {
+    /// Looks at the requests of `sender` that waited, without asking the server anything: puts
+    /// on screen what the SDK has taken up, and lets go of what waits no more. Whether nothing
+    /// of theirs waits.
+    async fn look_who_asks(self: &Arc<Self>, sender: &UserId) -> bool {
         let encryption = self.client.encryption();
-        if let Err(e) = encryption.request_user_identity(sender).await {
-            tracing::warn!("could not fetch the devices of {sender}: {e}");
-        }
-        let Some(early) = self.early().get(sender).cloned() else {
-            return true;
-        };
-        let flow_id = early.flow_id.as_str();
         // (What someone ignored sends is not passed on by the server. This was before that.)
         let ignored = self.client.is_user_ignored(sender).await;
-        let waits = encryption
-            .is_verification_request_waiting(sender, flow_id)
-            .await;
-        if waits && !ignored {
-            return false;
-        }
-        {
-            let mut all = self.early();
-            if all.get(sender).is_some_and(|now| now.flow_id != flow_id) {
-                return false;
+        let waiting: Vec<String> = {
+            let early = self.early();
+            let requests = early.get(sender).map(|who| who.requests.iter().rev());
+            let requests = requests.into_iter().flatten();
+            requests.map(|request| request.flow_id.clone()).collect()
+        };
+        for flow_id in waiting {
+            // (With the stores closed it cannot be told.)
+            let waits = encryption.is_verification_request_waiting(sender, &flow_id);
+            if waits.await.unwrap_or(true) && !ignored {
+                continue;
             }
+            let early = {
+                let mut all = self.early();
+                let requests = all.get_mut(sender).map(|who| &mut who.requests);
+                requests.and_then(|requests| {
+                    let at = requests.iter().position(|r| r.flow_id == flow_id)?;
+                    Some(requests.remove(at))
+                })
+            };
+            let Some(early) = early else { continue };
+            let taken_up = encryption.get_verification_request(sender, &flow_id).await;
+            if taken_up.is_some() && !ignored {
+                let room = early.room.as_ref().map(HeldRoom::id);
+                self.incoming(sender, &early.from, &flow_id, early.user_name.clone(), room)
+                    .await;
+            }
+            // (The room is held until here: from now on the flow on screen does that.)
+            drop(early);
+        }
+        let mut all = self.early();
+        let waits = all.get(sender).is_some_and(|who| !who.requests.is_empty());
+        if !waits {
             all.remove(sender);
         }
-        let taken_up = encryption.get_verification_request(sender, flow_id).await;
-        if taken_up.is_some() && !ignored {
-            self.incoming(sender, &early.from, flow_id, early.user_name)
-                .await;
-        }
-        true
+        !waits
     }
 
     pub(crate) fn begin(
@@ -972,6 +1152,8 @@ impl Verifier {
             .request_user_identity(user)
             .await?
             .ok_or_else(|| Error::NoIdentityOf(user.to_string()))?;
+        // They may have asked as well, and that request waited for these very keys.
+        self.end_requests_of(user).await;
         let request = identity
             .request_verification_with_methods(self.methods())
             .await?;
@@ -991,6 +1173,22 @@ impl Verifier {
         };
         self.begin(request, None, stage);
         Ok(())
+    }
+
+    /// Ends the requests of `user` that are open here, for one of ours to take their place: the
+    /// SDK allows one with someone at a time, here and at the other side, and would end both.
+    async fn end_requests_of(&self, user: &UserId) {
+        let encryption = self.client.encryption();
+        for request in encryption.get_verification_requests(user).await {
+            if request.is_done() || request.is_cancelled() {
+                continue;
+            }
+            tracing::debug!(flow_id = request.flow_id(), "ending their request for ours");
+            self.mark_over(request.flow_id());
+            if let Err(e) = request.cancel().await {
+                tracing::warn!("could not end a request that ours takes the place of: {e}");
+            }
+        }
     }
 
     /// Follows the SDK's reports of room events that it could decrypt only after they had
@@ -1021,9 +1219,10 @@ impl Verifier {
                     late.push((message, event));
                 }
             }
-            // In the order in which they were sent: the end of one request comes before the
-            // next one.
-            late.sort_by_key(|(message, _)| message.origin_server_ts());
+            // The requests after the rest, so that one that is over by now is known to be: it
+            // was called off, or answered on another device. And each in the order in which
+            // they were sent, the last request last.
+            late.sort_by_key(|(message, _)| (asks(message), message.origin_server_ts()));
             for (message, event) in late {
                 this.read_late(&room, message, event.raw()).await;
             }
@@ -1052,15 +1251,15 @@ impl Verifier {
         raw: &Raw<AnySyncTimelineEvent>,
     ) {
         let own = room.own_user_id();
-        if message.sender() == own {
-            return;
-        }
         let event_id = message.event_id().to_owned();
         if let AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(said)) = &message
         {
             let MessageType::VerificationRequest(request) = &said.content.msgtype else {
                 return;
             };
+            if said.sender == own {
+                return;
+            }
             // (By now the sync can have brought it a second time.)
             let known = self
                 .client
@@ -1092,12 +1291,15 @@ impl Verifier {
         let on_screen = {
             let flow = self.flow();
             let flow_id = flow.request.as_ref().map(VerificationRequest::flow_id);
-            flow_id.is_some() && flow_id == content["m.relates_to"]["event_id"].as_str()
+            message.sender() != own
+                && flow_id.is_some()
+                && flow_id == content["m.relates_to"]["event_id"].as_str()
         };
         if on_screen {
             self.read_late_step(room, &event_id, &kind, &content).await;
-        } else if kind == "m.key.verification.cancel" {
-            // Of a request that waits, or that is yet to be read.
+        } else {
+            // Of a request that waits, or that is yet to be read: it is over for this device,
+            // whether this calls it off or goes on with it on another one.
             self.hand_over(room, message).await;
         }
     }
@@ -1557,9 +1759,28 @@ impl Verifier {
 
     async fn follow_request(weak: Weak<Self>, request: VerificationRequest) {
         let in_room = request.room_id().is_some();
+        // What has happened to it by now comes first: the changes tell only what follows. A
+        // request can be answered, or ended, in the moment it is made.
         let changes = request.changes();
+        let changes = stream::iter([request.state()]).chain(changes);
         pin_mut!(changes);
+        // (Not before the flow is on screen: `begin_in` holds it until then.)
+        if let Some(this) = weak.upgrade() {
+            drop(this.flow());
+        }
+        let mut ready = false;
         while let Some(state) = changes.next().await {
+            let nothing_yet = matches!(
+                state,
+                VerificationRequestState::Created { .. }
+                    | VerificationRequestState::Requested { .. }
+            );
+            // (What happened between the two lines above is told twice.)
+            let again = matches!(state, VerificationRequestState::Ready { .. })
+                && std::mem::replace(&mut ready, true);
+            if nothing_yet || again {
+                continue;
+            }
             let Some(this) = weak.upgrade() else { return };
             tracing::debug!(?state, flow_id = request.flow_id(), own = %request.own_user_id(), "verification request");
             let over = matches!(
