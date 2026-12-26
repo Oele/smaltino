@@ -2180,21 +2180,34 @@ private fun Messages(
     // Once the line has been on screen, what is under it has been seen: the button is not
     // offered again as the conversation moves on and the line goes up out of sight. Until
     // the reader leaves the conversation without closing it (the app put away with it
-    // open): the core moves the line to where they left then, and that one is new.
-    var seenLine by remember(leftAt) { mutableStateOf(false) }
+    // open): the core moves the line to where they left then, and that one is new. That they
+    // left there is told (`leftAt`) once the server has it, which on a slow connection is long
+    // after they are back: by then they may have seen the line where it is now, and it may have
+    // gone up out of sight. So which line was seen goes by the message under it, and by `leftAt`
+    // only where there is no line: by what that was while the line that was seen stood there.
+    val underLine = if (newLine < 0) null else {
+        val under = shown.subList(0, newLine).lastOrNull { it is TimelineItem.Event } as? TimelineItem.Event
+        under?.let { it.eventId ?: it.id } ?: shown[newLine]?.id
+    }
+    var seenUnder by remember { mutableStateOf<String?>(null) }
+    var seenLeftAt by remember { mutableStateOf<String?>(null) }
+    val seenLine = seenUnder != null && (if (underLine != null) seenUnder == underLine else seenLeftAt == leftAt)
+    LaunchedEffect(seenUnder, underLine, leftAt) {
+        if (underLine != null && seenUnder == underLine) seenLeftAt = leftAt
+    }
     // Not while the list is on its way to the end it follows. Where much came at once (the
     // app back after a night, its sync having gone on for a while out of sight), the list
     // holds on to the row it stood at for one frame, the line half drawn at its foot, before
     // it follows the end: the line counted as seen then, and no button led up to it
     // (UnreadAwayTest, 4 December 2026). Told by what is drawn, not by the first item's
     // index, which the scroll to the end sets before that frame is drawn anew.
-    LaunchedEffect(state, newLine, leftAt) {
-        if (newLine < 0) return@LaunchedEffect
+    LaunchedEffect(state, newLine, underLine) {
+        if (underLine == null) return@LaunchedEffect
         snapshotFlow {
             val drawn = state.layoutInfo.visibleItemsInfo
             (!following || drawn.firstOrNull()?.index == 0) && (drawn.lastOrNull()?.index ?: -1) >= newLine
         }.collect { onScreen ->
-            if (onScreen) seenLine = true
+            if (onScreen) seenUnder = underLine
         }
     }
     // Also where the place is no longer loaded once the line has been seen: at a sync answer

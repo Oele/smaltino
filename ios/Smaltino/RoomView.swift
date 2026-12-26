@@ -117,6 +117,8 @@ final class Conversation {
     private(set) var lastId: String?
     private(set) var newest: String?
     private(set) var newLine: String?
+    /// The first message under that line, by its event ID.
+    private(set) var underLine: String?
     private(set) var atStart = false
     /// The messages deleted while the conversation was open, by event ID: they leave what the
     /// room keeps pinned at once (`PinsAsked`), which the room itself goes on naming.
@@ -443,8 +445,11 @@ final class Conversation {
         let message = items.last { $0.message != nil }?.id
         if newest != message { newest = message }
         guard lineMoved else { return }
-        let line = items.first { if case .readMarker = $0 { true } else { false } }?.id
+        let at = items.firstIndex { if case .readMarker = $0 { true } else { false } }
+        let line = at.map { items[$0].id }
         if newLine != line { newLine = line }
+        let under = at.flatMap { items[$0...].lazy.compactMap(\.message).first }.map { $0.eventId ?? $0.id }
+        if underLine != under { underLine = under }
     }
 
     /// Whether an event is among those at hand, also one that is not shown.
