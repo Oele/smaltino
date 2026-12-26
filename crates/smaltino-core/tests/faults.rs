@@ -6971,6 +6971,190 @@ async fn a_room_that_did_not_open_at_a_message_opens_there_when_asked_again() {
     drop(there);
 }
 
+/// While older or newer messages around a message are on their way, from a server that takes
+/// its time, the other conversations open as ever, and so does the latest of the same room. The
+/// SDK asked for them holding the one lock on what is kept of every room (vendor/README.md).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_around_a_message_on_its_way_holds_no_conversation_up() {
+    const IN_TIME: Duration = Duration::from_secs(3);
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("piet{}", common::run());
+    register(&lab, &name, "piet-secret-1").await;
+    let proxy = Proxy::start(&lab);
+    let (piet, _piet_sub, mut rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "piet-secret-1").await;
+    let kiln = piet
+        .create_room(Some("Kiln log"), &[], false, None)
+        .await
+        .unwrap();
+    let yard = piet
+        .create_room(Some("Yard"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "both rooms", |rooms| {
+        find(rooms, &kiln)?;
+        find(rooms, &yard).map(|_| ())
+    })
+    .await;
+    let mut said = Vec::new();
+    for n in 0..60 {
+        said.push(say(&piet, &kiln, &format!("firing {n}")).await);
+    }
+    say(&piet, &yard, "the yard is swept").await;
+
+    let (on_there, mut items) = channel::<Vec<TimelineItem>>();
+    let there = piet
+        .open_timeline_at(&kiln, &said[30], on_there)
+        .await
+        .unwrap();
+    wait_for(&mut items, "the part around the message", |items| {
+        has_text(items, "firing 30")
+    })
+    .await;
+    assert_eq!(has_text(&items.borrow(), "firing 0"), None);
+    assert_eq!(has_text(&items.borrow(), "firing 59"), None);
+
+    // (The kiln's own pages only: another room may ask for one of its own as it opens.)
+    let of_kiln = kiln.trim_start_matches('!').split(':').next().unwrap();
+    for (dir, wanted) in [("b", "firing 0"), ("f", "firing 59")] {
+        let page = json!({
+            "path": format!("/rooms/[^/]*{of_kiln}[^/]*/messages[?](.*&)?dir={dir}(&|$)"),
+            "token": token(&piet),
+        });
+        let slow = proxy.add(&with(&page, json!({ "action": "hold" }))).await;
+        let paging = async {
+            if dir == "b" {
+                there.paginate_backwards(50).await
+            } else {
+                there.paginate_forwards(50).await
+            }
+        };
+        let meanwhile = async {
+            proxy
+                .wait_for("the page, held", &page, |asked| {
+                    asked.iter().any(|r| r.state == "held").then_some(())
+                })
+                .await;
+            let (on_yard, mut in_yard) = channel::<Vec<TimelineItem>>();
+            let opened = tokio::time::timeout(IN_TIME, async {
+                let yard = piet.open_timeline(&yard, on_yard).await.unwrap();
+                wait_for(&mut in_yard, "what was said in the yard", |items| {
+                    has_text(items, "the yard is swept")
+                })
+                .await;
+                yard
+            })
+            .await;
+            proxy.remove(slow).await;
+            assert!(
+                opened.is_ok(),
+                "the yard did not open while a page of the kiln ({dir}) was on its way"
+            );
+        };
+        let (paged, ()) = tokio::join!(paging, meanwhile);
+        paged.unwrap();
+        wait_for(&mut items, "the page, once it came", |items| {
+            has_text(items, wanted)
+        })
+        .await;
+    }
+    // Each of them once, in the order they were said in.
+    let all: Vec<String> = items
+        .borrow()
+        .iter()
+        .filter_map(|item| text_of(item).map(ToOwned::to_owned))
+        .collect();
+    let expected: Vec<String> = (0..60).map(|n| format!("firing {n}")).collect();
+    assert_eq!(all, expected);
+}
+
+/// A pinned message that this device holds from before a gap in what sync brought is listed as
+/// the server has it: one deleted in the gap is not listed any more, and one corrected in it
+/// says its new words. What the device stored of them is as they were, and no answer of the
+/// sync will tell it better. The server is asked once for it, not at each look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_deleted_or_corrected_in_a_gap_of_the_sync_is_listed_as_it_is() {
+    use reqwest::Method;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("gwen{}", common::run());
+    register(&lab, &name, "gwen-secret-1").await;
+    let proxy = Proxy::start(&lab);
+    let (gwen, _gwen_sub, mut rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "gwen-secret-1").await;
+    let access = token(&gwen);
+    let room = gwen
+        .create_room(Some("Kiln codes"), &[], false, None)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for text in ["the code is 4711", "firing on Monday", "the lid stays shut"] {
+        ids.push(say(&gwen, &room, text).await);
+        // (Each for itself: the list's sync brings one event of a room at a time.)
+        wait_for(&mut rooms, text, |rooms| latest_is(rooms, &room, text)).await;
+    }
+    let pins = format!("rooms/{room}/state/m.room.pinned_events/");
+    api(&lab, &access, Method::PUT, &pins, json!({ "pinned": ids })).await;
+    let said = async || -> Vec<Option<String>> {
+        let listed = gwen.pins(&room).await.unwrap().messages;
+        listed.into_iter().map(|pin| pin.text).collect()
+    };
+    let words = |all: &[&str]| {
+        all.iter()
+            .map(|t| Some((*t).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let before = words(&["the lid stays shut", "firing on Monday", "the code is 4711"]);
+    let deadline = std::time::Instant::now() + common::TIMEOUT;
+    while said().await != before {
+        assert!(std::time::Instant::now() < deadline, "{:?}", said().await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The sync waits, and meanwhile more happens than its next answer brings.
+    let nudge = async {
+        say(&gwen, &room, "the kiln warms up").await;
+    };
+    let waiting = hold_the_list(&proxy, &gwen, nudge).await;
+    let gone = format!("rooms/{room}/redact/{}/gone", ids[0]);
+    api(&lab, &access, Method::PUT, &gone, json!({})).await;
+    let correction = json!({
+        "msgtype": "m.text", "body": "* firing on Tuesday",
+        "m.new_content": { "msgtype": "m.text", "body": "firing on Tuesday" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": ids[1] },
+    });
+    let corrected = format!("rooms/{room}/send/m.room.message/corrected");
+    api(&lab, &access, Method::PUT, &corrected, correction).await;
+    for n in 0..30 {
+        let path = format!("rooms/{room}/send/m.room.message/since{n}");
+        let body = json!({ "msgtype": "m.text", "body": format!("shelf {n}") });
+        api(&lab, &access, Method::PUT, &path, body).await;
+    }
+    proxy.remove(waiting).await;
+    wait_for(&mut rooms, "the latest, after the gap", |rooms| {
+        latest_is(rooms, &room, "shelf 29")
+    })
+    .await;
+
+    let after = words(&["the lid stays shut", "firing on Tuesday"]);
+    assert_eq!(said().await, after);
+    // Asked once: the next look goes by that, with what sync brings.
+    let events = json!({ "method": "GET", "path": "/rooms/[^/]+/event/", "token": access });
+    let asked = proxy.log(&events).await.len();
+    assert_eq!(said().await, after);
+    assert_eq!(proxy.log(&events).await.len(), asked);
+    let gone = format!("rooms/{room}/redact/{}/gone-too", ids[2]);
+    api(&lab, &access, Method::PUT, &gone, json!({})).await;
+    let after = words(&["firing on Tuesday"]);
+    let deadline = std::time::Instant::now() + common::TIMEOUT;
+    while said().await != after {
+        assert!(std::time::Instant::now() < deadline, "{:?}", said().await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(proxy.log(&events).await.len(), asked);
+}
+
 /// A new encrypted room of `app`'s, called `name`, with its conversation open.
 async fn open_new_encrypted_room(
     app: &App,

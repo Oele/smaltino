@@ -16,7 +16,8 @@
 // in-thread events, as the timeline asks, instead of always hiding them.
 // Changed for smaltino on 2026-12-26: `refresh`, which asks the server for the events once more
 // before a part of a room is opened again, and the server is asked without the lock on the state
-// of all caches. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+// of all caches, also to go back or on from there. See vendor/README.md and
+// vendor/matrix-sdk.patch in the smaltino repository.
 
 //! Event-focused timeline cache.
 //!
@@ -116,6 +117,10 @@ const REFRESH_WAIT: Duration = Duration::from_secs(5);
 /// (smaltino) The answer to `/context`: the events around the focused one, and
 /// the pagination tokens at both ends.
 type Around = (StartFromResult, PaginationTokens);
+
+/// (smaltino) A page of events, oldest first, and the token to go on from
+/// there with, if there is more.
+type Page = (Vec<Event>, Option<String>);
 
 /// (smaltino) Ask the server for the events around `focused_event_id`.
 async fn ask_around(
@@ -375,39 +380,17 @@ impl EventFocusedCacheState {
         self.chunk.last_chunk_as_gap()
     }
 
-    /// Paginate backwards in this event-focused linked chunk.
-    ///
-    /// This finds the gap at the front of the linked chunk, fetches older
-    /// events, replaces the gap with the events, and inserts a new gap if there
-    /// are more events to fetch.
-    #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
-    async fn paginate_backwards(&mut self, num_events: u16) -> Result<PaginationResult> {
-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+    /// (smaltino) Take in the events fetched with the token of that gap, or
+    /// nothing if it is not the gap there anymore: somebody else paginated
+    /// meanwhile, or the events were asked for anew.
+    fn take_in_backwards(&mut self, token: &str, (events, new_token): Page) -> PaginationResult {
+        let gap = self.first_chunk_as_gap();
+        let hit_end_of_timeline = gap.is_none();
 
-        // Find the gap at the front (backward pagination token).
-        let Some((gap_id, gap)) = self.first_chunk_as_gap() else {
-            // No gap at front means we've already hit the start of the
-            // timeline.
-            trace!("no front gap found, already at timeline start");
-            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
+        let Some((gap_id, _)) = gap.filter(|(_, gap)| gap.token == token) else {
+            trace!("the gap that was paginated from is gone");
+            return PaginationResult { events: Vec::new(), hit_end_of_timeline };
         };
-
-        let token = gap.token;
-        trace!(?token, "paginating backwards with token from front gap");
-
-        // Fetch events based on pagination mode.
-        let (mut events, new_token) = match &self.pagination_mode {
-            EventFocusedPaginationMode::Room { .. } => {
-                Self::fetch_room_backwards(&room, num_events, &token).await?
-            }
-            EventFocusedPaginationMode::Thread { thread_root } => {
-                Self::fetch_thread_backwards(&room, num_events, &token, thread_root.clone()).await?
-            }
-        };
-
-        // Events are in the reverse order, per the API contracts defined in the
-        // two fetch methods.
-        events.reverse();
 
         let hit_end = new_token.is_none();
         let new_gap = new_token.map(|t| Gap { token: t });
@@ -429,7 +412,7 @@ impl EventFocusedCacheState {
         self.propagate_changes();
         self.notify_subscribers(EventsOrigin::Pagination);
 
-        Ok(PaginationResult { events, hit_end_of_timeline: hit_end })
+        PaginationResult { events, hit_end_of_timeline: hit_end }
     }
 
     /// Fetch events for backward room pagination (returns events and optional
@@ -488,33 +471,16 @@ impl EventFocusedCacheState {
         Ok((result.chunk, result.next_batch_token))
     }
 
-    /// Paginate forwards in this event-focused timeline.
-    ///
-    /// This finds the gap at the back of the linked chunk, fetches newer
-    /// events, replaces the gap with the events, and inserts a new gap if there
-    /// are more events to fetch.
-    #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
-    async fn paginate_forwards(&mut self, num_events: u16) -> Result<PaginationResult> {
-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+    /// (smaltino) Take in the events fetched with the token of that gap, or
+    /// nothing if it is not the gap there anymore: somebody else paginated
+    /// meanwhile, or the events were asked for anew.
+    fn take_in_forwards(&mut self, token: &str, (events, new_token): Page) -> PaginationResult {
+        let gap = self.last_chunk_as_gap();
+        let hit_end_of_timeline = gap.is_none();
 
-        // Find the gap at the back (forward pagination token).
-        let Some((gap_id, gap)) = self.last_chunk_as_gap() else {
-            // No gap at back means we've already hit the end of the timeline.
-            trace!("no back gap found, already at timeline end");
-            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
-        };
-
-        let token = gap.token;
-        trace!(?token, "paginating forwards with token from back gap");
-
-        // Fetch events based on pagination mode.
-        let (events, new_token) = match &self.pagination_mode {
-            EventFocusedPaginationMode::Room { .. } => {
-                Self::fetch_room_forwards(&room, num_events, &token).await?
-            }
-            EventFocusedPaginationMode::Thread { thread_root } => {
-                Self::fetch_thread_forwards(&room, num_events, &token, thread_root.clone()).await?
-            }
+        let Some((gap_id, _)) = gap.filter(|(_, gap)| gap.token == token) else {
+            trace!("the gap that was paginated from is gone");
+            return PaginationResult { events: Vec::new(), hit_end_of_timeline };
         };
 
         let hit_end = new_token.is_none();
@@ -537,7 +503,7 @@ impl EventFocusedCacheState {
         self.propagate_changes();
         self.notify_subscribers(EventsOrigin::Pagination);
 
-        Ok(PaginationResult { events, hit_end_of_timeline: hit_end })
+        PaginationResult { events, hit_end_of_timeline: hit_end }
     }
 
     /// Fetch events for forward room pagination.
@@ -738,14 +704,82 @@ impl EventFocusedCache {
 
     /// Paginate backwards in this event-focused timeline, be it room or thread
     /// pagination depending on the mode.
+    ///
+    /// This finds the gap at the front of the linked chunk, fetches older
+    /// events, replaces the gap with the events, and inserts a new gap if there
+    /// are more events to fetch.
+    ///
+    /// (smaltino) The server is asked without the lock on the state, which is
+    /// one for all the caches of all the rooms.
+    #[instrument(skip(self), fields(room_id = %self.room_id))]
     pub async fn paginate_backwards(&self, num_events: u16) -> Result<PaginationResult> {
-        self.inner.write().await?.paginate_backwards(num_events).await
+        let (room, mode, gap) = {
+            let state = self.inner.read().await?;
+            (state.room.clone(), state.pagination_mode.clone(), state.first_chunk_as_gap())
+        };
+        let room = room.get().ok_or(EventCacheError::ClientDropped)?;
+
+        let Some((_, Gap { token })) = gap else {
+            // No gap means we've already hit this end of the timeline.
+            trace!("no gap found, already at this end of the timeline");
+            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
+        };
+        trace!(?token, "paginating with the token from the gap");
+
+        // Fetch events based on pagination mode.
+        let mut page = match mode {
+            EventFocusedPaginationMode::Room { .. } => {
+                EventFocusedCacheState::fetch_room_backwards(&room, num_events, &token).await?
+            }
+            EventFocusedPaginationMode::Thread { thread_root } => {
+                EventFocusedCacheState::fetch_thread_backwards(&room, num_events, &token, thread_root)
+                    .await?
+            }
+        };
+
+        // Events are in the reverse order, per the API contracts defined in the
+        // two fetch methods.
+        page.0.reverse();
+
+        Ok(self.inner.write().await?.take_in_backwards(&token, page))
     }
 
     /// Paginate forwards in this event-focused timeline, be it room or thread
     /// pagination depending on the mode.
+    ///
+    /// This finds the gap at the back of the linked chunk, fetches newer
+    /// events, replaces the gap with the events, and inserts a new gap if there
+    /// are more events to fetch.
+    ///
+    /// (smaltino) The server is asked without the lock on the state, which is
+    /// one for all the caches of all the rooms.
+    #[instrument(skip(self), fields(room_id = %self.room_id))]
     pub async fn paginate_forwards(&self, num_events: u16) -> Result<PaginationResult> {
-        self.inner.write().await?.paginate_forwards(num_events).await
+        let (room, mode, gap) = {
+            let state = self.inner.read().await?;
+            (state.room.clone(), state.pagination_mode.clone(), state.last_chunk_as_gap())
+        };
+        let room = room.get().ok_or(EventCacheError::ClientDropped)?;
+
+        let Some((_, Gap { token })) = gap else {
+            // No gap means we've already hit this end of the timeline.
+            trace!("no gap found, already at this end of the timeline");
+            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
+        };
+        trace!(?token, "paginating with the token from the gap");
+
+        // Fetch events based on pagination mode.
+        let page = match mode {
+            EventFocusedPaginationMode::Room { .. } => {
+                EventFocusedCacheState::fetch_room_forwards(&room, num_events, &token).await?
+            }
+            EventFocusedPaginationMode::Thread { thread_root } => {
+                EventFocusedCacheState::fetch_thread_forwards(&room, num_events, &token, thread_root)
+                    .await?
+            }
+        };
+
+        Ok(self.inner.write().await?.take_in_forwards(&token, page))
     }
 
     /// Get the thread root event ID if this linked chunk is in thread mode.

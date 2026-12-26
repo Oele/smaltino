@@ -6,13 +6,19 @@ use std::{
     collections::{HashMap, HashSet},
     future,
     pin::pin,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use futures_util::{StreamExt, stream};
 use matrix_sdk::{
     Room,
+    config::RequestConfig,
     deserialized_responses::TimelineEvent,
+    room::{IncludeRelations, RelationsOptions},
     ruma::{
         EventId, OwnedEventId,
         events::{
@@ -23,6 +29,7 @@ use matrix_sdk::{
     },
     send_queue::LocalEchoContent,
     sleep::sleep,
+    timeout::timeout,
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -31,6 +38,7 @@ use crate::{
     App, Callback, Result, Subscription,
     announcements::{correction, correction_in, preview},
     ignored::Ignored,
+    rooms::event_cache,
 };
 
 /// How many pinned messages are listed: the latest pinned ones.
@@ -40,6 +48,11 @@ const LISTED: usize = 50;
 const LOOKED_AT: usize = 4 * LISTED;
 /// How many of them are fetched at the same time.
 const AT_ONCE: usize = 8;
+/// How long the server may take to say what a pinned message is now, where this device holds it
+/// from before: the list waits for that. After one that took longer no other is asked for.
+const ASKED_WITHIN: Duration = Duration::from_secs(3);
+/// Of how many pinned messages what the server said is kept.
+const KEPT: usize = 500;
 /// How often, and how long apart, it is looked whether what this device holds of a pinned
 /// message has taken in a change of it: a moment after the change came, in all but a room
 /// where very much came at once.
@@ -75,6 +88,20 @@ pub(crate) struct Said {
     /// for its pins (`set_pinned`): what a read finds is kept only while this is what it
     /// was when the read was asked.
     changes: u64,
+}
+
+/// What the server said a pinned message is, by its event ID (`App::pinned_as_said`).
+pub(crate) type AsSaid = Mutex<HashMap<OwnedEventId, Arc<Asked>>>;
+
+/// What the server said a pinned message is.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    /// The newest event of the room this device held when it asked. What the server said still
+    /// holds for as long as this device holds that one in one piece with the newest of now
+    /// ([`OnePiece`]): it knows all that happened since.
+    newest: OwnedEventId,
+    event: TimelineEvent,
+    corrections: Vec<TimelineEvent>,
 }
 
 /// What a room keeps pinned.
@@ -165,8 +192,16 @@ impl App {
         // Where the server cannot be asked, as far as this device knows nothing is pinned.
         let pinned = self.pinned_ids(room_id).await.unwrap_or_default();
         let left = (pinned.into_iter().rev()).filter(|id| !on_their_way.deleted.contains(id));
+        let looking = Looking {
+            room: &room,
+            on_their_way: &on_their_way.corrections,
+            ignored: &self.ignored,
+            piece: OnePiece::of(&room).await,
+            as_said: &self.pinned_as_said,
+            out_of_reach: AtomicBool::new(false),
+        };
         let messages = stream::iter(left.take(LOOKED_AT))
-            .map(|id| listed(&room, id, &on_their_way.corrections, &self.ignored))
+            .map(|id| looking.listed(id))
             .buffered(AT_ONCE)
             .filter_map(future::ready)
             .take(LISTED)
@@ -190,6 +225,7 @@ impl App {
         let room = self.room(room_id)?;
         let client = self.client.clone();
         let at_server = self.pinned_at_server.clone();
+        let as_said = self.pinned_as_said.clone();
         Ok(Subscription::spawn(async move {
             let (tell, mut told) = mpsc::unbounded_channel();
             let _changes =
@@ -224,6 +260,7 @@ impl App {
                     }
                     next = told.recv() => {
                         let Some((id, change)) = next else { return };
+                        as_said.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
                         taken_in(&room, &id, &change).await;
                     }
                 }
@@ -308,53 +345,177 @@ async fn taken_in(room: &Room, id: &EventId, change: &EventId) {
     }
 }
 
-/// A pinned message as the list shows it: what it says after the latest correction, as in
-/// the conversation. The message
-/// and its corrections are those this device holds, or else the server's; a correction of
-/// the user's own that is still `on_their_way` goes before those, as it does in the
-/// conversation. `None` for a message that was deleted.
-async fn listed(
-    room: &Room,
-    id: OwnedEventId,
-    on_their_way: &Corrections,
-    ignored: &Ignored,
-) -> Option<Pinned> {
-    let fetched = room
-        .load_or_fetch_event_with_relations(&id, Some(vec![RelationType::Replacement]), None)
-        .await
-        .ok();
-    let Some((event, corrections)) = fetched.and_then(|(event, corrections)| {
-        let event: AnySyncTimelineEvent = event.raw().deserialize().ok()?;
-        // The event endpoint can return a message the timeline hides. Keep only the
-        // pin itself, so someone allowed to remove it can still do so.
-        ignored.shows(&event).then_some((event, corrections))
-    }) else {
-        return Some(Pinned {
-            event_id: id.to_string(),
-            sender: None,
-            text: None,
-            timestamp: None,
-            edited: false,
-        });
-    };
-    if event.is_redacted() {
-        return None;
+/// The events of a room that this device holds in one piece, up to the newest: it knows all that
+/// happened to each of them, and since. (The SDK lets go of what came before a gap in what sync
+/// brought. What it stored of that stays as it was, whatever became of it in the gap.)
+struct OnePiece {
+    ids: HashSet<OwnedEventId>,
+    newest: OwnedEventId,
+    /// The messages, any in the room, that one of them deleted.
+    deleted: HashSet<OwnedEventId>,
+    /// The corrections among them, by the message they correct.
+    corrections: HashMap<OwnedEventId, Vec<TimelineEvent>>,
+}
+
+impl OnePiece {
+    async fn of(room: &Room) -> Option<Self> {
+        let (cache, _held) = event_cache(room).await.ok()?;
+        let events = cache.events().await.ok()?;
+        let mut piece = Self {
+            newest: events
+                .iter()
+                .rev()
+                .find_map(TimelineEvent::event_id)?
+                .to_owned(),
+            ids: (events.iter().filter_map(TimelineEvent::event_id))
+                .map(ToOwned::to_owned)
+                .collect(),
+            deleted: HashSet::new(),
+            corrections: HashMap::new(),
+        };
+        for event in events {
+            let Ok(AnySyncTimelineEvent::MessageLike(change)) = event.raw().deserialize() else {
+                continue;
+            };
+            let Some(id) = changes(&change, room) else {
+                continue;
+            };
+            if matches!(change, AnySyncMessageLikeEvent::RoomRedaction(_)) {
+                piece.deleted.insert(id);
+            } else {
+                piece.corrections.entry(id).or_default().push(event);
+            }
+        }
+        Some(piece)
     }
-    let sender = match room.get_member_no_sync(event.sender()).await {
-        Ok(Some(member)) => member.name().to_owned(),
-        _ => event.sender().to_string(),
-    };
-    let on_its_way = (event.sender() == room.own_user_id())
-        .then(|| on_their_way.get(&id))
-        .flatten();
-    let now = said_now(&event, &corrections, on_its_way.map(String::as_str));
-    Some(Pinned {
-        event_id: id.to_string(),
-        sender: Some(sender),
-        edited: now.is_some(),
-        text: Some(now.unwrap_or_else(|| preview(&event))),
-        timestamp: Some(event.origin_server_ts().0.into()),
-    })
+}
+
+/// What one look at a room's pinned messages goes by.
+struct Looking<'a> {
+    room: &'a Room,
+    on_their_way: &'a Corrections,
+    ignored: &'a Ignored,
+    /// None where this device holds nothing of the room.
+    piece: Option<OnePiece>,
+    as_said: &'a AsSaid,
+    /// Whether the server did not answer: it is asked no more in this look.
+    out_of_reach: AtomicBool,
+}
+
+impl Looking<'_> {
+    /// A pinned message as the list shows it: what it says after the latest correction, as in
+    /// the conversation. A correction of the user's own that is still `on_their_way` goes
+    /// before the others, as it does there. `None` for a message that was deleted.
+    async fn listed(&self, id: OwnedEventId) -> Option<Pinned> {
+        let found = self.known(&id).await;
+        let Some((event, corrections)) = found.and_then(|(event, corrections)| {
+            let event: AnySyncTimelineEvent = event.raw().deserialize().ok()?;
+            // The event endpoint can return a message the timeline hides. Keep only the
+            // pin itself, so someone allowed to remove it can still do so.
+            (self.ignored.shows(&event)).then_some((event, corrections))
+        }) else {
+            return Some(Pinned {
+                event_id: id.to_string(),
+                sender: None,
+                text: None,
+                timestamp: None,
+                edited: false,
+            });
+        };
+        if event.is_redacted() || self.piece.as_ref().is_some_and(|p| p.deleted.contains(&id)) {
+            return None;
+        }
+        let sender = match self.room.get_member_no_sync(event.sender()).await {
+            Ok(Some(member)) => member.name().to_owned(),
+            _ => event.sender().to_string(),
+        };
+        let on_its_way = (event.sender() == self.room.own_user_id())
+            .then(|| self.on_their_way.get(&id))
+            .flatten();
+        let now = said_now(&event, &corrections, on_its_way.map(String::as_str));
+        Some(Pinned {
+            event_id: id.to_string(),
+            sender: Some(sender),
+            edited: now.is_some(),
+            text: Some(now.unwrap_or_else(|| preview(&event))),
+            timestamp: Some(event.origin_server_ts().0.into()),
+        })
+    }
+
+    /// The message and its corrections: those this device holds, where it knows all that
+    /// happened to them, or else what the server says, with what this device heard since. It is
+    /// asked once for each message, and again after a gap in what sync brought: a message
+    /// corrected or deleted in one had its old words in the list. Without an answer they are
+    /// what this device holds from before.
+    async fn known(&self, id: &EventId) -> Option<(TimelineEvent, Vec<TimelineEvent>)> {
+        if let Some(piece) = self.piece.as_ref().filter(|piece| !piece.ids.contains(id))
+            && let Some(said) = self.said(id, piece).await
+        {
+            let since = piece.corrections.get(id).into_iter().flatten();
+            let corrections = said.corrections.iter().chain(since).cloned().collect();
+            return Some((said.event.clone(), corrections));
+        }
+        self.room
+            .load_or_fetch_event_with_relations(id, Some(vec![RelationType::Replacement]), None)
+            .await
+            .ok()
+    }
+
+    /// What the server says of a pinned message: now, or when it was asked before.
+    async fn said(&self, id: &EventId, piece: &OnePiece) -> Option<Arc<Asked>> {
+        let before = (self.as_said.lock().unwrap_or_else(PoisonError::into_inner))
+            .get(id)
+            .filter(|said| piece.ids.contains(&said.newest))
+            .cloned();
+        if before.is_some() {
+            return before;
+        }
+        if self.out_of_reach.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (event, corrections) = match timeout(self.ask(id), ASKED_WITHIN).await {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(e)) if e.as_client_api_error().is_some() => return None,
+            _ => {
+                self.out_of_reach.store(true, Ordering::Relaxed);
+                return None;
+            }
+        };
+        let said = Arc::new(Asked {
+            newest: piece.newest.clone(),
+            event,
+            corrections,
+        });
+        let mut kept = self.as_said.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= KEPT {
+            kept.clear();
+        }
+        kept.insert(id.to_owned(), said.clone());
+        Some(said)
+    }
+
+    async fn ask(&self, id: &EventId) -> matrix_sdk::Result<(TimelineEvent, Vec<TimelineEvent>)> {
+        let once = RequestConfig::new().disable_retry().timeout(ASKED_WITHIN);
+        let event = self.room.event(id, Some(once)).await?;
+        // (The server says with a message whether it was corrected. An encrypted one's
+        // corrections are asked for as it is: what comes with it is not looked into.)
+        if event.encryption_info().is_none() && !says_corrected(&event) {
+            return Ok((event, Vec::new()));
+        }
+        let options = RelationsOptions {
+            include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
+            ..RelationsOptions::default()
+        };
+        // (The newest first, a page of them: only the latest by its sender counts.)
+        let corrections = self.room.relations(id.to_owned(), options).await?.chunk;
+        Ok((event, corrections))
+    }
+}
+
+/// Whether a message came with a correction of it.
+fn says_corrected(event: &TimelineEvent) -> bool {
+    let unsigned = event.raw().get_field::<serde_json::Value>("unsigned");
+    matches!(unsigned, Ok(Some(said)) if said["m.relations"]["m.replace"].is_object())
 }
 
 /// What a message says after the latest of `corrections`, in one line, where its sender

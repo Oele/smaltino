@@ -893,8 +893,10 @@ Ours, added on 2026-12-26, in `src/event_cache/caches/event_focused/mod.rs` and
 `RoomEventCaches::event_focused` asks the server for the events around the message once more
 where it holds them from before and nobody looks at them (`EventFocusedCache::refresh`). It
 waits five seconds at most; without an answer they stay what they were. And `/context` is asked
-before the lock on the state of the caches is taken for writing, not while it is held. About
-eighty lines, in `matrix-sdk.patch`.
+before the lock on the state of the caches is taken for writing, not while it is held; so are the
+older and newer events around it (`paginate_backwards`, `paginate_forwards`), which are taken in
+only where the gap they were asked for is still there. About a hundred and fifty lines, in
+`matrix-sdk.patch`.
 
 Why it is needed: an event-focused cache is kept for as long as the app runs, and "isn't
 listening to live update" (`handle_joined_room_update`). A timeline that is open hears of
@@ -902,7 +904,8 @@ corrections and deletions by itself, but one opened again at a message took the 
 message corrected in between had its old words, was forwarded with them, and one that was deleted
 in between was there again. The lock is one for all the caches of all the rooms: a slow answer
 held up every room. `a_part_of_a_room_opened_again_is_as_it_is_now` in
-`crates/smaltino-core/tests/lab.rs` fails without the change.
+`crates/smaltino-core/tests/lab.rs` and `a_page_around_a_message_on_its_way_holds_no_conversation_up`
+in its `faults.rs` fail without the change.
 
 What it leaves: two timelines at the same message at once share the events of the first.
 
