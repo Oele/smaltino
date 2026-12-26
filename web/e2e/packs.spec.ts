@@ -386,6 +386,8 @@ test("a sticker pack of Signal's is shown by its link, and taken along", async (
   await dialog.getByRole("radio", { name: "Everyone in this room" }).check();
   await expect(dialog.getByLabel("Pack name")).toHaveValue("Clay cups");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  // (Closed before that, it ends the import, with nothing written.)
+  await expect(dialog.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 2. 1 could not be had or used.");
   await dialog.getByRole("button", { name: "Close" }).last().click();
   await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
   for (const one of asked) expect(one).toContain(id);
