@@ -104,7 +104,7 @@ const SETTLE: Duration = Duration::from_millis(250);
 
 /// The longest wait at once for a membership to run out. How long one holds is for its
 /// sender to say, and a browser's timer of more than 24 days goes off at once.
-const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+const LONGEST_WAIT: Duration = Duration::from_hours(24);
 
 /// Where a call that the memberships say is on is not on by the room's word: how soon it
 /// is looked at again, while its last membership is this recent (a leave can come just
