@@ -2006,7 +2006,15 @@ impl Verifier {
                 // is theirs to deal with.
                 SasState::Cancelled(info)
                     if info.cancel_code().as_str() == UNREAD || this.ending_dealt_with() => {}
-                SasState::Cancelled(info) => this.set(Verification::cancelled(&info)),
+                // The request's follower can have said so before, and the user have put it
+                // away since: then it is not to come up again. (Looked at and told in one
+                // go, for `end_verification` to come before or after.)
+                SasState::Cancelled(info) => {
+                    let flow = this.flow();
+                    if flow.sas.is_some() {
+                        this.set(Verification::cancelled(&info));
+                    }
+                }
                 _ => {}
             }
             if in_room {
