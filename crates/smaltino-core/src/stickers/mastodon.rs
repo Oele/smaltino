@@ -14,11 +14,11 @@ use url::Url;
 
 use super::{
     NAME_CHARS, PackUse,
-    brought::{Brought, PICTURE_WITHIN, Target, Wanted},
+    brought::{Bringing, Brought, PICTURE_WITHIN, Target, Wanted},
     emoji_zip, pack_name, shown_line,
 };
 use crate::{
-    App, Error, Result,
+    App, Callback, Error, Result,
     outside::{Outside, Problem, reachable},
     words::t_with,
 };
@@ -244,13 +244,15 @@ impl App {
 
     /// Takes emoji of a server along: into a new pack of a room, called `title`, for those
     /// who may change its packs, or into the user's own (`room_id` none). The server is
-    /// named as the one they are owed to.
+    /// named as the one they are owed to. `on_progress` hears how far it is; nothing is
+    /// written before the end, so that it can be left until then by dropping this.
     pub async fn bring_server_emoji(
         &self,
         room_id: Option<&str>,
         title: &str,
         server: &str,
         emoji: Vec<ServerEmoji>,
+        on_progress: Callback<Bringing>,
     ) -> Result<Brought> {
         if emoji.is_empty() || emoji.len() > TAKEN_AT_MOST {
             return Err(Error::Outside(t_with(
@@ -274,7 +276,8 @@ impl App {
             credit: self.emoji_server(server),
             usage: PackUse::Emoji,
         };
-        self.bring(target, wanted, PICTURE_AT_MOST, Some).await
+        self.bring(target, wanted, PICTURE_AT_MOST, Some, &on_progress)
+            .await
     }
 }
 
