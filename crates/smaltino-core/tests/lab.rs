@@ -12199,6 +12199,77 @@ async fn the_new_line_stands_where_the_reader_left() {
     .await;
 }
 
+/// What the reader sees come in is read, at the server too, without their leaving: an app that
+/// ends without a word, or another device of theirs, has no line above it. Where the server is
+/// slow, what came in the meantime is told in one request, for the last of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_at_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ella_name, fred_name) = (format!("seenella{run}"), format!("seenfred{run}"));
+    register(&lab, &ella_name, "ella-secret-1").await;
+    let fred_id = register(&lab, &fred_name, "fred-secret-1").await;
+    let (ella, _ella_sub, _ella_rooms) = syncing(&store, &lab, &ella_name, "ella-secret-1").await;
+    let (fred, _fred_sub, mut fred_rooms) =
+        syncing(&store, proxy.url(), &fred_name, "fred-secret-1").await;
+    let room = ella
+        .create_room(Some("Seen here"), &[fred_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut fred_rooms, "fred's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    fred.join_room(&room).await.unwrap();
+    let (on_ella, _ella_items) = channel::<Vec<TimelineItem>>();
+    let ella_timeline = ella.open_timeline(&room, on_ella).await.unwrap();
+    let (on_fred, mut fred_items) = channel::<Vec<TimelineItem>>();
+    let fred_timeline = fred.open_timeline(&room, on_fred).await.unwrap();
+    ella_timeline.send_text("one").await.unwrap();
+    let one = wait_for(&mut fred_items, "the first message at fred", |items| {
+        sent_as(items, "one")
+    })
+    .await;
+    fred_timeline.mark_left_at(&one).await.unwrap();
+    wait_for_fully_read(&lab, &fred, &room, &one).await;
+
+    // Back at the end of it, he sees three come in, the first of them noted slowly.
+    let noting = serde_json::json!({ "path": "/receipt/m.fully_read/" });
+    let before = proxy.log(&noting).await.len();
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/receipt/m.fully_read/" }))
+        .await;
+    fred_timeline.watching(true);
+    ella_timeline.send_text("two").await.unwrap();
+    proxy
+        .wait_for("the second message noted", &noting, |noted| {
+            (noted.len() > before).then_some(())
+        })
+        .await;
+    for text in ["three", "four"] {
+        ella_timeline.send_text(text).await.unwrap();
+    }
+    let four = wait_for(&mut fred_items, "all of it, under no line", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "four"]).then_some(())?;
+        sent_as(items, "four")
+    })
+    .await;
+    proxy.remove(slow).await;
+    wait_for_fully_read(&lab, &fred, &room, &four).await;
+    let noted = proxy.log(&noting).await;
+    assert_eq!(
+        noted.len() - before,
+        2,
+        "for the first and the last: {noted:#?}"
+    );
+}
+
 /// Leaving a conversation without closing it, as an app that is put away with it open
 /// does, moves its line too: back, what is new begins where the reader left it then, and
 /// the way to what is new leads there; not to where they had left it the time before it

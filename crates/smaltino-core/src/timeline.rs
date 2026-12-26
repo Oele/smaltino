@@ -2069,7 +2069,8 @@ fn read_up_to(shown: &[Arc<TimelineItem>], left_at: &EventId) -> Option<usize> {
 /// came while they had the end of the conversation before them (since `since`, in
 /// milliseconds since the Unix epoch): the last of `shown`, which the line goes under. None
 /// where something under it was there before they looked: that stays marked as new for as
-/// long as they are here.
+/// long as they are here. (Not a message of the reader's own that is not among the room's
+/// events yet: see `Left::own_read`.)
 fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId> {
     let line = shown
         .iter()
@@ -2080,6 +2081,7 @@ fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId>
             event_id: Some(event),
             timestamp,
             is_own,
+            send_state: None,
             ..
         } = item.as_ref()
         {
@@ -3352,7 +3354,7 @@ impl App {
                         &sent_order,
                         left.line().as_deref(),
                     );
-                    let shown = left.seen(shown);
+                    let shown = left.seen(shown, &timeline);
                     left.note_own_read(&shown, &timeline);
                     delivery.send(shown);
                 }
@@ -3495,8 +3497,9 @@ async fn left_at_synced(room: &Room) -> Option<OwnedEventId> {
 struct Left {
     place: Mutex<(Option<OwnedEventId>, Option<OwnedEventId>)>,
     /// The messages of the reader's own, sent from here, that were noted as read up to
-    /// (`own_read`), and the last of them.
-    own_noted: Mutex<(HashSet<OwnedEventId>, Option<OwnedEventId>)>,
+    /// (`own_read`); and the last event that was, one of those or one they saw come in
+    /// (`seen`).
+    noted: Mutex<(HashSet<OwnedEventId>, Option<OwnedEventId>)>,
     /// Held while that is told to the server: one at a time, so that the last is told last.
     noting: tokio::sync::Mutex<()>,
     /// Whether the timeline is the room as it goes on, where the reader is: a part of the
@@ -3536,7 +3539,7 @@ impl Left {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
             place: Mutex::new((left, then)),
-            own_noted: Mutex::new((HashSet::new(), None)),
+            noted: Mutex::new((HashSet::new(), None)),
             noting: tokio::sync::Mutex::new(()),
             live: matches!(focus, Focus::Live),
             pausing: pausing.clone(),
@@ -3549,8 +3552,13 @@ impl Left {
 
     /// `shown` without the line above what is new, where all that stands under it came in
     /// before the reader's eyes (`seen_come_in`): nobody needs telling that a message they saw
-    /// appear is new. The place moves with it, for what comes once they look away.
-    fn seen(&self, shown: Vec<Arc<TimelineItem>>) -> Vec<Arc<TimelineItem>> {
+    /// appear is new. The place moves with it, for what comes once they look away; at the
+    /// server too, for an app that ends without a word and for the reader's other devices.
+    fn seen(
+        self: &Arc<Self>,
+        shown: Vec<Arc<TimelineItem>>,
+        timeline: &Arc<Timeline>,
+    ) -> Vec<Arc<TimelineItem>> {
         let since = *self
             .watching_since
             .lock()
@@ -3564,6 +3572,10 @@ impl Left {
                 place.1 = Some(event.clone());
             }
             place.0 = Some(event.clone());
+        }
+        if self.live {
+            self.noted.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(event.clone());
+            self.note_read(event.clone(), timeline);
         }
         with_new_line(shown, Some(&event))
     }
@@ -3622,10 +3634,7 @@ impl Left {
             return None;
         }
         let line = self.line()?;
-        let mut noted = self
-            .own_noted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
         let at = |event: &EventId| {
             shown.iter().position(|item| {
                 matches!(item.as_ref(), TimelineItem::Event { event_id: Some(id), .. } if id == event.as_str())
@@ -3662,19 +3671,23 @@ impl Left {
     }
 
     /// Where the reader has read the room up to one of their own messages that was sent from
-    /// here (`own_read`), notes so at the server, and on this device, without waiting for
-    /// it. Several sent at once are told one at a time, and only the last of those not told
-    /// yet. A place further down than that, which an app of theirs elsewhere noted, stays:
-    /// the SDK does not move it back.
+    /// here (`own_read`), notes so.
     fn note_own_read(self: &Arc<Self>, shown: &[Arc<TimelineItem>], timeline: &Arc<Timeline>) {
-        let Some(event) = self.own_read(shown) else {
-            return;
-        };
+        if let Some(event) = self.own_read(shown) {
+            self.note_read(event, timeline);
+        }
+    }
+
+    /// Notes that the reader has read the room up to `event`, the last in `noted`, at the
+    /// server and on this device, without waiting for it. Several at once are told one at a
+    /// time, and only the last of those not told yet. A place further down than that, which
+    /// an app of theirs elsewhere noted, stays: the SDK does not move it back.
+    fn note_read(self: &Arc<Self>, event: OwnedEventId, timeline: &Arc<Timeline>) {
         let (left, timeline) = (self.clone(), timeline.clone());
         matrix_sdk::executor::spawn(async move {
             let _one_at_a_time = left.noting.lock().await;
             let latest = left
-                .own_noted
+                .noted
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .1
@@ -3699,7 +3712,7 @@ impl Left {
                             event,
                         );
                 }
-                Err(e) => tracing::warn!("could not note one's own message as read: {e}"),
+                Err(e) => tracing::warn!("could not note up to where the room is read: {e}"),
             }
         });
     }
@@ -4818,8 +4831,8 @@ impl TimelineHandle {
 
     /// Whether the reader has the end of the conversation before them, the app in front of
     /// everything else: what comes in from now on, they see come, and no line above what is
-    /// new is drawn over it. Where they look away (scroll up, put the app away, leave) the app
-    /// says so before anything else. Nothing is told to the server.
+    /// new is drawn over it, and the room is noted as read up to there. Where they look away
+    /// (scroll up, put the app away, leave) the app says so before anything else.
     pub fn watching(&self, watching: bool) {
         let mut since = self
             .left
