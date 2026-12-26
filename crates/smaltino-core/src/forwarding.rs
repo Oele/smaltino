@@ -97,8 +97,11 @@ const LIMIT_WITHIN: Duration = Duration::from_secs(3);
 const UP_WITHIN: Duration = Duration::from_mins(10);
 
 /// What a message's content says beside the file and its words, and goes along: that the
-/// picture is hidden until it is asked for, and why (MSC4193).
-const GOES_ALONG: [&str; 4] = [
+/// picture is hidden until it is asked for, and why (MSC4193), and that a video is round
+/// (MSC4546).
+const GOES_ALONG: [&str; 6] = [
+    "m.circle",
+    "org.interferolog.circle",
     "m.spoiler",
     "m.spoiler.reason",
     "page.codeberg.everypizza.msc4193.spoiler",
@@ -362,7 +365,8 @@ impl PassedFile {
 
 /// What a message with a file says of it, for another message with the same file: all that this
 /// app knows of (`msgtype`), what else its sender's app wrote beside that in `raw` (the marks of
-/// other apps under `info`, such as that a picture moves), and what hides it ([`GOES_ALONG`]).
+/// other apps under `info`, such as that a picture moves), and what is to be shown otherwise
+/// than most ([`GOES_ALONG`]).
 /// Not where any file is: neither what `msgtype` has, nor an address in the rest. Nor what else
 /// there may be in the content, which is about that message and not the file: what it answers,
 /// whom it mentions.

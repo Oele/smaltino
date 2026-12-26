@@ -249,6 +249,7 @@ async fn a_file_goes_on_with_all_that_was_said_of_it() {
                 "info": {
                     "w": 64, "h": 48, "duration": 2100, "mimetype": "video/mp4", "size": picture,
                 },
+                "org.interferolog.circle": true,
             }),
             json!({
                 "msgtype": "m.audio", "body": "Voice message",
