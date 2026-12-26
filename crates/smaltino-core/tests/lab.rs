@@ -19548,12 +19548,16 @@ async fn each_file_of_several_sent_as_one_message_is_among_a_rooms_files() {
     let (ilse, _nel_sub, mut rooms) = syncing(&store, &lab, &name, "ilse-secret-1").await;
     let file = |kind: &str, name: &str| serde_json::json!({ "msgtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
     let among = |kind: &str, name: &str| serde_json::json!({ "itemtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
+    // (The one that is forwarded is there: it goes as a file of its own.)
+    let media = ilse.client().media();
+    let tides = media.upload(&mime::APPLICATION_PDF, b"%PDF-1.7 tides".to_vec(), None);
+    let tides = tides.await.unwrap().content_uri;
     let gallery = |words: &str| {
         serde_json::json!({
             "msgtype": "dm.filament.gallery", "body": words, "itemtypes": [
                 among("m.image", "morning.png"),
                 { "itemtype": "m.file", "body": "gone.pdf" },
-                among("m.file", "tides.pdf"),
+                { "itemtype": "m.file", "body": "tides.pdf", "url": tides },
             ],
         })
     };

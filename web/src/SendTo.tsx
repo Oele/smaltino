@@ -114,6 +114,10 @@ export function notSentWords(why: NotSent | null): string {
       return t("Not sent: your account is suspended.");
     case "unreadable":
       return t("What was shared could not be read.");
+    case "not_fetched":
+      return t("Not sent: the file could not be fetched.");
+    case "too_large_here":
+      return t("Not sent: too large to forward from this device.");
     default:
       return t("Could not be sent.");
   }

@@ -205,6 +205,8 @@ func notSentWords(_ why: NotSent?) -> String {
     case .roomGone: t("Not sent: the conversation is gone or was replaced.")
     case .suspended: t("Not sent: your account is suspended.")
     case .unreadable: t("What was shared could not be read.")
+    case .notFetched: t("Not sent: the file could not be fetched.")
+    case .tooLargeHere: t("Not sent: too large to forward from this device.")
     case .other, nil: t("Could not be sent.")
     }
 }
@@ -222,10 +224,10 @@ func answerNotSentWords(_ problem: String) -> String {
     case .noConnection: t("Your answer was not sent: no connection to the server.")
     case .roomGone: t("Your answer was not sent: the conversation is gone or was replaced.")
     case .suspended: t("Your answer was not sent: your account is suspended.")
-    case .unreadable, .other: t("Your answer was not sent.")
+    case .unreadable, .notFetched, .tooLargeHere, .other: t("Your answer was not sent.")
     }
     let after = told.serverSaid.map { t("The server said: {words}", ["words": $0]) }
-        ?? ([.other, .unreadable].contains(told.why) ? problem : nil)
+        ?? (unexplained(told.why) ? problem : nil)
     return [why, after].compactMap { $0 }.joined(separator: "\n")
 }
 

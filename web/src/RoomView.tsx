@@ -4262,7 +4262,7 @@ function DeleteMessageDialog({ timeline, id, onClose }: { timeline: Timeline; id
  * M_FORBIDDEN] …").
  */
 function NotSentWhy({ state }: { state: Extract<SendState, { state: "failed" }> }) {
-  const unexplained = state.why === "other" || state.why === "unreadable";
+  const unexplained = state.why === "other" || state.why === "unreadable" || state.why === "not_fetched" || state.why === "too_large_here";
   const detail = state.server_said !== null
     ? t("The server said: {words}", { words: state.server_said })
     : unexplained && state.message.trim() ? state.message : null;
@@ -4290,6 +4290,8 @@ export function unsentWords(why: NotSent): string {
     case "suspended":
       return t("Your account is suspended: you can read, but not send.");
     case "unreadable":
+    case "not_fetched":
+    case "too_large_here":
     case "other":
       return t("Something went wrong while sending.");
   }

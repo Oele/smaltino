@@ -16,7 +16,11 @@
 //! A file goes up once for each room, as the queue sends it: the queue keeps it, and its
 //! small version, until the room has it, through a lost connection and a new start of the
 //! app. Sent up once for all, an encrypted room and one that is not would each need their
-//! own copy anyway, and the one copy would be outside the queue's keeping.
+//! own copy anyway, and the one copy would be outside the queue's keeping. So it is with a
+//! file that is forwarded too (`forwarding.rs`), which has to be here first; large ones go to
+//! one room after another.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::future::join_all;
 use matrix_sdk::{
@@ -33,6 +37,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 use crate::{
     App, Attachment, Callback, Error, Result, TimelineHandle,
+    forwarding::Queued,
     rooms::settle,
     timeline::{FileParts, compose, emoticons_for, nameable_for, sent_from_outside},
 };
@@ -86,6 +91,11 @@ pub enum NotSent {
     /// What was to be sent could not be read, a file another app shared: what the apps say
     /// of their own, before the core has it.
     Unreadable,
+    /// A file to be forwarded could not be fetched: the server does not have it (any more),
+    /// or what it gave is not that file.
+    NotFetched,
+    /// The files to be forwarded are more than this device can hold at once.
+    TooLargeHere,
     /// Anything else.
     Other,
 }
@@ -174,8 +184,14 @@ fn refusal_words(said: &str) -> Option<String> {
 impl NotSent {
     /// What kind of failure the core's `error` is, in `room` where there is one: a room that
     /// has been replaced refuses what is sent to it as one the user may not write in does.
-    fn of(error: &Error, room: Option<&Room>) -> Self {
+    pub(crate) fn of(error: &Error, room: Option<&Room>) -> Self {
         let kind = match error {
+            // (What the server refuses then is the file, not the room or the message.)
+            Error::FileNotFetched(e) => match Self::of_sdk(e) {
+                kind @ (Self::NoConnection | Self::TooMany) => kind,
+                _ => Self::NotFetched,
+            },
+            Error::TooLargeToForward => Self::TooLargeHere,
             Error::Sdk(e) => Self::of_sdk(e),
             Error::Http(e) => Self::of_http(e),
             Error::Timeline(e) => Self::of_words(&e.to_string()),
@@ -424,49 +440,97 @@ impl App {
 
 impl TimelineHandle {
     /// Forwards the messages with the item IDs `ids`, in that order, to each of the rooms
-    /// `room_ids` (each as `forward` does), side by side; says how it went in each room as
+    /// `room_ids` (each as `forward` does), side by side, but for large files, which go to one
+    /// room after another (`forwarding.rs`); says how it went in each room as
     /// `App::send_to_rooms` does. A room has it once the server has every one of them there.
+    /// Where a file of theirs cannot be fetched, or is too large, none goes anywhere.
     pub async fn forward_to_rooms(
         &self,
         ids: &[String],
         room_ids: &[String],
         each: Callback<SentTo>,
     ) -> Vec<SentTo> {
-        let each = &each;
-        join_all(room_ids.iter().map(|room_id| async move {
-            let sent = self.forward_to_room(ids, room_id).await;
-            each(sent.clone());
-            sent
+        self.forward_to_rooms_telling(ids, room_ids, each, Box::new(|()| {}))
+            .await
+    }
+
+    /// As `forward_to_rooms`, and calls `queued` once every room has them in its queue, or
+    /// cannot have them: until then a file that is being fetched is in this process alone, and
+    /// from then on nothing is lost where that ends. For the web, whose page asks before it is
+    /// closed meanwhile.
+    pub async fn forward_to_rooms_telling(
+        &self,
+        ids: &[String],
+        room_ids: &[String],
+        each: Callback<SentTo>,
+        queued: Callback<()>,
+    ) -> Vec<SentTo> {
+        let refused = |room_id: &String, error: &Error, room: Option<&Room>| {
+            Err(SentTo::refused(room_id, error, room, &[]))
+        };
+        let to: Vec<Result<Room, SentTo>> = room_ids
+            .iter()
+            .map(|room_id| match self.room_to_forward_to(room_id) {
+                Ok(room) => match joined(&room) {
+                    Ok(()) => Ok(room),
+                    Err(e) => refused(room_id, &e, Some(&room)),
+                },
+                Err(e) => refused(room_id, &e, None),
+            })
+            .collect();
+        let rooms: Vec<Room> = to.iter().flatten().cloned().collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (mut queueing, problem) = match self.forwarding(&ids, &rooms).await {
+            Ok(queueing) => (queueing.into_iter(), None),
+            Err(e) => (Vec::new().into_iter(), Some(e)),
+        };
+        let (each, queued, problem) = (&each, &queued, problem.as_ref());
+        let left = &AtomicUsize::new(queueing.len());
+        join_all(to.into_iter().map(|to| {
+            let queueing = to.is_ok().then(|| queueing.next()).flatten();
+            async move {
+                let sent = match (to, queueing, problem) {
+                    (Err(refused), ..) => refused,
+                    (Ok(room), Some(queueing), _) => {
+                        let there = queueing.await.ok();
+                        if left.fetch_sub(1, Ordering::Relaxed) == 1 {
+                            queued(());
+                        }
+                        forwarded(&room, there).await
+                    }
+                    (Ok(room), None, Some(e)) => {
+                        SentTo::refused(room.room_id().as_str(), e, Some(&room), &[])
+                    }
+                    (Ok(room), None, None) => forwarded(&room, None).await,
+                };
+                each(sent.clone());
+                sent
+            }
         }))
         .await
     }
+}
 
-    async fn forward_to_room(&self, ids: &[String], room_id: &str) -> SentTo {
-        let room = match self.room_to_forward_to(room_id) {
-            Ok(room) => room,
-            Err(e) => return SentTo::refused(room_id, &e, None, &[]),
-        };
-        let updates = room.client().send_queue().subscribe();
-        let mut queued = Vec::new();
-        let mut problem = joined(&room).err();
-        for id in ids {
-            if problem.is_some() {
-                break;
-            }
-            match self.queue_forward(id, &room).await {
-                Ok(transaction) => queued.push(transaction),
-                Err(e) => problem = Some(e),
-            }
-        }
-        // What was queued goes all the same; whether it did is said with what did not.
-        let sent = outcome(&room, updates, queued).await;
-        match problem {
-            None => sent,
-            Some(e) => SentTo {
-                waiting: sent.waiting,
-                ..SentTo::refused(room_id, &e, Some(&room), &[])
-            },
-        }
+/// How forwarding went in `room`, once the server has what was `queued` there; none where the
+/// queueing ended early, with the client.
+async fn forwarded(room: &Room, queued: Option<Queued>) -> SentTo {
+    let Some(Queued {
+        updates,
+        transactions,
+        problem,
+    }) = queued
+    else {
+        let stopped = crate::words::t("the client has stopped");
+        return SentTo::failed(room.room_id().as_str(), NotSent::Other, stopped, &[]);
+    };
+    // What was queued goes all the same; whether it did is said with what did not.
+    let sent = outcome(room, updates, transactions).await;
+    match problem {
+        None => sent,
+        Some(e) => SentTo {
+            waiting: sent.waiting,
+            ..SentTo::refused(room.room_id().as_str(), &e, Some(room), &[])
+        },
     }
 }
 
@@ -848,6 +912,29 @@ mod tests {
             NotSent::RoomGone
         );
         assert_eq!(NotSent::of(&Error::NothingToSend, None), NotSent::Other);
+        assert_eq!(
+            NotSent::of(&Error::TooLargeToForward, None),
+            NotSent::TooLargeHere
+        );
+    }
+
+    /// A file to be forwarded that the server does not have is not a conversation that is gone;
+    /// where the server was not reached, that is why.
+    #[test]
+    fn a_file_that_was_not_fetched_is_told_apart() {
+        let refused = |status, kind| {
+            let error = refused(status, kind);
+            NotSent::of(&Error::FileNotFetched(Box::new(error)), None)
+        };
+        assert_eq!(refused(404, Some(ErrorKind::NotFound)), NotSent::NotFetched);
+        assert_eq!(
+            refused(403, Some(ErrorKind::Forbidden)),
+            NotSent::NotFetched
+        );
+        assert_eq!(refused(502, None), NotSent::NotFetched);
+        let offline = MediaError::FetchMaxUploadSizeFailed("error sending request".to_owned());
+        let offline = Error::FileNotFetched(Box::new(matrix_sdk::Error::Media(offline)));
+        assert_eq!(NotSent::of(&offline, None), NotSent::NoConnection);
     }
 
     #[test]
