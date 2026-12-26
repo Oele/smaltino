@@ -106,6 +106,7 @@ abstract class AppTest {
     /** With `-e smaltinoShots 1`, pictures of the screen are kept along the way: see [shot]. */
     private val shots = InstrumentationRegistry.getArguments().getString("smaltinoShots") != null
     private val peers = mutableListOf<Client>()
+    private val held = mutableListOf<Any>()
     private var again: ActivityScenario<MainActivity>? = null
 
     /**
@@ -241,7 +242,16 @@ abstract class AppTest {
     @After
     fun peersGone() {
         for (peer in peers) runBlocking { runCatching { peer.logout() } }
+        held.clear()
     }
+
+    /**
+     * Holds on to a timeline or whatever else tells a listener something, until the test is over.
+     * On the build that is not for debugging, an object whose name is not used again may go at
+     * once, though the test still waits for what it tells: nothing more came then
+     * (PersonMenuTest, on the small build, 2026-12-26).
+     */
+    protected fun <T : Any> T.kept(): T = also { held += it }
 
     @After
     fun windowGone() {

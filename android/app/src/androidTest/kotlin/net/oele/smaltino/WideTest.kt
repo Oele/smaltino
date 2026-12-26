@@ -450,7 +450,7 @@ class WideTest : AppTest() {
         waitFor("the conversation, lit in the rail", railRoom("Slip recipes") and isSelected())
         listView(t("Hide the list"))
         waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) }
-        app.onNode(hasContentDescription(t("Search")) and inDetail).performClick()
+        app.onNode(hasContentDescription(t("Search this conversation")) and inDetail).performClick()
         waitFor("the conversation's search", field)
         overWhatIsBeside("hidden, the conversation's search", field)
         app.onNode(hasContentDescription(t("Back")) and inDetail).performClick()

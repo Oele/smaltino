@@ -70,7 +70,7 @@ class PersonMenuTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atJan() = seen.get().filterIsInstance<TimelineItem.Event>()
         runBlocking { jans.sendText("the kiln is hot") }
         waitFor("jan's message", hasText("the kiln is hot"))
