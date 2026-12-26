@@ -25,11 +25,11 @@ use url::Url;
 
 use super::{
     CREDIT_CHARS, NAME_CHARS, PackUse,
-    brought::{Brought, PICTURE_WITHIN, Target, Wanted},
+    brought::{Bringing, Brought, PICTURE_WITHIN, Target, Wanted},
     emoji_zip, shown_line,
 };
 use crate::{
-    App, Error, Result,
+    App, Callback, Error, Result,
     outside::{Outside, Problem},
     words::t,
 };
@@ -260,12 +260,13 @@ impl App {
 
     /// Makes a pack of all its stickers: a new one of a room, called `title`, for those who
     /// may change its packs, or in the user's own (`room_id` none). Its author stays whom it
-    /// is owed to.
+    /// is owed to. `on_progress` and leaving it: as for [`App::bring_server_emoji`].
     pub async fn bring_signal_pack(
         &self,
         room_id: Option<&str>,
         title: &str,
         link: &str,
+        on_progress: Callback<Bringing>,
     ) -> Result<Brought> {
         self.parental.check()?;
         let link = Link::given(link)?;
@@ -288,7 +289,8 @@ impl App {
             credit: pack.author,
             usage: PackUse::Sticker,
         };
-        self.bring(target, wanted, PICTURE_AT_MOST, |locked| link.open(&locked))
+        let read = |locked: Vec<u8>| link.open(&locked);
+        self.bring(target, wanted, PICTURE_AT_MOST, read, &on_progress)
             .await
     }
 }

@@ -16,6 +16,7 @@ import init, {
   QrLogin,
   setRoomPage,
   signInWays,
+  Stopper,
   type Subscription as WasmSubscription,
   type Timeline as WasmTimeline,
   useWords,
@@ -43,7 +44,9 @@ export type Request = { id: number } & (
   | { op: "qrGrant"; code?: number[]; listener: number }
   | { op: "qr"; method: string; args: unknown[] }
   | { op: "client"; method: string; args: unknown[] }
-  | { op: "clientTelling"; method: string; args: unknown[]; listener: number }
+  // `stoppable`: a call that "stop" ends, by its listener's number, for as long as it goes on.
+  | { op: "clientTelling"; method: string; args: unknown[]; listener: number; stoppable?: boolean }
+  | { op: "stop"; listener: number }
   | { op: "subscribe"; method: string; args: unknown[]; listener: number }
   | { op: "subscription"; listener: number; method: string; args: unknown[] }
   | { op: "unsubscribe"; listener: number }
@@ -84,6 +87,8 @@ let qrLogin: QrLogin | undefined;
 /** What the core hands out for a stream of updates; some of them take calls of their own. */
 const subscriptions = new Map<number, WasmSubscription | { free(): void }>();
 const timelines = new Map<number, WasmTimeline>();
+/** What stops the calls going on that can be stopped, by their listener's number. */
+const stoppers = new Map<number, Stopper>();
 /**
  * The streams (subscriptions and timelines) the page has asked for and not ended, by number:
  * only these are sent what the core tells them. One that takes a moment to begin (it reads the
@@ -246,9 +251,21 @@ async function handle(request: Request): Promise<unknown> {
       return signedIn(await WasmClient.loginAgain(request.session, request.password));
     case "client":
       return invoke(theClient(), request.method, request.args);
-    case "clientTelling":
+    case "clientTelling": {
       // A call that tells how far it has come as it goes (exporting a conversation).
-      return invoke(theClient(), request.method, [...request.args, publish(request.listener)]);
+      if (!request.stoppable) return invoke(theClient(), request.method, [...request.args, publish(request.listener)]);
+      const stopper = new Stopper();
+      stoppers.set(request.listener, stopper);
+      try {
+        return await invoke(theClient(), request.method, [...request.args, stopper, publish(request.listener)]);
+      } finally {
+        stoppers.delete(request.listener);
+        stopper.free();
+      }
+    }
+    case "stop":
+      stoppers.get(request.listener)?.stop();
+      return undefined;
     case "subscribe": {
       // (Awaited: what is subscribed to may take a moment to begin, as joining a call does.)
       const updates = stream(request.listener);

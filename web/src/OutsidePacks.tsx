@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
-import type { Brought, Client, ServerEmoji, ServerEmojiList, SignalPack } from "./core";
+import type { Bringing, Brought, Client, ServerEmoji, ServerEmojiList, SignalPack } from "./core";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { folded } from "./emojiNames";
@@ -99,26 +99,41 @@ function Partly({ title, brought, onAdded }: { title: string; brought: Brought; 
   );
 }
 
-/** Bringing them, once: what is under way, what went wrong, and what was left out. */
+/**
+ * Bringing them, once: what is under way and how far, what went wrong, and what was left out.
+ * Whoever leaves the window, whichever way, ends it, and nothing was written then; but not
+ * once every picture is there, while the pack itself is `writing`.
+ */
 function useBringing(onAdded: () => void) {
   const [sending, setSending] = useState(false);
+  const [progress, setProgress] = useState<Bringing>();
   const [problem, setProblem] = useState<string>();
   const [brought, setBrought] = useState<Brought>();
-  const bring = async (what: () => Promise<Brought>) => {
+  const going = useRef<AbortController>(undefined);
+  useEffect(() => () => going.current?.abort(), []);
+  const bring = async (what: (onProgress: (progress: Bringing) => void, left: AbortSignal) => Promise<Brought>) => {
     if (sending) return;
+    const { signal } = (going.current = new AbortController());
     setSending(true);
+    setProgress(undefined);
     setProblem(undefined);
     try {
-      const done = await what();
+      const done = await what((now) => {
+        if (signal.aborted) return;
+        // (Nor then where the window goes some other way: what is written half does nobody good.)
+        if (now.done === now.all) going.current = undefined;
+        setProgress(now);
+      }, signal);
+      if (signal.aborted) return;
       if (done.left_out > 0) setBrought(done);
       else onAdded();
     } catch (e) {
-      setProblem(errorWords(e));
+      if (!signal.aborted) setProblem(errorWords(e));
     } finally {
       setSending(false);
     }
   };
-  return { sending, problem, brought, bring };
+  return { sending, progress, writing: sending && progress !== undefined && progress.done === progress.all, problem, brought, bring };
 }
 
 /** Asking, and only the answer to the last question counts: going back or closing drops it. */
@@ -208,7 +223,7 @@ function ChooseServerEmoji({ client, roomId, list, onAgain, onAdded, onClose }: 
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [sought, setSought] = useState("");
   const target = useTarget({ client, roomId }, list.server);
-  const { sending, problem, brought, bring } = useBringing(onAdded);
+  const { sending, progress, writing, problem, brought, bring } = useBringing(onAdded);
   const watch = useMemo(watchPictures, []);
   const all = useMemo(() => list.groups.flatMap((group) => group.emoji), [list]);
   const shown = useMemo(() => {
@@ -229,7 +244,7 @@ function ChooseServerEmoji({ client, roomId, list, onAgain, onAdded, onClose }: 
   if (brought) return <Partly title={title} brought={brought} onAdded={onAdded} />;
   const tooMany = chosen.size > TAKEN_AT_MOST;
   return (
-    <Dialog title={title} onClose={onClose} page="found" back={{ label: t("Another server"), onClick: onAgain }} busy={sending}>
+    <Dialog title={title} onClose={onClose} page="found" back={{ label: t("Another server"), onClick: onAgain }} busy={writing}>
       <div className="stack add-emoji-form">
         {all.length === 0 ? (
           <EmptyState text={t("This server has no emoji of its own.")} />
@@ -273,22 +288,22 @@ function ChooseServerEmoji({ client, roomId, list, onAgain, onAdded, onClose }: 
             {target.fields(sending)}
           </>
         )}
-        {sending && <LoadingInline words={t("Importing emoji…")} />}
+        {sending && <LoadingInline words={progress ? t("Importing emoji, {n} of {total}…", { n: progress.done, total: progress.all }) : t("Importing emoji…")} />}
         {tooMany && <ErrorText text={t("Choose at most {most} emoji at a time.", { most: TAKEN_AT_MOST })} />}
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <Button kind="text" disabled={sending} onClick={onClose}>
+          <Button kind="text" disabled={writing} onClick={onClose}>
             {t("Cancel")}
           </Button>
           <Button
             kind="text"
             disabled={sending || chosen.size === 0 || tooMany || !target.ready}
             onClick={() =>
-              void bring(() => {
+              void bring((onProgress, left) => {
                 const taken = new Set(chosen);
                 // (One picture under two names goes along once.)
                 const emoji = all.filter((one) => taken.delete(one.url));
-                return client.bringServerEmoji(target.into, target.title, list.server, emoji);
+                return client.bringServerEmoji(target.into, target.title, list.server, emoji, onProgress, left);
               })
             }
           >
@@ -335,12 +350,12 @@ export function SignalStickersDialog({ client, roomId, onAdded, onClose }: Outsi
 function TakeSignalPack({ client, roomId, pack, link, onAgain, onAdded, onClose }: Outside & { pack: SignalPack; link: string; onAgain: () => void }) {
   const name = pack.title ?? t("Stickers");
   const target = useTarget({ client, roomId }, name);
-  const { sending, problem, brought, bring } = useBringing(onAdded);
+  const { sending, progress, writing, problem, brought, bring } = useBringing(onAdded);
   const watch = useMemo(watchPictures, []);
   const title = t("Stickers from Signal");
   if (brought) return <Partly title={title} brought={brought} onAdded={onAdded} />;
   return (
-    <Dialog title={title} onClose={onClose} page="found" back={{ label: t("Another link"), onClick: onAgain }} busy={sending}>
+    <Dialog title={title} onClose={onClose} page="found" back={{ label: t("Another link"), onClick: onAgain }} busy={writing}>
       <div className="stack add-emoji-form">
         <div>
           <SectionHeader className="outset" title={name} level={3} atTop />
@@ -358,13 +373,13 @@ function TakeSignalPack({ client, roomId, pack, link, onAgain, onAdded, onClose 
           </ul>
         </div>
         {target.fields(sending)}
-        {sending && <LoadingInline words={t("Importing stickers…")} />}
+        {sending && <LoadingInline words={progress ? t("Importing stickers, {n} of {total}…", { n: progress.done, total: progress.all }) : t("Importing stickers…")} />}
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <Button kind="text" disabled={sending} onClick={onClose}>
+          <Button kind="text" disabled={writing} onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button kind="text" disabled={sending || !target.ready} onClick={() => void bring(() => client.bringSignalPack(target.into, target.title, link))}>
+          <Button kind="text" disabled={sending || !target.ready} onClick={() => void bring((onProgress, left) => client.bringSignalPack(target.into, target.title, link, onProgress, left))}>
             {t("Add")}
           </Button>
         </span>

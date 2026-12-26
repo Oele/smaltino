@@ -48,6 +48,7 @@ import type { LinkedPacks } from "./generated/LinkedPacks";
 import type { PackDetails } from "./generated/PackDetails";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
+import type { Bringing } from "./generated/Bringing";
 import type { Brought } from "./generated/Brought";
 import type { ServerEmoji } from "./generated/ServerEmoji";
 import type { ServerEmojiList } from "./generated/ServerEmojiList";
@@ -198,6 +199,7 @@ export type {
   PackDetails,
   EmojiPermissions,
   EmojiZipPreview,
+  Bringing,
   Brought,
   ServerEmoji,
   ServerEmojiList,
@@ -930,11 +932,21 @@ export class Client {
     return this.telling("exportRoomJson", [roomId, period], onProgress);
   }
 
-  /** A call of the core that tells `listener` how far it has come, as it goes. */
-  private telling<T, P>(method: string, args: unknown[], listener: (value: P) => void): Promise<T> {
+  /**
+   * A call of the core that tells `listener` how far it has come, as it goes. One that takes a
+   * `left` is stopped by it: the core's work for it ends, and the call with an error.
+   */
+  private telling<T, P>(method: string, args: unknown[], listener: (value: P) => void, left?: AbortSignal): Promise<T> {
     const number = ++lastNumber;
     listeners.set(number, listener as (value: never) => void);
-    return (ask({ op: "clientTelling", method, args, listener: number }) as Promise<T>).finally(() => listeners.delete(number));
+    const stop = () => void ask({ op: "stop", listener: number });
+    const going = ask({ op: "clientTelling", method, args, listener: number, stoppable: !!left }) as Promise<T>;
+    if (left?.aborted) stop();
+    left?.addEventListener("abort", stop);
+    return going.finally(() => {
+      left?.removeEventListener("abort", stop);
+      listeners.delete(number);
+    });
   }
 
   /** "Try again" for a room where sending to several went wrong: what waits there of it (`SentTo.waiting`) is sent once more, in its place. */
@@ -1593,9 +1605,12 @@ export class Client {
     return this.call("serverEmojiPicture", [url]);
   }
 
-  /** Takes some of them along: into a new pack of a room, or into the user's own (no room). */
-  bringServerEmoji(roomId: string | undefined, title: string, server: string, emoji: ServerEmoji[]): Promise<Brought> {
-    return this.call("bringServerEmoji", [roomId, title, server, emoji]);
+  /**
+   * Takes some of them along: into a new pack of a room, or into the user's own (no room).
+   * `left` ends it, and nothing is written then, as long as not all pictures are there.
+   */
+  bringServerEmoji(roomId: string | undefined, title: string, server: string, emoji: ServerEmoji[], onProgress: (progress: Bringing) => void, left: AbortSignal): Promise<Brought> {
+    return this.telling("bringServerEmoji", [roomId, title, server, emoji], onProgress, left);
   }
 
   /** The sticker pack behind a link of Signal's, asked of it: it sees this browser's network address. */
@@ -1608,9 +1623,9 @@ export class Client {
     return this.call("signalSticker", [link, id]);
   }
 
-  /** Makes a pack of it: a new one of a room, or in the user's own (no room). */
-  bringSignalPack(roomId: string | undefined, title: string, link: string): Promise<Brought> {
-    return this.call("bringSignalPack", [roomId, title, link]);
+  /** Makes a pack of it: a new one of a room, or in the user's own (no room). `left`: as for `bringServerEmoji`. */
+  bringSignalPack(roomId: string | undefined, title: string, link: string, onProgress: (progress: Bringing) => void, left: AbortSignal): Promise<Brought> {
+    return this.telling("bringSignalPack", [roomId, title, link], onProgress, left);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */

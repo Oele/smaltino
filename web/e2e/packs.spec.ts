@@ -231,6 +231,91 @@ test("the emoji of a Mastodon server are looked through, and those chosen go int
   expect(await packsOf(token, kiln)).toHaveLength(1);
 });
 
+// An import of many takes minutes: it says how far it is, and can be left.
+test("an import that goes on is left with nothing written, and a refused picture does not end it", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packsleft${run}`);
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const kiln = await createPlainRoom(token, name, []);
+  const page = await signIn(browser, ada);
+  const names = Array.from({ length: 10 }, (_, n) => `cup${n}`);
+  await page.context().route("https://example.social/**", (route) =>
+    new URL(route.request().url()).pathname === "/api/v1/custom_emojis"
+      ? route.fulfill({ json: names.map((shortcode) => ({ shortcode, url: `https://example.social/media/${shortcode}.png`, visible_in_picker: true })) })
+      : route.fulfill({ contentType: "image/png", body: PICTURE }),
+  );
+  /** A door for requests: they wait before it until it opens. */
+  const door = () => {
+    let open = () => {};
+    const opened = new Promise<void>((done) => (open = done));
+    return { open: () => open(), opened };
+  };
+  // The homeserver takes two pictures, and then lets them wait.
+  let uploads = 0;
+  let answerUpload = async (_: number): Promise<"take" | "refuse"> => "take";
+  await page.context().route("**/_matrix/media/v3/upload*", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const answer = await answerUpload(++uploads);
+    // (The page may have let go of the request by now.)
+    const done = answer === "take" ? route.continue() : route.fulfill({ status: 413, json: { errcode: "M_TOO_LARGE", error: "Too large" } });
+    return done.catch(() => {});
+  });
+  const first = door();
+  answerUpload = async (nth) => {
+    if (nth > 2) await first.opened;
+    return "take";
+  };
+
+  await openRoom(page, name);
+  await (await addEmoji(page)).getByRole("button", { name: "From a Mastodon server" }).click();
+  const field = page.getByLabel("Name of the server");
+  const shown = page.getByRole("dialog", { name: "Emoji of example.social" });
+  const add = shown.getByRole("button", { name: "Add", exact: true });
+  const chooseAll = async () => {
+    await field.fill("example.social");
+    await field.press("Enter");
+    await shown.getByRole("button", { name: "Choose all" }).click();
+    await shown.getByRole("radio", { name: "Everyone in this room" }).check();
+    await add.click();
+  };
+  await chooseAll();
+  await expect(shown).toContainText("Importing emoji, 2 of 10…");
+  await expect(add).toBeDisabled();
+  await shown.getByRole("button", { name: "Cancel" }).click();
+  await expect(shown).toHaveCount(0);
+  first.open();
+
+  // Once more: nothing of the first goes on beside it (no more than the four at once that were
+  // under way were asked for). One picture is refused, and the others go in. Once they are all
+  // there the pack is being written, and that is not left half-way.
+  const second = door();
+  await page.context().route("**/state/m.room.image_pack/**", async (route) => {
+    await second.opened;
+    return route.continue();
+  });
+  const picker = page.getByRole("dialog").filter({ has: page.getByRole("tablist", PICKER) });
+  if (!(await picker.isVisible())) await openPicker(page, "Emoji");
+  await picker.getByRole("button", { name: "Add emoji" }).click();
+  await page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "From a Mastodon server" }).click();
+  await expect(field).toBeFocused();
+  const before = uploads;
+  expect(before).toBeLessThanOrEqual(6);
+  answerUpload = async (nth) => (nth === before + 3 ? "refuse" : "take");
+  await chooseAll();
+  await expect(shown).toContainText("Importing emoji, 10 of 10…");
+  await expect(shown.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(shown).toBeVisible();
+  expect(await packsOf(token, kiln)).toHaveLength(0);
+  second.open();
+  await expect(shown.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 9. 1 could not be had or used.");
+  expect(uploads).toBe(before + 10);
+  const packs = await packsOf(token, kiln);
+  expect(packs).toHaveLength(1);
+  expect(Object.keys(packs[0]?.images ?? {})).toHaveLength(9);
+});
+
 test("a sticker pack of Signal's is shown by its link, and taken along", async ({ browser }) => {
   const run = runId();
   const ada = await register(`packssignal${run}`);

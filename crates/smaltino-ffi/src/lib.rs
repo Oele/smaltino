@@ -62,8 +62,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 /// runs its `async` code on threads of 512 KiB, which the first room opened in the simulator
 /// overflowed (2026-11-20); the runtime's threads have stack enough.
 ///
-/// A call given up half-way (a Swift task or a Kotlin coroutine cancelled: the bindings then
-/// drop it) ends its task, which lets go of what it held: timers, connections. The app's own
+/// A call given up half-way (a Kotlin coroutine cancelled: the bindings then drop it) ends its
+/// task, which lets go of what it held: timers, connections. (Swift's bindings, as `UniFFI`
+/// 0.32 makes them, go on waiting when the task is cancelled: `Stopper` is for them.) The app's own
 /// waker is woken by tokio alone, when the task is over, with nothing of the core's held:
 /// waking it runs the app's continuation there and then, which may ask for the answer on the
 /// spot, and a waker the core's futures held could be woken under a lock that the answer
@@ -311,6 +312,29 @@ pub trait QrStepListener: Send + Sync {
 #[uniffi::export(with_foreign)]
 pub trait ExportListener: Send + Sync {
     fn on_progress(&self, progress: smaltino_core::ExportProgress);
+}
+
+/// Told how far an import of another service's pictures is (`smaltino_core::Bringing`).
+#[uniffi::export(with_foreign)]
+pub trait BringingListener: Send + Sync {
+    fn on_progress(&self, progress: smaltino_core::Bringing);
+}
+
+/// Stops a call that takes long and was given this, for an app whose bindings do not
+/// (`InRuntime`): see `smaltino_core::Stopper`.
+#[derive(uniffi::Object)]
+pub struct Stopper(smaltino_core::Stopper);
+
+#[uniffi::export]
+impl Stopper {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(smaltino_core::Stopper::default()))
+    }
+
+    pub fn stop(&self) {
+        self.0.stop();
+    }
 }
 
 /// Told how sending went in each room, as each one's outcome comes (`smaltino_core::SentTo`).
@@ -2817,20 +2841,26 @@ impl Client {
         in_runtime(async move { Ok(self.app.server_emoji_picture(&url).await?) }).await
     }
 
-    /// Takes some of them along, into a new pack of a room or into the user's own. See
-    /// `App::bring_server_emoji`.
+    /// Takes some of them along, into a new pack of a room or into the user's own; `listener`
+    /// is told how far it is. Stopped (`stopper`, or a Kotlin coroutine that is cancelled)
+    /// before all pictures are there, it writes nothing. See `App::bring_server_emoji`.
     pub async fn bring_server_emoji(
         self: Arc<Self>,
         room_id: Option<String>,
         title: String,
         server: String,
         emoji: Vec<ServerEmoji>,
+        listener: Arc<dyn BringingListener>,
+        stopper: Arc<Stopper>,
     ) -> Result<Brought, ClientError> {
         in_runtime(async move {
-            Ok(self
+            let told: smaltino_core::Callback<smaltino_core::Bringing> =
+                Box::new(move |progress| listener.on_progress(progress));
+            let room = room_id.as_deref();
+            let bringing = self
                 .app
-                .bring_server_emoji(room_id.as_deref(), &title, &server, emoji)
-                .await?)
+                .bring_server_emoji(room, &title, &server, emoji, told);
+            Ok(stopper.0.unless_stopped(bringing).await?)
         })
         .await
     }
@@ -2849,19 +2879,22 @@ impl Client {
         in_runtime(async move { Ok(self.app.signal_sticker(&link, id).await?) }).await
     }
 
-    /// Makes a pack of it, a new one of a room or in the user's own. See
-    /// `App::bring_signal_pack`.
+    /// Makes a pack of it, a new one of a room or in the user's own; `listener` and `stopper`:
+    /// as for `bring_server_emoji`. See `App::bring_signal_pack`.
     pub async fn bring_signal_pack(
         self: Arc<Self>,
         room_id: Option<String>,
         title: String,
         link: String,
+        listener: Arc<dyn BringingListener>,
+        stopper: Arc<Stopper>,
     ) -> Result<Brought, ClientError> {
         in_runtime(async move {
-            Ok(self
-                .app
-                .bring_signal_pack(room_id.as_deref(), &title, &link)
-                .await?)
+            let told: smaltino_core::Callback<smaltino_core::Bringing> =
+                Box::new(move |progress| listener.on_progress(progress));
+            let room = room_id.as_deref();
+            let bringing = self.app.bring_signal_pack(room, &title, &link, told);
+            Ok(stopper.0.unless_stopped(bringing).await?)
         })
         .await
     }
@@ -3798,9 +3831,9 @@ mod tests {
         assert_eq!(depth, 64);
     }
 
-    /// A call that the app gives up (a Swift task cancelled, a Kotlin coroutine cancelled: the
-    /// bindings drop it, as `rust_future_free` does) ends its work in the runtime, and lets go
-    /// of what it held there.
+    /// A call that the app gives up (a Kotlin coroutine cancelled: the bindings drop it, as
+    /// `rust_future_free` does) ends its work in the runtime, and lets go of what it held
+    /// there.
     #[test]
     fn a_call_given_up_stops_its_work() {
         /// Says when it is let go of.

@@ -48,7 +48,7 @@ mod mastodon;
 mod own;
 mod signal;
 mod spaces;
-pub use brought::Brought;
+pub use brought::{Bringing, Brought};
 pub(crate) use emoji_zip::Looked;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 pub use linked::LinkedPacks;
@@ -621,10 +621,10 @@ impl Packs<'_> {
         }
         let mut packs = Vec::new();
         for ((room, key), along) in everywhere.iter().zip(along) {
-            if room == here.as_str() {
-                if let Some(at) = local.iter().position(|pack| pack.key == *key) {
-                    packs.push(local.remove(at));
-                }
+            if room == here.as_str()
+                && let Some(at) = local.iter().position(|pack| pack.key == *key)
+            {
+                packs.push(local.remove(at));
             }
             packs.extend(along);
         }

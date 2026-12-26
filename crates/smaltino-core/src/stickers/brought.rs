@@ -4,12 +4,23 @@
 
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU32, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use futures_util::{StreamExt, TryStreamExt, stream};
-use matrix_sdk::{RoomState, ruma::TransactionId};
+use matrix_sdk::{
+    RoomState,
+    config::RequestConfig,
+    ruma::{
+        TransactionId,
+        api::error::{ErrorKind, RetryAfter},
+    },
+    sleep::sleep,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use url::Url;
@@ -19,7 +30,7 @@ use super::{
     pack_name, shown_line,
 };
 use crate::{
-    App, Error, Result,
+    App, Callback, Error, Result,
     outside::{Outside, Problem},
     words::t,
 };
@@ -30,13 +41,33 @@ const AT_ONCE: usize = 4;
 /// How large all pictures of one import may be together.
 const ALL_AT_MOST: usize = 64 * 1024 * 1024;
 
+/// How long one picture may take to go up.
+const UPLOADED_WITHIN: Duration = Duration::from_secs(60);
+
 /// How long one picture may take to come.
 pub(super) const PICTURE_WITHIN: Duration = Duration::from_secs(20);
 
-/// After this many in a row that did not come, the service is taken for gone.
+/// After this many in a row that did not come, the service is taken for gone; and so is the
+/// user's homeserver, after this many that it gave no answer to.
 const FAILED_AT_MOST: u32 = 8;
 
-/// How many pictures came to stand in the pack, and how many could not be had or were none.
+/// How often a picture is offered to a homeserver that asks to wait, and how long at most
+/// it is waited for each time.
+const OFFERED_AT_MOST: u32 = 4;
+const WAITED_AT_MOST: Duration = Duration::from_secs(30);
+
+/// How far an import is: how many of `all` its pictures were fetched and uploaded, or left out.
+/// With the last of them the pack is written.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Bringing {
+    pub done: u32,
+    pub all: u32,
+}
+
+/// How many pictures came to stand in the pack, and how many could not be had, were none, or
+/// were not taken by the user's homeserver.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -59,6 +90,20 @@ pub(super) struct Target<'a> {
     /// Whom they are owed to.
     pub(super) credit: Option<String>,
     pub(super) usage: PackUse,
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether the server gave an answer at all, be it one of a proxy before it that says no.
+fn was_answered(error: &Error) -> bool {
+    let answer = match error {
+        Error::Sdk(e) => e.as_client_api_error(),
+        Error::Http(e) => e.as_client_api_error(),
+        _ => None,
+    };
+    answer.is_some_and(|answer| answer.status_code.is_client_error())
 }
 
 /// What the credit of a pack says once pictures of someone else's are added to it.
@@ -90,8 +135,10 @@ impl App {
         if self.room(id)?.state() != RoomState::Joined {
             return Err(Error::CannotAddEmoji);
         }
-        let packs = self.packs();
-        let (packs, may_change) = packs.with_permissions(id, EMOTICON, WAITED_FOR).await?;
+        let (packs, may_change) = self
+            .packs()
+            .with_permissions(id, EMOTICON, WAITED_FOR)
+            .await?;
         if !may_change {
             return Err(Error::CannotAddEmoji);
         }
@@ -102,52 +149,109 @@ impl App {
             .collect())
     }
 
+    /// Puts a picture at the user's homeserver, which may ask to wait a while: an import is
+    /// many at once. (The SDK waits by itself, but not in a browser. And it goes on for a
+    /// quarter of an hour where the server is broken: here a few times is enough.)
+    async fn offer(&self, mime: &str, bytes: Vec<u8>) -> Result<String> {
+        let kind = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
+        for _ in 1..OFFERED_AT_MOST {
+            let once = RequestConfig::short_retry().timeout(UPLOADED_WITHIN);
+            let sent = self.client.media().upload(&kind, bytes.clone(), Some(once));
+            let refused = match sent.await {
+                Ok(sent) => return Ok(sent.content_uri.to_string()),
+                Err(e) => Error::from(e),
+            };
+            let Some(ErrorKind::LimitExceeded(limit)) = refused.refused_as() else {
+                return Err(refused);
+            };
+            let wait = match limit.retry_after {
+                Some(RetryAfter::Delay(wait)) => wait,
+                _ => Duration::from_secs(1),
+            };
+            sleep(wait.min(WAITED_AT_MOST)).await;
+        }
+        self.upload_for_pack(mime, bytes).await
+    }
+
     /// Fetches what is `wanted`, and puts what is a picture at the user's homeserver. One
-    /// that does not come, or is none, is left out; an error where none is left, or where the
-    /// service is gone.
+    /// that does not come, or is none, is left out, and so is one that the homeserver does not
+    /// take; an error where none is left, or where the service, the session or the homeserver
+    /// is gone.
     async fn pictures_from_outside(
         &self,
         wanted: Vec<Wanted>,
         picture_at_most: usize,
         read: impl Fn(Vec<u8>) -> Option<Vec<u8>>,
+        tell: &Callback<Bringing>,
     ) -> Result<Vec<PackImage>> {
         let outside = self.outside().map_err(|p| p.about(""))?;
+        let all = count(wanted.len());
+        tell(Bringing { done: 0, all });
+        let done = &AtomicU32::new(0);
         let (size, failed) = (AtomicUsize::new(0), AtomicU32::new(0));
         let (size, failed, read) = (&size, &failed, &read);
+        let (unanswered, refused) = (&AtomicU32::new(0), &Mutex::new(None));
         let images: Vec<Option<PackImage>> = stream::iter(wanted)
             .map(|one| async move {
-                if failed.load(Ordering::Relaxed) >= FAILED_AT_MOST {
-                    return Ok(None);
-                }
-                let got = outside
-                    .fetch_kept(&one.url, picture_at_most, PICTURE_WITHIN)
-                    .await;
-                let bytes = match got {
-                    Ok(bytes) => bytes,
-                    Err(Problem::NoAnswer) => {
-                        failed.fetch_add(1, Ordering::Relaxed);
+                let taken = async move {
+                    if failed.load(Ordering::Relaxed) >= FAILED_AT_MOST {
                         return Ok(None);
                     }
-                    Err(_) => return Ok(None),
-                };
-                failed.store(0, Ordering::Relaxed);
-                let Some(picture) = read(bytes)
-                    .filter(|b| size.fetch_add(b.len(), Ordering::Relaxed) + b.len() <= ALL_AT_MOST)
-                    .and_then(|bytes| emoji_zip::one_picture(bytes).ok())
-                else {
-                    return Ok(None);
-                };
-                let bytes = picture.bytes.len() as u64;
-                let url = self.upload_for_pack(picture.mime, picture.bytes).await?;
-                Ok::<_, Error>(Some(PackImage {
-                    body: one.body.unwrap_or_else(|| one.name.clone()),
-                    name: one.name,
-                    url,
-                    mime: Some(picture.mime.to_owned()),
-                    width: Some(picture.width),
-                    height: Some(picture.height),
-                    size: Some(bytes),
-                }))
+                    let got = outside
+                        .fetch_kept(&one.url, picture_at_most, PICTURE_WITHIN)
+                        .await;
+                    let bytes = match got {
+                        Ok(bytes) => bytes,
+                        Err(Problem::NoAnswer) => {
+                            failed.fetch_add(1, Ordering::Relaxed);
+                            return Ok(None);
+                        }
+                        Err(_) => return Ok(None),
+                    };
+                    failed.store(0, Ordering::Relaxed);
+                    let Some(picture) = read(bytes)
+                        .filter(|b| {
+                            size.fetch_add(b.len(), Ordering::Relaxed) + b.len() <= ALL_AT_MOST
+                        })
+                        .and_then(|bytes| emoji_zip::one_picture(bytes).ok())
+                    else {
+                        return Ok(None);
+                    };
+                    let bytes = picture.bytes.len() as u64;
+                    let url = match self.offer(picture.mime, picture.bytes).await {
+                        Ok(url) => url,
+                        // Signed out: nothing else will be taken either.
+                        Err(e)
+                            if matches!(e.refused_as(), Some(ErrorKind::UnknownToken { .. })) =>
+                        {
+                            return Err(e);
+                        }
+                        Err(e) => {
+                            let gone = !was_answered(&e)
+                                && unanswered.fetch_add(1, Ordering::Relaxed) + 1 >= FAILED_AT_MOST;
+                            if gone {
+                                return Err(e);
+                            }
+                            tracing::warn!("a picture was not taken by the homeserver: {e}");
+                            *refused.lock().unwrap() = Some(e);
+                            return Ok(None);
+                        }
+                    };
+                    unanswered.store(0, Ordering::Relaxed);
+                    Ok::<_, Error>(Some(PackImage {
+                        body: one.body.unwrap_or_else(|| one.name.clone()),
+                        name: one.name,
+                        url,
+                        mime: Some(picture.mime.to_owned()),
+                        width: Some(picture.width),
+                        height: Some(picture.height),
+                        size: Some(bytes),
+                    }))
+                }
+                .await;
+                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                tell(Bringing { done, all });
+                taken
             })
             .buffered(AT_ONCE)
             .try_collect()
@@ -159,6 +263,10 @@ impl App {
         }
         let images: Vec<PackImage> = images.into_iter().flatten().collect();
         if images.is_empty() {
+            // Those that came were all refused at home.
+            if let Some(refused) = refused.lock().unwrap().take() {
+                return Err(refused);
+            }
             return Err(Error::Outside(t(
                 "none of these pictures could be had or used",
             )));
@@ -168,13 +276,15 @@ impl App {
 
     /// Fetches what is `wanted`, and makes the pack of it, or adds it to the user's own.
     /// `read` makes the picture of what came (Signal's come locked). Nothing is written where
-    /// no picture came ([`App::pictures_from_outside`]).
+    /// no picture came ([`App::pictures_from_outside`]), nor before all of them did, so that it
+    /// can be left until then by dropping this; `tell` hears how far it is.
     pub(super) async fn bring(
         &self,
         target: Target<'_>,
         wanted: Vec<Wanted>,
         picture_at_most: usize,
         read: impl Fn(Vec<u8>) -> Option<Vec<u8>>,
+        tell: &Callback<Bringing>,
     ) -> Result<Brought> {
         self.parental.check()?;
         let title = shown_line(target.title, NAME_CHARS).unwrap_or_default();
@@ -190,7 +300,7 @@ impl App {
             return Err(Error::OwnPackFull);
         }
         let images: Vec<PackImage> = self
-            .pictures_from_outside(wanted, picture_at_most, read)
+            .pictures_from_outside(wanted, picture_at_most, read, tell)
             .await?
             .into_iter()
             .map(|mut image| {
@@ -224,7 +334,6 @@ impl App {
         if let Ok(outside) = self.outside() {
             outside.forget();
         }
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ok(Brought {
             added: count(added),
             left_out: count(all - added),

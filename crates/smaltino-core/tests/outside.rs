@@ -5,14 +5,16 @@
 //! They run like the tests in `lab.rs`, when `SMALTINO_LAB_URL` is set.
 
 use serde_json::json;
-use smaltino_core::{App, Error, ImagePack, ServerEmoji, StoreConfig};
+use smaltino_core::{
+    App, Bringing, Callback, Error, ImagePack, PackImage, PackUse, ServerEmoji, StoreConfig,
+};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
 };
 
 mod common;
-use common::{find, lab_url, register, syncing, wait_for};
+use common::{Proxy, find, lab_url, register, syncing, wait_for};
 
 const PASSWORD: &str = "outside-secret-1";
 const PICTURE: &[u8] = include_bytes!("../../../tests/fixtures/picture.png");
@@ -54,6 +56,11 @@ async fn two(lab: &str, name: &str) -> Two {
         room,
         _running: vec![Box::new(ada_rooms), Box::new(ben_rooms), Box::new(dir)],
     }
+}
+
+/// For who does not listen how far an import is.
+fn quietly() -> Callback<Bringing> {
+    Box::new(|_| {})
 }
 
 async fn answers(server: &MockServer, at: &str, answer: ResponseTemplate) {
@@ -185,7 +192,7 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
     // find out that the room is not theirs.
     let before = asked(&server).await.len();
     let to_room = async |app: &App, title: &str, some: Vec<ServerEmoji>| {
-        app.bring_server_emoji(Some(&two.room), title, &at, some)
+        app.bring_server_emoji(Some(&two.room), title, &at, some, quietly())
             .await
     };
     let refused = to_room(&two.ben, "Clay", every.clone()).await;
@@ -209,7 +216,7 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
     for expected in [vec!["bowl"], vec!["bowl", "bowl_2"]] {
         let done = two
             .ben
-            .bring_server_emoji(None, "", &at, every[..1].to_vec())
+            .bring_server_emoji(None, "", &at, every[..1].to_vec(), quietly())
             .await
             .unwrap();
         assert_eq!((done.added, done.left_out), (1, 0));
@@ -228,7 +235,7 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
         let app = &two.ben;
         assert!(app.server_emoji(&at).await.is_err());
         assert!(app.server_emoji_picture(&every[0].url).await.is_err());
-        let brought = app.bring_server_emoji(None, "", &at, every.clone());
+        let brought = app.bring_server_emoji(None, "", &at, every.clone(), quietly());
         assert!(brought.await.is_err());
     })
     .await;
@@ -270,9 +277,15 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
     assert!(two.ben.signal_sticker(&link, 2).await.is_err());
 
     let room = Some(&*two.room);
-    let refused = two.ben.bring_signal_pack(room, "Cups", &link).await;
+    let refused = two
+        .ben
+        .bring_signal_pack(room, "Cups", &link, quietly())
+        .await;
     assert!(matches!(refused, Err(Error::CannotAddEmoji)));
-    let done = two.ada.bring_signal_pack(room, "Cups", &link).await;
+    let done = two
+        .ada
+        .bring_signal_pack(room, "Cups", &link, quietly())
+        .await;
     let done = done.unwrap();
     assert_eq!((done.added, done.left_out), (2, 1));
     let packs = of_rooms(&two.ben, &two.room).await;
@@ -287,7 +300,11 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
     let emoji = two.ben.emoticon_packs(&two.room).await.unwrap();
     assert!(emoji.iter().all(|pack| pack.room_id.is_none()));
 
-    let done = two.ben.bring_signal_pack(None, "", &link).await.unwrap();
+    let done = two
+        .ben
+        .bring_signal_pack(None, "", &link, quietly())
+        .await
+        .unwrap();
     assert_eq!((done.added, done.left_out), (2, 1));
     let mine = own(&two.ben, &two.room).await;
     assert_eq!(names(&mine), ["cat", "coffee"]);
@@ -303,8 +320,178 @@ async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
     while_locked(&two.ben, &two.room, async || {
         assert!(two.ben.signal_pack(&link).await.is_err());
         assert!(two.ben.signal_sticker(&link, 0).await.is_err());
-        assert!(two.ben.bring_signal_pack(None, "", &link).await.is_err());
+        assert!(
+            two.ben
+                .bring_signal_pack(None, "", &link, quietly())
+                .await
+                .is_err()
+        );
     })
     .await;
     assert_eq!(asked(&server).await.len(), before);
+}
+
+const UPLOADS: &str = "/media/v3/upload";
+
+/// What the user's homeserver makes of an import: one picture it does not take is left out,
+/// one it asks to wait with is offered again, and where it takes none, or is gone, that is
+/// said. The import says how far it is, can be left, and writes nothing until the end; and in
+/// the user's own pack it takes no picture's place, also not of one that came meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn an_import_goes_on_past_a_refused_picture_and_can_be_left() {
+    let Some(lab) = lab_url() else { return };
+    smaltino_core::allow_plain_http(true);
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("leave{}", common::run());
+    register(&lab, &name, PASSWORD).await;
+    let (ada, _rooms, mut list) = syncing(&store, proxy.url(), &name, PASSWORD).await;
+    let (tablet, _tablet_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let room = ada
+        .create_room(Some("Kiln"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut list, "the room", |list| find(list, &room).map(|_| ())).await;
+
+    let server = MockServer::start().await;
+    let at = server.uri();
+    let mut every = Vec::new();
+    for n in 0..16 {
+        let picture = format!("/media/p{n:02}.png");
+        answers(&server, &picture, bytes(PICTURE)).await;
+        every.push(ServerEmoji {
+            name: format!("p{n:02}"),
+            url: format!("{at}{picture}"),
+        });
+    }
+    let bring = async |some: &[ServerEmoji]| {
+        let (tell, heard) = common::collecting::<Bringing>();
+        let brought = ada
+            .bring_server_emoji(None, "", &at, some.to_vec(), tell)
+            .await;
+        let heard = heard.borrow().clone();
+        assert!(heard.iter().all(|one| one.all as usize == some.len()));
+        let told: Vec<u32> = heard.iter().map(|one| one.done).collect();
+        (brought, told)
+    };
+    let refuse = |status: u16, json: serde_json::Value| json!({"action": "fail", "status": status, "json": json, "method": "POST", "path": UPLOADS});
+    let once = |mut rule: serde_json::Value, times: u32| {
+        rule["times"] = json!(times);
+        rule
+    };
+    let shown = async |app: &App| {
+        let packs = app.emoticon_packs(&room).await.unwrap();
+        let own = packs.into_iter().find(|pack| pack.room_id.is_none());
+        own.map_or_default(|pack| {
+            let images = pack.images.into_iter();
+            images.map(|i| (i.name, i.url)).collect::<Vec<_>>()
+        })
+    };
+    let no = json!({"errcode": "M_FORBIDDEN", "error": "Not this one"});
+
+    // None is taken: that is said, with the server's words, and there is no pack of nothing.
+    let rule = proxy.add(&refuse(403, no.clone())).await;
+    let (none, _) = bring(&every[..3]).await;
+    let none = none.unwrap_err().to_string();
+    assert!(none.contains("Not this one"), "{none}");
+    proxy.remove(rule).await;
+    assert_eq!(shown(&ada).await, []);
+    // Nor is anything asked of a server that is gone for each of them.
+    let gone = json!({"action": "fail", "method": "POST", "path": UPLOADS});
+    let rule = proxy.add(&gone).await;
+    let (none, _) = bring(&every).await;
+    assert!(none.is_err());
+    let asked = proxy.log(&json!({"path": UPLOADS})).await.len();
+    assert!(asked < 3 + 3 * every.len(), "{asked}");
+    proxy.remove(rule).await;
+    assert_eq!(shown(&ada).await, []);
+
+    // One is refused, and two are to wait.
+    let wait = json!({"errcode": "M_LIMIT_EXCEEDED", "error": "Wait", "retry_after_ms": 200});
+    proxy.add(&once(refuse(403, no), 1)).await;
+    proxy.add(&once(refuse(429, wait), 2)).await;
+    let (some, told) = bring(&every[..6]).await;
+    let some = some.unwrap();
+    assert_eq!((some.added, some.left_out), (5, 1));
+    assert_eq!(told.len(), 7, "{told:?}");
+    assert_eq!((told[0], told.iter().max()), (0, Some(&6)));
+    assert_eq!(shown(&ada).await.len(), 5);
+
+    // Meanwhile the other device adds one that has the name of one that is on its way.
+    let held = json!({"action": "stall", "method": "POST", "path": UPLOADS, "times": 1});
+    let late = proxy.add(&held).await;
+    let already = proxy.log(&json!({"path": UPLOADS})).await.len();
+    let theirs = "mxc://example.org/theirs";
+    let ((some, _), ()) = tokio::join!(bring(&every[10..12]), async {
+        proxy
+            .wait_for(
+                "an upload on its way",
+                &json!({"path": UPLOADS}),
+                |passed| (passed.len() > already).then_some(()),
+            )
+            .await;
+        let image = PackImage {
+            name: "p10".to_owned(),
+            url: theirs.to_owned(),
+            body: "theirs".to_owned(),
+            mime: None,
+            width: None,
+            height: None,
+            size: None,
+        };
+        tablet
+            .put_in_own_pack(vec![image], None, PackUse::Both)
+            .await
+            .unwrap();
+        proxy.remove(late).await;
+    });
+    assert_eq!(some.unwrap().added, 2);
+    let now = shown(&ada).await;
+    let named = |name: &str| {
+        now.iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, url)| &**url)
+    };
+    assert_eq!(named("p10"), Some(theirs));
+    assert!(named("p10_2").is_some_and(|url| url != theirs), "{now:?}");
+    assert!(named("p11").is_some());
+
+    // Left halfway: nothing more is fetched or uploaded, and nothing written.
+    let late = proxy
+        .add(&json!({"action": "stall", "method": "POST", "path": UPLOADS}))
+        .await;
+    let already = proxy.log(&json!({"path": UPLOADS})).await.len();
+    {
+        let uploads = json!({"path": UPLOADS});
+        let bringing = ada.bring_server_emoji(None, "", &at, every.clone(), quietly());
+        tokio::select! {
+            _ = bringing => panic!("it was to wait"),
+            () = proxy.wait_for("four on their way", &uploads, |passed| {
+                (passed.len() == already + 4).then_some(())
+            }) => {}
+        }
+    }
+    let fetched = server.received_requests().await.unwrap().len();
+    proxy.remove(late).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), fetched);
+    assert_eq!(
+        proxy.log(&json!({"path": UPLOADS})).await.len(),
+        already + 4
+    );
+    assert_eq!(shown(&ada).await, now);
+
+    // Signed out: said at once, not told for each picture.
+    let out = json!({"errcode": "M_UNKNOWN_TOKEN", "error": "Unknown token"});
+    proxy.add(&refuse(401, out)).await;
+    let already = proxy.log(&json!({"path": UPLOADS})).await.len();
+    let (none, _) = bring(&every).await;
+    assert!(none.is_err());
+    let asked = proxy.log(&json!({"path": UPLOADS})).await.len() - already;
+    assert!(asked <= 8, "{asked}");
 }

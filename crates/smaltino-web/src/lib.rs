@@ -371,6 +371,23 @@ pub async fn begin_sso_again(
     Ok(OAuthSignIn(RefCell::new(Some(begun))))
 }
 
+/// Stops a call that takes long and was given this: see `smaltino_core::Stopper`.
+#[wasm_bindgen]
+pub struct Stopper(smaltino_core::Stopper);
+
+#[wasm_bindgen]
+impl Stopper {
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Stopper {
+        Stopper(smaltino_core::Stopper::default())
+    }
+
+    pub fn stop(&self) {
+        self.0.stop();
+    }
+}
+
 /// A sign-in at the server's own page that has begun.
 #[wasm_bindgen]
 pub struct OAuthSignIn(RefCell<Option<smaltino_core::OAuthSignIn>>);
@@ -2225,7 +2242,8 @@ impl Client {
     }
 
     /// Takes some of them (`ServerEmoji[]`) along, into a new pack of a room or into one's
-    /// own (`undefined`); resolves to `Brought`.
+    /// own (`undefined`); resolves to `Brought`. `on_progress` is called with a `Bringing` as
+    /// it goes; stopped before all pictures are there, it writes nothing.
     #[wasm_bindgen(js_name = bringServerEmoji)]
     pub async fn bring_server_emoji(
         &self,
@@ -2233,14 +2251,17 @@ impl Client {
         title: String,
         server: String,
         emoji: JsValue,
+        stopper: &Stopper,
+        on_progress: Function,
     ) -> Result<JsValue, JsError> {
         let emoji = serde_wasm_bindgen::from_value(emoji).map_err(shape_error)?;
-        let brought = self
+        let room = room_id.as_deref();
+        let tell = callback(on_progress);
+        let bringing = self
             .app
-            .bring_server_emoji(room_id.as_deref(), &title, &server, emoji)
-            .await
-            .map_err(js_error)?;
-        to_js(&brought)
+            .bring_server_emoji(room, &title, &server, emoji, tell);
+        let brought = stopper.0.unless_stopped(bringing).await;
+        to_js(&brought.map_err(js_error)?)
     }
 
     /// Resolves to `SignalPack`: the sticker pack behind a link of Signal's, asked of it.
@@ -2256,20 +2277,21 @@ impl Client {
     }
 
     /// Makes a pack of it, a new one of a room or in one's own (`undefined`); resolves to
-    /// `Brought`.
+    /// `Brought`. `on_progress` and `stopper`: as for `bringServerEmoji`.
     #[wasm_bindgen(js_name = bringSignalPack)]
     pub async fn bring_signal_pack(
         &self,
         room_id: Option<String>,
         title: String,
         link: String,
+        stopper: &Stopper,
+        on_progress: Function,
     ) -> Result<JsValue, JsError> {
-        let brought = self
-            .app
-            .bring_signal_pack(room_id.as_deref(), &title, &link)
-            .await
-            .map_err(js_error)?;
-        to_js(&brought)
+        let room = room_id.as_deref();
+        let tell = callback(on_progress);
+        let bringing = self.app.bring_signal_pack(room, &title, &link, tell);
+        let brought = stopper.0.unless_stopped(bringing).await;
+        to_js(&brought.map_err(js_error)?)
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
