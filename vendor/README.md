@@ -516,9 +516,9 @@ Ours, added on 2026-12-26, in matrix-sdk-crypto's `src/verification/early_reques
 `src/verification/machine.rs`, `src/verification/requests.rs`, `src/verification/cache.rs`,
 `src/verification/mod.rs` and `src/machine/mod.rs`, in matrix-sdk-base's `src/client.rs`, and in
 matrix-sdk's `src/encryption/mod.rs` (each says so at its top); about 580 lines in
-`matrix-sdk-crypto.patch`, ten in `matrix-sdk-base.patch` and 60 in `matrix-sdk.patch`. Not upstream: the fault is reported as
-matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main` of 2026-12-26 still ignores such a
-request.
+`matrix-sdk-crypto.patch`, five in `matrix-sdk-base.patch` and 60 in `matrix-sdk.patch`. Not
+upstream: the fault is reported as matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main`
+of 2026-12-26 still ignores such a request.
 
 Why it is needed: the crypto machine takes a request to verify only from a device whose keys it
 has, and ignored any other ("Could not retrieve the device data for the incoming verification
@@ -548,8 +548,8 @@ What is different now:
   device, ends here with `m.accepted`. The machine looked for the request under our user, and it
   is kept under the one who asked, so it stayed open.
 - A request that has ended here is ignored when it comes by again, for as long as it is
-  remembered: the last eight with one person, and 64 of all but our user together (it was 64 of
-  all, which one stranger could fill; now it takes eight, with a device each). The sync brings a room's
+  remembered: the last eight with one person, and 64 of all but our user together. (It was 64 of
+  all, which one stranger could fill. Now that takes eight of them.) The sync brings a room's
   messages a second time when the room is opened, and the machine, which removes what has ended
   (`garbage_collect`), made a new request of it. If the sender had asked again since, as a
   Smaltino does by itself when an answer could not be read in time, `insert_request` called both
