@@ -4,17 +4,24 @@
 //!
 //! They run like the tests in `lab.rs`, when `SMALTINO_LAB_URL` is set, and need `python3`.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use matrix_sdk::ruma::{
     OwnedUserId, RoomId,
-    events::{AnyMessageLikeEventContent, room::message::RoomMessageEventContent},
+    events::{
+        AnyMessageLikeEventContent, AnyToDeviceEvent, room::message::RoomMessageEventContent,
+    },
+    serde::Raw,
 };
+use matrix_sdk_crypto::CollectStrategy;
 use serde_json::json;
 use smaltino_core::{
-    App, Attachment, CallStatus, CallUpdate, Error, EventBody, IdentityChange, IdentityReset,
-    Membership, NotSent, Outgoing, PackImage, Posting, RoomListHandle, RoomSummary, SendState,
-    StoreConfig, Subscription, TimelineHandle, TimelineItem, Verification,
+    App, Attachment, CallHandle, CallStatus, CallUpdate, Error, EventBody, IdentityChange,
+    IdentityReset, Membership, NotSent, Outgoing, PackImage, Posting, RoomListHandle, RoomSummary,
+    SendState, StoreConfig, Subscription, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -1039,6 +1046,229 @@ async fn a_call_going_on_can_be_left() {
     })
     .await;
     for app in [ugo.app, tamsin.app] {
+        app.logout().await.unwrap();
+    }
+}
+
+/// What goes encrypted straight to devices, as the media key of a call does, goes to those of the
+/// others and not to those of somebody verified whose identity changed; and whoever sends it is
+/// told which did not get it, to try again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_goes_to_devices_leaves_out_whoever_changed() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let tamsin = someone(&store, &lab, &lab, "devtamsin").await;
+    let mut ugo = someone(&store, &lab, &lab, "devugo").await;
+    let mut vera = someone(&store, &lab, &lab, "devvera").await;
+    let both = [ugo.id.to_string(), vera.id.to_string()];
+    let room = (tamsin.app)
+        .create_room(Some("Glaze"), &both, true, None)
+        .await
+        .unwrap();
+    ugo.joins(&room).await;
+    vera.joins(&room).await;
+    let mut at_ugo = ugo.hears_on_devices();
+    let mut at_vera = vera.hears_on_devices();
+
+    let encryption = tamsin.app.client().encryption();
+    for who in [&ugo.id, &vera.id] {
+        encryption.request_user_identity(who).await.unwrap();
+    }
+    tamsin.verifies(&ugo.id).await;
+    // Sends `word` to a device of each of them; who did not get it.
+    let hand_out = async |word: &str| {
+        let mut devices = Vec::new();
+        for who in [&ugo.id, &vera.id] {
+            devices.extend(encryption.get_user_devices(who).await.unwrap().devices());
+        }
+        assert_eq!(devices.len(), 2, "{devices:?}");
+        let content = Raw::new(&json!({ "word": word })).unwrap();
+        let missed = encryption
+            .encrypt_and_send_raw_to_device(
+                devices.iter().collect(),
+                WORD,
+                content.cast_unchecked(),
+                CollectStrategy::AllDevices,
+            )
+            .await
+            .unwrap();
+        missed.into_iter().map(|(who, _)| who).collect::<Vec<_>>()
+    };
+    let nobody: [OwnedUserId; 0] = [];
+    assert_eq!(hand_out("first").await, nobody);
+    wait_for(&mut at_ugo, "the first at ugo", |all| came(all, "first")).await;
+
+    let (_posting_sub, mut posting) = tamsin.told_of_posting(&room);
+    ugo.starts_over().await;
+    held(&mut posting, true).await;
+    assert_eq!(hand_out("second").await, [ugo.id.clone()]);
+    wait_for(&mut at_vera, "the second at vera", |all| {
+        came(all, "second")
+    })
+    .await;
+
+    tamsin
+        .app
+        .withdraw_verification(ugo.id.as_str())
+        .await
+        .unwrap();
+    assert_eq!(hand_out("third").await, nobody);
+    wait_for(&mut at_ugo, "the third at ugo", |all| came(all, "third")).await;
+    assert_eq!(*at_ugo.borrow(), ["first", "third"]);
+    for app in [vera.app, ugo.app, tamsin.app] {
+        app.logout().await.unwrap();
+    }
+}
+
+const WORD: &str = "org.smaltino.lab.word";
+
+fn came(all: &[String], word: &str) -> Option<()> {
+    all.iter().any(|w| w == word).then_some(())
+}
+
+impl Someone {
+    /// The words that come to this device by [`WORD`].
+    fn hears_on_devices(&self) -> watch::Receiver<Vec<String>> {
+        let (on_word, words) = collecting::<String>();
+        let on_word = Arc::new(on_word);
+        (self.app.client()).add_event_handler(move |event: Raw<AnyToDeviceEvent>| {
+            let on_word = on_word.clone();
+            async move {
+                if event.get_field::<String>("type").ok().flatten().as_deref() == Some(WORD) {
+                    let content = event.get_field::<serde_json::Value>("content");
+                    let content = content.unwrap().unwrap();
+                    on_word(content["word"].as_str().unwrap().to_owned());
+                }
+            }
+        });
+        words
+    }
+
+    /// Joins the call of `room`, and is in it.
+    async fn calls(&self, room: &str) -> (CallHandle, watch::Receiver<Vec<CallUpdate>>) {
+        let (on_call, mut heard) = collecting::<CallUpdate>();
+        let call = self.app.join_call(room, on_call).await.unwrap();
+        wait_for(&mut heard, "in the call", |all| {
+            all.iter()
+                .any(|u| {
+                    matches!(
+                        u,
+                        CallUpdate::Status {
+                            status: CallStatus::Joined
+                        }
+                    )
+                })
+                .then_some(())
+        })
+        .await;
+        (call, heard)
+    }
+}
+
+/// How many are in the call, as it was last told.
+fn how_many(all: &[CallUpdate]) -> Option<usize> {
+    all.iter().rev().find_map(|u| match u {
+        CallUpdate::Members { members, .. } => Some(members.len()),
+        _ => None,
+    })
+}
+
+/// How many keys to the media of `whose` have come.
+fn keys_of(all: &[CallUpdate], whose: &OwnedUserId) -> usize {
+    all.iter()
+        .filter(|u| matches!(u, CallUpdate::Key { key } if key.user_id == whose.as_str()))
+        .count()
+}
+
+/// In a call that is going on, a device of the new identity of somebody verified gets no key to
+/// this device's media, whoever else comes in does, and it follows once that is settled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_going_on_gives_a_new_identity_no_key() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let tamsin = someone(&store, &lab, &lab, "keytamsin").await;
+    if !common::offers_calls(&tamsin.app).await {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    let mut ugo = someone(&store, &lab, &lab, "keyugo").await;
+    let mut vera = someone(&store, &lab, &lab, "keyvera").await;
+    let both = [ugo.id.to_string(), vera.id.to_string()];
+    let room = (tamsin.app)
+        .create_room(Some("Wheel"), &both, true, None)
+        .await
+        .unwrap();
+    ugo.joins(&room).await;
+    vera.joins(&room).await;
+    tamsin
+        .app
+        .client()
+        .encryption()
+        .request_user_identity(&ugo.id)
+        .await
+        .unwrap();
+    tamsin.verifies(&ugo.id).await;
+
+    // While all is well he has her key.
+    let (call, mut heard) = tamsin.calls(&room).await;
+    let (ugos, mut ugo_heard) = ugo.calls(&room).await;
+    wait_for(&mut ugo_heard, "her key at ugo", |all| {
+        (keys_of(all, &tamsin.id) > 0).then_some(())
+    })
+    .await;
+    ugos.leave();
+    wait_for(&mut heard, "ugo out of the call", |all| {
+        how_many(all).filter(|n| *n == 1)
+    })
+    .await;
+
+    // He comes back with another identity, and Vera after him: she gets the key, he does not.
+    let (_posting_sub, mut posting) = tamsin.told_of_posting(&room);
+    ugo.starts_over().await;
+    held(&mut posting, true).await;
+    let (ugos, mut ugo_heard) = ugo.calls(&room).await;
+    wait_for(&mut heard, "ugo in the call again", |all| {
+        how_many(all).filter(|n| *n == 2)
+    })
+    .await;
+    let (veras, mut vera_heard) = vera.calls(&room).await;
+    wait_for(&mut vera_heard, "her key at vera", |all| {
+        (keys_of(all, &tamsin.id) > 0).then_some(())
+    })
+    .await;
+    wait_for(&mut ugo_heard, "vera's key at ugo", |all| {
+        (keys_of(all, &vera.id) > 0).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(keys_of(&ugo_heard.borrow(), &tamsin.id), 0);
+    // The call went on for her, and she has his key: he is heard.
+    assert!(
+        !(heard.borrow().iter()).any(|u| matches!(u, CallUpdate::Ended { .. })),
+        "{:?}",
+        heard.borrow()
+    );
+    assert!(keys_of(&heard.borrow(), &ugo.id) > 0);
+
+    // Settled, it follows by itself.
+    tamsin
+        .app
+        .withdraw_verification(ugo.id.as_str())
+        .await
+        .unwrap();
+    wait_within(
+        TIMEOUT * 2,
+        &mut ugo_heard,
+        "her key at ugo after it",
+        |all| (keys_of(all, &tamsin.id) > 0).then_some(()),
+    )
+    .await;
+    for call in [veras, ugos, call] {
+        call.leave();
+    }
+    for app in [vera.app, ugo.app, tamsin.app] {
         app.logout().await.unwrap();
     }
 }

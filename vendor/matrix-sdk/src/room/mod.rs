@@ -176,7 +176,7 @@ pub use self::{
     },
 };
 #[cfg(feature = "e2e-encryption")]
-use crate::encryption::backups::BackupState;
+use crate::encryption::{backups::BackupState, has_changed_since_verified};
 #[cfg(doc)]
 use crate::event_cache::EventCache;
 #[cfg(feature = "experimental-encrypted-state-events")]
@@ -2834,8 +2834,7 @@ impl Room {
                     continue;
                 }
                 if let Some(identity) = olm.get_identity(user, None).await?
-                    && identity.has_verification_violation()
-                    && matches!(&identity, UserIdentity::Other(i) if i.identity_needs_user_approval())
+                    && has_changed_since_verified(&identity)
                 {
                     changed.push(user.to_owned());
                 }

@@ -18,8 +18,9 @@
 // 2026-12-25: no new cross-signing identity where the account shows signs of having had one
 // (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
 // keys of its device, all the requests with a person, and a way in for a verification message
-// that could be read only late. See vendor/README.md and vendor/matrix-sdk.patch in the
-// smaltino repository.
+// that could be read only late; and nothing encrypted goes straight to the devices of somebody
+// verified who has another identity since (`encrypt_and_send_raw_to_device`). See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -2609,6 +2610,11 @@ impl Encryption {
     /// # Returns
     ///
     /// A list of failures. The list of devices that couldn't get the messages.
+    ///
+    /// (smaltino) Among them those of somebody whom the user had verified and who has another
+    /// identity since ([`has_changed_since_verified`]), whatever the strategy: what goes out
+    /// this way, such as the media key of a call, is not for whoever that is until the user has
+    /// settled it. The other devices get it, and the caller can try those again.
     #[cfg(feature = "experimental-send-custom-to-device")]
     pub async fn encrypt_and_send_raw_to_device(
         &self,
@@ -2627,9 +2633,38 @@ impl Encryption {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().expect("Olm machine wasn't started");
 
+        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
+
+        let mut changed: BTreeMap<OwnedUserId, bool> = Default::default();
+        let mut devices = Vec::new();
+        for device in recipient_devices {
+            let user_id = device.user_id();
+            let held_back = match changed.get(user_id) {
+                Some(held_back) => *held_back,
+                None => {
+                    // (Where their keys are being asked for, as when their identity is just
+                    // another: with the answer, for a few seconds.)
+                    let held_back = olm
+                        .get_identity(user_id, Some(Duration::from_secs(5)))
+                        .await?
+                        .is_some_and(|identity| has_changed_since_verified(&identity));
+                    changed.insert(user_id.to_owned(), held_back);
+                    held_back
+                }
+            };
+            if held_back {
+                failures.push((user_id.to_owned(), device.device_id().to_owned()));
+            } else {
+                devices.push(device.deref().clone());
+            }
+        }
+        if devices.is_empty() {
+            return Ok(failures);
+        }
+
         let (requests, withhelds) = olm
             .encrypt_content_for_devices(
-                recipient_devices.into_iter().map(|d| d.deref().clone()).collect(),
+                devices,
                 event_type,
                 &content
                     .deserialize_as::<serde_json::Value>()
@@ -2637,8 +2672,6 @@ impl Encryption {
                 share_strategy,
             )
             .await?;
-
-        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
 
         // Push the withhelds in the failures
         withhelds.iter().for_each(|(d, _)| {
@@ -2679,6 +2712,20 @@ impl Encryption {
 
         Ok(failures)
     }
+}
+
+/// (smaltino) Whether this is the identity of somebody else whom the user had verified, and who
+/// has another one since: neither verified again, nor taken for it by the user, who withdraws
+/// the verification for that. Not where theirs is the identity that was verified, and it is the
+/// user who has another one, which never vouched for them.
+pub(crate) fn has_changed_since_verified(
+    identity: &matrix_sdk_base::crypto::UserIdentity,
+) -> bool {
+    identity.has_verification_violation()
+        && matches!(
+            identity,
+            matrix_sdk_base::crypto::UserIdentity::Other(other) if other.identity_needs_user_approval()
+        )
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

@@ -16,6 +16,11 @@
 //!   whoever sends and from where. What verifies them again goes, as it goes by messages in that
 //!   same room; so does leaving a call and declining one. The send queue keeps what is refused, in
 //!   its place, and the messages behind it.
+//!   And what goes encrypted straight to devices leaves out those of whoever has the other
+//!   identity: the media key of a call, which vermiculatum hands to every device in it. So a call
+//!   that is going on goes on, and whoever comes into it with the new identity hears and sees
+//!   nothing of this device until it is settled; vermiculatum tries again, once a
+//!   minute at least.
 //! - **Here, at the calls that send**, which are refused before anything is queued
 //!   ([`Error::IdentityChanged`]): the box keeps its words, and whoever sent from elsewhere (an
 //!   answer in a notification, Siri, a message shared or forwarded) is told why. And for what is
