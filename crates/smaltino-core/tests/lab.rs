@@ -2013,6 +2013,132 @@ async fn verifying_another_person() {
     .await;
 }
 
+/// Two people ask Nora to verify at once: whoever came second is asked about as soon as the
+/// first is off the screen, and not at all once they called it off. (Until December 2026 the
+/// second request was left out for good, and whoever made it waited for nothing.)
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn who_asks_to_verify_during_another_verification_has_a_turn() {
+    fn asked_by(stage: &Verification) -> Option<String> {
+        match stage {
+            Verification::Requested { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        }
+    }
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let nora_id = register(&lab, &format!("nora{run}"), "turn-secret-1").await;
+    let (nora, _nora_sub, mut nora_rooms) =
+        syncing(&store, &lab, &format!("nora{run}"), "turn-secret-1").await;
+    let (_nora_security_sub, mut nora_security) = security(&nora);
+    wait_for(&mut nora_security, "nora's device trusted", is_trusted).await;
+    let (_nora_stage_sub, mut nora_stage) = verification(&nora);
+
+    // Abe first, then Bea; Nora joins the conversation that each request begins.
+    let mut askers = Vec::new();
+    for name in ["abe", "bea"] {
+        let name = format!("{name}{run}");
+        let id = register(&lab, &name, "turn-secret-1").await;
+        let (app, sub, rooms) = syncing(&store, &lab, &name, "turn-secret-1").await;
+        let (security_sub, mut trust) = security(&app);
+        wait_for(&mut trust, "the asker's device trusted", is_trusted).await;
+        app.request_verification_of_person(nora_id.as_str())
+            .await
+            .unwrap();
+        let dm = wait_for(&mut nora_rooms, "the invitation to nora", |rooms| {
+            rooms
+                .iter()
+                .find(|r| r.membership == Membership::Invited)
+                .map(|r| r.id.clone())
+        })
+        .await;
+        nora.join_room(&dm).await.unwrap();
+        wait_for(&mut nora_rooms, "nora in the conversation", |rooms| {
+            let here = rooms.iter().find(|r| r.id == dm)?;
+            (here.membership == Membership::Joined).then_some(())
+        })
+        .await;
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = nora.open_timeline(&dm, on_items).await.unwrap();
+        wait_for(&mut items, "the request in the conversation", |items| {
+            items
+                .iter()
+                .any(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            body: EventBody::VerificationRequest,
+                            ..
+                        }
+                    )
+                })
+                .then_some(())
+        })
+        .await;
+        askers.push((app, id, (sub, rooms, security_sub, timeline)));
+    }
+    let [(abe, abe_id, _abe_kept), (bea, bea_id, _bea_kept)] = &askers[..] else {
+        unreachable!("two of them")
+    };
+    let first = wait_for(&mut nora_stage, "the first request at nora's", asked_by).await;
+    assert_eq!(first, abe_id.as_str());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        asked_by(&nora_stage.borrow()).as_deref(),
+        Some(abe_id.as_str()),
+        "abe's request stays on screen"
+    );
+
+    // No to Abe: then Bea's is there, and goes on as any other.
+    let (_bea_stage_sub, mut bea_stage) = verification(bea);
+    nora.end_verification().await;
+    wait_for(&mut nora_stage, "bea's request at nora's", |stage| {
+        (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(())
+    })
+    .await;
+    let (on_nora, on_bea) = accept_until_comparing(&nora, &mut nora_stage, &mut bea_stage).await;
+    assert_eq!(on_nora, on_bea);
+    nora.confirm_verification().await.unwrap();
+    bea.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut nora_stage, "done at nora's"),
+        (&mut bea_stage, "done at bea's"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    nora.end_verification().await;
+    bea.end_verification().await;
+    abe.end_verification().await;
+
+    // The other way about, and Abe thinks better of it while he waits: nobody is asked about.
+    bea.request_verification_of_person(nora_id.as_str())
+        .await
+        .unwrap();
+    wait_for(&mut nora_stage, "bea's second request at nora's", |stage| {
+        (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(())
+    })
+    .await;
+    abe.request_verification_of_person(nora_id.as_str())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    abe.end_verification().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    nora.end_verification().await;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*nora_stage.borrow(), Verification::Idle);
+    }
+}
+
 /// Asked to verify, someone gets the request in the direct chat with them, and the SDK asks
 /// them back into it first if they had left. That is the SDK's own doing, not the user's,
 /// and it hands over none of the conversation's history: before matrix-sdk 0.20.1 it did,
