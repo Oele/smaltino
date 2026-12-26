@@ -3213,6 +3213,8 @@ pub struct TimelineHandle {
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
+    /// What has the files of a deleted message deleted (`deleted_files.rs`).
+    pub(crate) deleted_files: Arc<crate::deleted_files::DeletedFiles>,
     /// Asked when the interface wants the whole list again (`resend`).
     resend: Arc<Resend>,
     _updates: Subscription,
@@ -3519,6 +3521,7 @@ impl App {
             pausing: self.pausing.clone(),
             privacy: self.presenting.chosen.clone(),
             turn,
+            deleted_files: self.deleting_files.files.clone(),
             _updates: updates,
         })
     }
@@ -4873,7 +4876,8 @@ impl TimelineHandle {
     }
 
     /// Deletes a message for everyone, with what it was corrected to (`deleted_whole.rs`).
-    /// What remains is a note that a message was deleted.
+    /// What remains is a note that a message was deleted. The files of one's own go from the
+    /// homeserver after it, where that can delete them (`deleted_files.rs`).
     /// One that was not sent yet is only taken away here.
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.delete_with_reason(id, None).await
@@ -4891,7 +4895,7 @@ impl TimelineHandle {
         if let Some(sent) = item.event_id() {
             self.delete_whole(&item, sent, reason).await?;
         } else {
-            self.timeline().redact(&item.identifier(), reason).await?;
+            self.take_back(&item).await?;
         }
         // The SDK stops a room's sending when the server refuses a message, and starts it
         // again (`resume_sending_after_failures`, app.rs) only where trying again can mend

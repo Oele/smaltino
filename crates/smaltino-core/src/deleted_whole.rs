@@ -27,9 +27,15 @@ use matrix_sdk::{
     },
     timeout::timeout,
 };
-use matrix_sdk_ui::timeline::{EventTimelineItem, MsgLikeKind, SendTarget, TimelineItemContent};
+use matrix_sdk_ui::timeline::{
+    EventTimelineItem, MsgLikeKind, SendTarget, TimelineEventItemId, TimelineItemContent,
+};
 
-use crate::{Result, timeline::TimelineHandle};
+use crate::{
+    Result,
+    deleted_files::{Begun, files_of_message},
+    timeline::TimelineHandle,
+};
 
 /// How long the server is waited for: the message itself goes only after its answer, as some
 /// servers (Synapse) tell of no corrections any more once a message is deleted.
@@ -57,7 +63,11 @@ impl TimelineHandle {
             tracing::warn!("a correction on its way could not be held back: {e}");
         }
         let room = timeline.room();
-        let corrections = corrections(room, item, id).await;
+        let events = corrections(room, item, id).await;
+        let corrections = ids(&events, item.sender());
+        // What it was sent for goes after it (kept before the deletion is queued, as the app
+        // can end at any moment).
+        let _begun = self.note_files(room, item, id, events, &corrections).await;
         // (Not behind what waits in the room's queue for a changed identity to be settled, which
         // a deletion does not wait for: `held.rs`.)
         let past_the_queue = !room.members_with_changed_identities().await?.is_empty();
@@ -88,11 +98,55 @@ impl TimelineHandle {
         }
         Ok(())
     }
+
+    /// Takes back a message that was not sent yet. Where its files went up already, and it was
+    /// the message that was refused, they are of nothing now, and go too.
+    pub(crate) async fn take_back(&self, item: &EventTimelineItem) -> Result<()> {
+        let timeline = self.timeline();
+        let room = timeline.room();
+        timeline.redact(&item.identifier(), None).await?;
+        if let TimelineEventItemId::TransactionId(unsent) = item.identifier() {
+            let files = files_of_message(&room.client(), item, &[]);
+            self.deleted_files
+                .of_an_unsent(room.room_id(), unsent, files)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Has the files of the message `id` deleted, those of its `corrections` among `events` too,
+    /// once all of it is gone: what is given back is let go of when that is under way.
+    async fn note_files(
+        &self,
+        room: &Room,
+        item: &EventTimelineItem,
+        id: &EventId,
+        mut events: Vec<TimelineEvent>,
+        corrections: &[OwnedEventId],
+    ) -> Option<Begun> {
+        events.retain(|event| {
+            event
+                .event_id()
+                .is_some_and(|id| corrections.iter().any(|c| c == id))
+        });
+        // (The conversation does not hold a message as it was sent until the server gives it
+        // back.)
+        if let Ok((cache, _kept)) = crate::rooms::event_cache(room).await
+            && let Ok(Some(held)) = cache.find_event(id).await
+        {
+            events.push(held);
+        }
+        let files = files_of_message(&room.client(), item, &events);
+        let all = std::iter::once(id.to_owned()).chain(corrections.iter().cloned());
+        self.deleted_files
+            .of_a_message(room.room_id(), all.collect(), files)
+            .await
+    }
 }
 
-/// The corrections of the message `id` by whoever sent it: those this device holds, and, where
-/// there is a sign that it was ever corrected, those the server knows of.
-async fn corrections(room: &Room, item: &EventTimelineItem, id: &EventId) -> Vec<OwnedEventId> {
+/// The corrections of the message `id`: those this device holds, and, where there is a sign that
+/// it was ever corrected, those the server knows of. ([`ids`] picks those that count.)
+async fn corrections(room: &Room, item: &EventTimelineItem, id: &EventId) -> Vec<TimelineEvent> {
     let mut found = Vec::new();
     match crate::rooms::event_cache(room).await {
         Ok((cache, _kept)) => {
@@ -111,7 +165,7 @@ async fn corrections(room: &Room, item: &EventTimelineItem, id: &EventId) -> Vec
             Err(_) => tracing::warn!("the server did not say in time how it was corrected"),
         }
     }
-    ids(&found, item.sender())
+    found
 }
 
 /// The IDs of those events that `sender` sent and that are still whole, each once.

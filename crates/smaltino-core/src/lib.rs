@@ -28,6 +28,7 @@ mod call_unheard;
 mod calls;
 mod commands;
 mod dates;
+mod deleted_files;
 mod deleted_whole;
 mod details;
 mod devices;

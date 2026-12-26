@@ -808,35 +808,11 @@ impl App {
     }
 
     /// Whether the homeserver takes the unstable feature `flag` (one of the search's
-    /// extensions): it says so among its unstable features. Not knowing is no. The SDK
-    /// keeps the server's answer for a day; when that says no, the server is asked again,
-    /// once while the app runs, so that a server that has just learned it is believed after
-    /// a reload rather than a day later.
+    /// extensions). Not knowing is no.
     async fn server_takes(&self, flag: &str) -> bool {
-        let takes = |features: &std::collections::BTreeSet<matrix_sdk::ruma::api::FeatureFlag>| {
-            features.contains(&matrix_sdk::ruma::api::FeatureFlag::from(flag))
-        };
-        if self
-            .client
-            .unstable_features()
+        server_takes(&self.client, &self.versions_asked_again, flag)
             .await
-            .is_ok_and(|f| takes(&f))
-        {
-            return true;
-        }
-        if self
-            .versions_asked_again
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            return false;
-        }
-        if self.client.reset_supported_versions().await.is_err() {
-            return false;
-        }
-        self.client
-            .unstable_features()
-            .await
-            .is_ok_and(|f| takes(&f))
+            .unwrap_or(false)
     }
 
     /// Asks the homeserver for the messages in `rooms` that say `text` and pass `filter`,
@@ -1087,6 +1063,26 @@ pub(crate) async fn server_can_read(room: &Room) -> bool {
         room.latest_encryption_state().await,
         Ok(EncryptionState::NotEncrypted)
     )
+}
+
+/// Whether the homeserver takes the unstable feature `flag`: it says so among its unstable
+/// features. The SDK keeps the server's answer for a day; when that says no, the server is
+/// asked again, once while the app runs (`asked_again`), so that a server that has just learned
+/// it is believed after a reload rather than a day later. An error where it did not say.
+pub(crate) async fn server_takes(
+    client: &matrix_sdk::Client,
+    asked_again: &std::sync::atomic::AtomicBool,
+    flag: &str,
+) -> Result<bool> {
+    let flag = matrix_sdk::ruma::api::FeatureFlag::from(flag);
+    if client.unstable_features().await?.contains(&flag) {
+        return Ok(true);
+    }
+    if asked_again.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
+    }
+    client.reset_supported_versions().await?;
+    Ok(client.unstable_features().await?.contains(&flag))
 }
 
 /// Every event of a room that this device has stored, in no particular order.

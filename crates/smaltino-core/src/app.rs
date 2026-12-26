@@ -22,6 +22,7 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 use crate::{
     Callback, Error, Result, Session, SessionKeeper, Subscription,
     announcements::Announcer,
+    deleted_files::DeletingFiles,
     devices::DevicesChanged,
     full_rooms::FullRooms,
     ignored::Ignored,
@@ -29,6 +30,7 @@ use crate::{
     parental::Guard,
     pause::Pausing,
     renewals::{self, Shared},
+    restricted::Restrictions,
     rings::Ringer,
     session_end::{self, SessionEnd},
     verification::Verifier,
@@ -215,10 +217,12 @@ pub struct App {
     /// Whether the server's `/versions` was asked again, past the SDK's day-long cache, for
     /// the search's extension (`search.rs`).
     pub(crate) versions_asked_again: std::sync::atomic::AtomicBool,
+    /// The files of deleted messages that the server is still to delete (`deleted_files.rs`).
+    pub(crate) deleting_files: DeletingFiles,
     /// Where the app stands between awake and paused (`pause.rs`).
     pub(crate) pausing: Arc<Pausing>,
     /// Whether the server's admin locked or suspended the account (`restricted.rs`).
-    pub(crate) restrictions: crate::restricted::Restrictions,
+    pub(crate) restrictions: Restrictions,
     _restrictions: Subscription,
     /// Whose turn it is to send, in each room with a conversation open (`turns.rs`).
     pub(crate) turns: crate::turns::Turns,
@@ -710,10 +714,10 @@ impl App {
         own_lists.follow(&client);
         let account_data_seen = crate::sources::note_account_data(&client);
         let (statuses_unset, statuses_unset_task) = crate::status::Unset::watch(&client);
-        let (restrictions, restrictions_task) =
-            crate::restricted::Restrictions::watch(&client).await;
+        let (restrictions, restrictions_task) = Restrictions::watch(&client).await;
         Ok(Self {
             invitations: crate::invites::Invitations::load(&client).await,
+            deleting_files: DeletingFiles::begin(&client, &sync, &pausing, &ended).await,
             client,
             sync,
             session,
