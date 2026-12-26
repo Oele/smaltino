@@ -11,10 +11,17 @@
 //! creators of a room of a newer kind stand above every level. Reactions go out as
 //! `m.reaction` in every room (the SDK does not encrypt them), and have their own answer.
 //!
+//! Nor may they where somebody they had verified has another identity since, until they have
+//! settled that (`held.rs`), whatever the power levels say.
+//!
 //! The answer is said again whenever the room's power levels change, the user's own level
-//! among them, and when the room is encrypted (which changes the kind of event).
+//! among them, when the room is encrypted (which changes the kind of event), and when somebody's
+//! identity changes or that is settled.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use matrix_sdk::{
     Room,
@@ -29,7 +36,7 @@ use matrix_sdk::{
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::{App, Callback, Result, Subscription};
+use crate::{App, Callback, IdentityChange, Result, Subscription, identities::follow};
 
 /// What the user may add to a room's conversation, by the room's power levels.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -41,6 +48,10 @@ pub struct Posting {
     pub may_post: bool,
     /// Whether the user may react to messages here.
     pub may_react: bool,
+    /// Whether it is somebody's changed identity that holds back what is sent (`held.rs`), and
+    /// neither is possible for that: in the box's place is what happened, and the ways to settle
+    /// it ([`crate::IdentityChange::holds_back`]).
+    pub held_back: bool,
 }
 
 /// The kind of event a message to a room goes out as.
@@ -57,11 +68,27 @@ pub(crate) fn posting_of(levels: &RoomPowerLevels, user: &UserId, encrypted: boo
     Posting {
         may_post: levels.user_can_send_message(user, message_type(encrypted)),
         may_react: levels.user_can_send_message(user, MessageLikeEventType::Reaction),
+        held_back: false,
     }
 }
 
-/// What the user may add to the room, as this device knows its state. Power levels that
-/// are not known yet are the default ones, where everyone may write.
+impl Posting {
+    /// The same, where somebody's changed identity holds back what is sent, if it does.
+    fn unless(self, held_back: bool) -> Self {
+        if held_back {
+            Self {
+                may_post: false,
+                may_react: false,
+                held_back,
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// What the user may add to the room by its power levels, as this device knows its state. Those
+/// that are not known yet are the default ones, where everyone may write.
 async fn posting_in(room: &Room) -> Posting {
     let levels = room.power_levels_or_default().await;
     posting_of(
@@ -74,12 +101,14 @@ async fn posting_in(room: &Room) -> Posting {
 impl App {
     /// What the user may add to a room's conversation now.
     pub async fn posting(&self, room_id: &str) -> Result<Posting> {
-        Ok(posting_in(&self.room(room_id)?).await)
+        let room = self.room(room_id)?;
+        let held_back = !room.members_with_changed_identities().await?.is_empty();
+        Ok(posting_in(&room).await.unless(held_back))
     }
 
     /// Calls `on_update` with what the user may add to a room's conversation, now and
     /// whenever that changes: when the room's power levels change, the user's own level
-    /// among them, or the room is encrypted.
+    /// among them, the room is encrypted, or somebody's identity changes that holds it back.
     pub fn subscribe_posting(
         &self,
         room_id: &str,
@@ -99,10 +128,30 @@ impl App {
                         async {}
                     }
                 }));
+            // Whose identity changed, as the notice in the room follows it.
+            let held_back = Arc::new(AtomicBool::new(
+                room.members_with_changed_identities()
+                    .await
+                    .is_ok_and(|changed| !changed.is_empty()),
+            ));
+            let _identities = Subscription::spawn({
+                let (room, changed, held_back) = (room.clone(), changed.clone(), held_back.clone());
+                let told: Callback<Vec<IdentityChange>> = Box::new(move |identities| {
+                    held_back.store(identities.iter().any(|i| i.holds_back), Ordering::SeqCst);
+                    changed.notify_one();
+                });
+                async move {
+                    if let Err(e) = follow(&room, true, &told).await {
+                        tracing::warn!("identities in {} not followed: {e}", room.room_id());
+                    }
+                }
+            });
             let mut info = room.subscribe_info();
             let mut last = None;
             loop {
-                let now = posting_in(&room).await;
+                let now = posting_in(&room)
+                    .await
+                    .unless(held_back.load(Ordering::SeqCst));
                 if last != Some(now) {
                     last = Some(now);
                     on_update(now);
@@ -142,6 +191,7 @@ mod tests {
     const BOTH: Posting = Posting {
         may_post: true,
         may_react: true,
+        held_back: false,
     };
 
     #[test]
@@ -157,7 +207,8 @@ mod tests {
                 posting_of(&all, member, encrypted),
                 Posting {
                     may_post: false,
-                    may_react: false
+                    may_react: false,
+                    held_back: false,
                 }
             );
             assert_eq!(posting_of(&all, moderator, encrypted), BOTH);
@@ -172,7 +223,8 @@ mod tests {
             posting_of(&plain, member, false),
             Posting {
                 may_post: false,
-                may_react: true
+                may_react: true,
+                held_back: false,
             }
         );
         assert_eq!(posting_of(&plain, member, true), BOTH);
@@ -187,7 +239,8 @@ mod tests {
             posting_of(&sealed, member, true),
             Posting {
                 may_post: false,
-                may_react: true
+                may_react: true,
+                held_back: false,
             }
         );
         assert_eq!(posting_of(&sealed, moderator, true), BOTH);
@@ -201,7 +254,8 @@ mod tests {
             posting_of(&open, member, true),
             Posting {
                 may_post: false,
-                may_react: true
+                may_react: true,
+                held_back: false,
             }
         );
     }
@@ -218,5 +272,21 @@ mod tests {
         // A member at -1 where writing takes 0: muted.
         let muted = levels(&serde_json::json!({ "users": { "@member:lab": -1 } }));
         assert!(!posting_of(&muted, member, false).may_post);
+    }
+    #[test]
+    fn a_changed_identity_holds_back_both_whatever_the_levels_say() {
+        let nothing = Posting {
+            may_post: false,
+            may_react: false,
+            held_back: true,
+        };
+        assert_eq!(BOTH.unless(false), BOTH);
+        assert_eq!(BOTH.unless(true), nothing);
+        let muted = Posting {
+            may_post: false,
+            ..BOTH
+        };
+        assert_eq!(muted.unless(false), muted);
+        assert_eq!(muted.unless(true), nothing);
     }
 }

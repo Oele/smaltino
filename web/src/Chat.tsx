@@ -446,16 +446,23 @@ function Conversations({
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
   useListMotion(roomsNav);
-  // The sections that are folded away under their headings, kept in this browser.
+  // The sections that are folded away under their headings, kept in this browser; but for the
+  // invitations, which stand open until the user folds them and again once a new one comes: the
+  // core says so (invites.rs).
   const [folded, setFolded] = useState<string[]>(() => {
     try {
-      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '["Invites","Low priority"]');
+      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '["Low priority"]');
       return Array.isArray(kept) ? kept.filter((t): t is string => typeof t === "string") : [];
     } catch {
       return [];
     }
   });
-  function fold(title: string) {
+  function fold(title: string, closed: boolean) {
+    if (title === INVITES) {
+      // (Where it cannot be kept it holds as long as the core runs.)
+      client.foldInvitations(!closed).catch((e) => console.warn("the invitations' fold was not kept", e));
+      return;
+    }
     const now = folded.includes(title) ? folded.filter((t) => t !== title) : [...folded, title];
     setFolded(now);
     try {
@@ -1096,7 +1103,7 @@ function Conversations({
               // a room is being looked for by name, which is then nowhere to be seen.
               const plain = title === CONVERSATIONS;
               const foldable = !plain && unfiltered && !narrowed;
-              const closed = foldable && folded.includes(title);
+              const closed = foldable && (title === INVITES ? visible?.invitations_folded === true : folded.includes(title));
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
                 // (An id holds no spaces: a label names its ids with spaces between.)
@@ -1110,7 +1117,7 @@ function Conversations({
                     title={SECTION_NAMES[title] ?? title}
                     count={closed ? shown.length : undefined}
                     expanded={!closed}
-                    onFold={foldable ? () => fold(title) : undefined}
+                    onFold={foldable ? () => fold(title, closed) : undefined}
                     badge={closed && title !== INVITES && unread > 0 ? <UnreadBadge unread={unread} section /> : undefined}
                   />}
                   {!closed && (
@@ -1639,7 +1646,7 @@ const ONE_LIST: ConversationSection[] = [
   { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
 ];
 
-/** Where the sections that are folded away are kept, in this browser. */
+/** Where the sections that are folded away are kept, in this browser (not the invitations: `fold`). */
 const FOLDED_KEY = "smaltino.rooms-folded";
 
 const SECTION_NAMES: Record<string, string> = {

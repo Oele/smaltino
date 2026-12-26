@@ -9,4 +9,9 @@ export type RoomList = { rooms: Array<RoomSummary>,
  * Whether there are more rooms than these; [`RoomListHandle::show_more`] adds the
  * next ones.
  */
-has_more: boolean, };
+has_more: boolean, 
+/**
+ * Whether the invitations among them are folded away under their heading: only where the
+ * user did that ([`App::fold_invitations`]) and no new one came since.
+ */
+invitations_folded: boolean, };

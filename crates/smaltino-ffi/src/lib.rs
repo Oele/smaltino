@@ -1724,6 +1724,12 @@ impl Client {
         in_runtime(async move { Ok(self.app.leave_room(&room_id).await?) }).await
     }
 
+    /// Folds the invitations in the list away, or opens them again: [`RoomList`] says so, and
+    /// has them open again once a new one comes.
+    pub async fn fold_invitations(self: Arc<Self>, folded: bool) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.fold_invitations(folded).await?) }).await
+    }
+
     pub async fn invite(
         self: Arc<Self>,
         room_id: String,

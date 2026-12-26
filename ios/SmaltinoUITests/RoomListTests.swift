@@ -58,9 +58,7 @@ final class RoomListTests: RoomListTest {
         // Three invitations, under a heading of their own. Two are accepted: a
         // conversation of two, and a room.
         XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 60))
-        XCTAssertFalse(app.buttons["accept \(wheel)"].exists, "invitations start compact")
-        expandSection("Invites")
-        XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel)")
+        XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel), in sight by itself")
         XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 30), "the invitations' heading")
         shot("invites")
         tap(app.buttons["accept \(wheel)"], until: message("the wheel is free"), "the room, joined")
@@ -151,6 +149,14 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(room.waitForExistence(timeout: 60), "the list after a restart")
         XCTAssertTrue(person.exists)
         XCTAssertFalse(app.buttons["accept \(kiln)"].exists, "invitations stay folded")
+        // Another one comes: they stand open again, with both.
+        let clay = "Clay \(run)"
+        _ = try await bo.createRoom(named: clay, invite: [myId])
+        XCTAssertTrue(app.buttons["accept \(clay)"].waitForExistence(timeout: 60), "the new one, in sight by itself")
+        XCTAssertTrue(app.buttons["accept \(kiln)"].exists, "with the one from before")
+        shot("invites-open-again")
+        element("section-Invites").tap()
+        XCTAssertTrue(app.buttons["accept \(clay)"].waitForNonExistence(timeout: 30))
         expandSection("Invites")
         XCTAssertTrue(app.buttons["accept \(kiln)"].waitForExistence(timeout: 30))
     }

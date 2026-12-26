@@ -73,13 +73,17 @@ final class SafetyTests: AppTest {
         XCTAssertFalse(app.buttons["rules-agree"].exists, "the rules not asked again")
     }
 
-    /// Not agreed to: the way back is signing out, to the form.
+    /// Not agreed to: the way back is signing out, asked first, to the form.
     func testTheCommunityRulesCanBeLeftBySigningOut() async throws {
         let lab = try Lab()
         let me = "bea\(Lab.run)"
         try await lab.register(me, "bea-secret-1", agreed: false)
         signInToRules(lab, me, "bea-secret-1")
         app.buttons["rules-sign-out"].tap()
+        let asked = app.alerts["Sign out?"]
+        XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question")
+        XCTAssertTrue(asked.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "signing out of @\(me):")).firstMatch.exists, "of which account")
+        asked.buttons["rules-sign-out-confirm"].firstMatch.tap()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form")
         XCTAssertFalse(app.buttons["start"].exists, "no rooms")
     }

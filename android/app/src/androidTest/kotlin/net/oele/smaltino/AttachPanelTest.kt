@@ -54,7 +54,6 @@ class AttachPanelTest : PanelTest() {
     /** Each round button does what its menu item did, and puts the panel away. */
     @Test
     fun dEachButtonDoesWhatItsMenuItemDid() {
-        noPhotoQuestion()
         grant(Manifest.permission.CAMERA)
         inARoom("Kiln")
 
@@ -166,7 +165,6 @@ class AttachPanelTest : PanelTest() {
 
     @Test
     fun dbAnAnswerCanAttachFilesPollsAndPlacesInItsRoomOrThread() {
-        noPhotoQuestion()
         grant(Manifest.permission.ACCESS_FINE_LOCATION)
         val ben = register("ben$run", "ben-secret-1")
         val room = inARoom("Kiln", listOf(ben))
@@ -338,7 +336,6 @@ class AttachPanelTest : PanelTest() {
     /** The panel goes with the back key, a swipe down, and a touch beside it. */
     @Test
     fun eThePanelGoesWithBackASwipeOrATouchBesideIt() {
-        noPhotoQuestion()
         inARoom("Kiln")
         openPanel()
         back()
@@ -363,7 +360,6 @@ class AttachPanelTest : PanelTest() {
      */
     @Test
     fun fThePanelLeavesNoSliverToTouchAtTheEdge() {
-        noPhotoQuestion()
         inARoom("Kiln")
         val shown = { app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isNotEmpty() }
         try {

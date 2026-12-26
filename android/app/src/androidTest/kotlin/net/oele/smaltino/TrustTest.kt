@@ -276,6 +276,34 @@ class TrustTest : AppTest() {
     }
 
     /**
+     * Signing out is always asked first, also where nothing can be lost: a short question with the
+     * account's name. "Cancel" and "back" keep the session, "Sign out" signs out.
+     */
+    @Test
+    fun signingOutIsAskedFirstWhereNothingCanBeLost() {
+        val nell = register("nell$run", "nell-secret-1")
+        signIn("nell$run", "nell-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        askToSignOut()
+        waitFor("the question", hasTestTag("sign-out-question"))
+        app.onNodeWithText(t("Sign out?")).assertExists()
+        app.onNodeWithText(t("You are signing out of {account} on this device.", "account" to nell)).assertExists()
+        themedShots("signout-nothing-lost")
+        app.onNodeWithTag("sign-out-cancel").performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("sign-out-question")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("sign-out").performScrollTo().performClick()
+        waitFor("the question again", hasTestTag("sign-out-question"))
+        back()
+        waitUntil("the question gone again") { app.onAllNodes(hasTestTag("sign-out-question")).fetchSemanticsNodes().isEmpty() }
+        assertTrue(account.stage.value is Stage.SignedIn)
+        app.onNodeWithTag("sign-out").performScrollTo().performClick()
+        waitFor("the way out", hasTestTag("sign-out-confirm"))
+        app.onNodeWithTag("sign-out-confirm").performClick()
+        waitFor("the sign-in form", hasText(t("Sign in")))
+        assertTrue(account.stage.value is Stage.SignedOut)
+    }
+
+    /**
      * Signing out asks first what it would cost, as on the web and iOS. The account's only
      * device without recovery: the messages are lost for good, unless recovery is set up
      * first, which leads back to the question. With a recovery key: whether the user has it,

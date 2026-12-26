@@ -60,6 +60,11 @@
    Rust SDK crates and `ruma-client-api` with local copies of their published sources.
    The [vendor notes](../vendor/README.md) list their versions, explain each local
    patch and describe when it can be removed.
+8. **What may not leave is refused where everything leaves.** That nothing goes to someone the
+   user had verified and whose identity changed since (`held.rs`) holds in the core and, for
+   what goes through the SDK's queue, in our copy of the SDK: a new way of sending asks
+   `refuse_where_held` (or the SDK does), whatever the interface shows. The interfaces say what
+   happened (`IdentityChange.holds_back`, `Posting.held_back`, `NotSent::IdentityChanged`).
 
 ## Testing
 

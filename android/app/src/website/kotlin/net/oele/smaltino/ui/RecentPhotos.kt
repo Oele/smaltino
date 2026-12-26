@@ -79,9 +79,10 @@ import java.io.IOException
  * selects one, several may be, and "Add N" lays them ready with the message as the system's
  * picker does. Drawn up, the strip becomes a grid. As on iOS.
  *
- * The photos need Android's permission, asked for the first time the panel opens and never
- * at the start. Refused, a tile in the strip's place asks again, or opens the app's page in
- * Android's settings once Android will not ask any more. With some photos allowed (Android
+ * The photos need Android's permission, which only a touch on the tile in the strip's place
+ * asks for ("Show recent photos here"): the panel opens at once with all its ways, as most of
+ * them need none (chosen on 26 December 2026; before, its first opening asked). Once Android will
+ * not ask any more, the tile opens the app's page in its settings. With some photos allowed (Android
  * 14), those are shown with a tile to choose more. Nothing leaves the device unless it is
  * picked and sent. (Google Play's build picks them in Android's own picker: PickedPhotos.kt.)
  */
@@ -126,7 +127,7 @@ object RecentMedia {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** Whether Android was asked once already: the panel asks by itself only the first time. */
+    /** Whether Android was asked once already: only then can it be that it asks no more. */
     fun asked(context: Context): Boolean = prefs(context).getBoolean(ASKED, false)
 
     fun markAsked(context: Context) {
@@ -245,10 +246,6 @@ object RecentPhotos : PanelPhotos {
             RecentMedia.markAsked(context)
             part.answering = true
             asking.launch(RecentMedia.permissions())
-        }
-        // Asked the first time the panel opens for a message or reply, never before.
-        LaunchedEffect(part) {
-            if (canAttach && part.access == PhotoAccess.NONE && !RecentMedia.asked(context)) part.ask()
         }
         // Back from Android's settings, or from its question: what is allowed now.
         LifecycleResumeEffect(part) {

@@ -52,6 +52,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.performTextReplacement
+import net.oele.smaltino.core.EventBody
 
 /**
  * The head of a room's info, as Element X has it: round buttons under the room's name (Mute
@@ -371,11 +374,12 @@ class RoomHeadTest : AppTest() {
         ).kept()
         waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
         val talk = runBlocking { jan.startDirectChat(ida) }
+        val atJan = AtomicReference<List<TimelineItem>>(emptyList())
         val looking = runBlocking {
             jan.openTimeline(
                 talk,
                 object : TimelineListener {
-                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                    override fun onUpdate(items: List<TimelineItem>) = atJan.set(items)
                 },
             )
         }.kept()
@@ -425,10 +429,16 @@ class RoomHeadTest : AppTest() {
         waitFor("a check beside his name in the bar", hasTestTag("room-title") and hasContentDescription(t("Verified")))
         shot("verified-in-the-bar")
 
-        // He starts over with a new identity: what is said of that above the box offers to verify
-        // him again, and goes with it.
+        // He starts over with a new identity: what is said of that takes the place of the box, with
+        // what was being written kept behind it, offers to verify him again, and goes with it.
+        app.onNodeWithTag("composer").performTextReplacement("half a thought")
         runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
         waitFor("the notice", hasText(t("{name}'s identity has changed since you verified them.", "name" to "jan$run"), substring = true))
+        waitFor("that nothing is sent until then", hasTestTag("identity-notice") and
+            (hasText(t("Until you verify them again or withdraw the verification, nothing is sent here."), substring = true) or
+                hasAnyDescendant(hasText(t("Until you verify them again or withdraw the verification, nothing is sent here."), substring = true))))
+        waitUntil("no box to write in") { app.onAllNodesWithTag("composer").fetchSemanticsNodes().isEmpty() }
+        waitFor("the way to withdraw it", hasText(t("Withdraw verification")))
         waitUntil("no check any more") { app.onAllNodes(hasTestTag("room-title") and hasContentDescription(t("Verified"))).fetchSemanticsNodes().isEmpty() }
         shot("identity-notice-verified")
         // Said in the info too, whose row asks to verify him again, and on the page about him.
@@ -455,6 +465,11 @@ class RoomHeadTest : AppTest() {
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
         waitFor("the check again", hasTestTag("room-title") and hasContentDescription(t("Verified")))
         waitUntil("the notice gone") { app.onAllNodesWithTag("identity-notice").fetchSemanticsNodes().isEmpty() }
+        waitFor("the box again, with what was being written", hasTestTag("composer") and hasText("half a thought"))
+        send()
+        waitUntil("it at jan") {
+            atJan.get().any { ((it as? TimelineItem.Event)?.body as? EventBody.Text)?.text == "half a thought" }
+        }
 
         // In the list his words without his name before them, which the row has already, and the
         // letter of his picture in his own colour, as by his messages.

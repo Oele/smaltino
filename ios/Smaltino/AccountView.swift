@@ -112,10 +112,11 @@ struct AccountView: View {
                     securing = false
                 } : nil, startOver: $startingOver)
             }
-            // What signing out would cost, asked as on Android and the web: the two warnings
-            // as alerts, the recovery key on a sheet of its own (SignOutKeySheet).
-            .alert(question == .lastDevice ? t("Sign out without recovery?") : t("Sign out?"),
-                   isPresented: Binding(get: { question == .lastDevice || question == .otherDevices },
+            // Asked before signing out, always, as on Android and the web: with what it would cost
+            // where messages can be lost, as an alert, or the recovery key on a sheet of its own
+            // (SignOutKeySheet).
+            .alert(signOutTitle(question),
+                   isPresented: Binding(get: { question != nil && question != .keyNeeded },
                                         set: { if !$0, question != .keyNeeded { question = nil } })) {
                 if question == .lastDevice {
                     Button(t("Set up recovery")) {
@@ -130,9 +131,7 @@ struct AccountView: View {
                 }
                 Button(t("Cancel"), role: .cancel) {}.accessibilityIdentifier("sign-out-cancel")
             } message: {
-                Text(question == .lastDevice
-                     ? t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
-                     : t("There is no recovery key, so your encrypted messages stay readable on your other devices only."))
+                Text(signOutMessage(question, session))
             }
             .sheet(isPresented: Binding(get: { question == .keyNeeded }, set: { if !$0 { question = nil } })) {
                 SignOutKeySheet(session: session, cancel: { question = nil }, signOut: signOut)
@@ -145,13 +144,12 @@ struct AccountView: View {
         }
     }
 
-    /// Asks first what signing out would cost; with nothing to lose, signs out at once.
+    /// Asks first, with what signing out would cost.
     private func askToSignOut() {
         weighing = true
         Task {
-            let risk = await session.client.signOutRisk()
+            question = await session.client.signOutRisk()
             weighing = false
-            if risk == .nothingEncrypted { signOut() } else { question = risk }
         }
     }
 
@@ -465,6 +463,27 @@ private struct NameSheet: View {
     }
 }
 
+/// The title of what is asked before signing out, always (chosen on 26 December 2026) and once;
+/// under it `signOutMessage`.
+func signOutTitle(_ risk: SignOutRisk?) -> String {
+    switch risk {
+    case .lastDevice: t("Sign out without recovery?")
+    case .keyNeeded: t("Do you have your recovery key?")
+    default: t("Sign out?")
+    }
+}
+
+/// What signing out would cost, in the words of Android and the web; where nothing can be lost,
+/// only of which account.
+@MainActor func signOutMessage(_ risk: SignOutRisk?, _ session: Session) -> String {
+    switch risk {
+    case .lastDevice: t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
+    case .otherDevices: t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
+    case .keyNeeded: t("You need it to read your encrypted messages when you sign in again.")
+    default: t("You are signing out of {account} on this device.", ["account": session.userId])
+    }
+}
+
 /// Whether the user has the recovery key, asked before signing out where the account has
 /// one, as Android and the web ask it: the key can be typed in and checked right here (by
 /// the core, which does not use it), and signing out is the sheet's main action.
@@ -485,11 +504,11 @@ private struct SignOutKeySheet: View {
             Form {
                 Group {
                     Section {
-                        Text(t("Do you have your recovery key?"))
+                        Text(signOutTitle(.keyNeeded))
                             .font(.titleMedium)
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityIdentifier("sign-out-key-question")
-                        Text(t("You need it to read your encrypted messages when you sign in again."))
+                        Text(signOutMessage(.keyNeeded, session))
                     }
                     Section {
                         if checking {

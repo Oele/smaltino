@@ -220,22 +220,11 @@ abstract class AppTest {
         instrumentation.targetContext.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE).edit().remove("tab").remove("size").commit()
     }
 
-    /**
-     * The attach panel asks Android for the device's photos the first time it opens
-     * (AttachPanel.kt): Android's question over the app, which only AttachPanelTest answers.
-     * Said to be asked already, the panel offers the tile that asks instead, and the tests
-     * that go through it to its buttons meet no question.
-     */
+    /** The sections of the list folded as they come (the invitations open, by the core's word), whatever a test before left. */
     @Before
-    fun photosAskedBefore() {
-        instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
-    }
-
-    /** Most scenarios open invitations as setup. They start with that section explicitly unfolded. */
-    @Before
-    fun unfoldedInvites() {
+    fun sectionsAsTheyCome() {
         instrumentation.targetContext.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
-            .edit().putStringSet("rooms-folded", setOf("Low priority")).commit()
+            .edit().remove("rooms-folded").commit()
     }
 
     /** How the sign-in form is known to be there; by its words in the app's language, unless a test says otherwise. */
@@ -451,23 +440,15 @@ abstract class AppTest {
     }
 
     /**
-     * Touches "Sign out" at the foot of the settings' list, which it opens. Where signing out
-     * would cost encrypted messages that is asked first, and answered with signing out all the
-     * same.
+     * Touches "Sign out" at the foot of the settings' list, which it opens. It is always asked
+     * first, and answered with signing out, also where that costs encrypted messages.
      */
     protected fun signOutHere() {
         openSettings()
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
         val answer = hasTestTag("sign-out-anyway") or hasTestTag("sign-out-confirm")
-        // The question comes, or signing out goes ahead without it (the button says so, or
-        // the settings are gone already).
-        waitUntil("the question, or signing out") {
-            app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out") and hasText(t("Signing out…")))
-                    .fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out")).fetchSemanticsNodes().isEmpty()
-        }
-        if (app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty()) app.onNode(answer).performClick()
+        waitFor("the question", answer)
+        app.onNode(answer).performClick()
     }
 
     /**

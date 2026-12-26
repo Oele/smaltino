@@ -14,7 +14,8 @@ import XCTest
 /// The photos and the video of the test's own are put in the simulator's library by the app,
 /// started with `--test-photos` (taken on a day in 2024, older than those scripts/ios.sh puts
 /// there). scripts/ios.sh allows the app the whole library; each test here takes that back
-/// first (`resetAuthorizationStatus`), so that iOS asks as the panel first opens, and answers.
+/// first (`resetAuthorizationStatus`), so that the panel opens with the tile in the photos' place,
+/// touches that, and answers what iOS asks then.
 final class AttachPanelTests: RoomTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
@@ -28,7 +29,7 @@ final class AttachPanelTests: RoomTest {
     }
 
     /// Someone for the app in a room of someone else's, with a message there, signed in and
-    /// in the conversation; the photos asked for again when the panel opens. Gives the other
+    /// in the conversation; the photos not the app's, until asked for in the panel. Gives the other
     /// one, the room and its ID.
     private func conversation(_ me: String, with other: String, _ said: String,
                               arguments: [String] = ["--test-photos"]) async throws -> (other: Someone, room: String, roomId: String) {
@@ -56,22 +57,25 @@ final class AttachPanelTests: RoomTest {
         tap(element("attach"), until: element("attach-panel"), what)
     }
 
-    /// Answers iOS's question whether the app may see the photos: "Allow Full Access"
+    /// Opens the panel, which asks nothing by itself: the tile in the photos' place does, at a
+    /// touch. Answers iOS's question whether the app may see the photos then: "Allow Full Access"
     /// (`allow`), "Select Photos" (`limited`) or "Don't Allow" (`deny`), by the names iOS gives
     /// them; a second question of the same kind the same way, where iOS asks one.
     private func openPanel(answering answer: String, picture name: String) {
-        // SpringBoard presents this question over the sheet. Retrying a tap on the app
-        // while it is covered lets XCTest dismiss that interruption on our behalf.
-        let attach = element("attach")
-        XCTAssertTrue(attach.waitForExistence(timeout: 30))
-        attach.tap()
+        openPanel()
         // (Each holds a button of the same name: the outer one is touched.)
         let button = springboard.buttons.matching(identifier: "kTCCServicePhotos-\(answer)-button").element(boundBy: 0)
+        let tile = element("photos-allow")
         // All of them allowed already, where taking that back did not hold: nothing to answer.
-        if answer == "allow", !button.waitForExistence(timeout: 10), app.buttons.matching(identifier: "recent-photo").firstMatch.exists,
-           !element("photos-allow").exists, !element("photos-more").exists {
+        if answer == "allow", !tile.waitForExistence(timeout: 10), app.buttons.matching(identifier: "recent-photo").firstMatch.exists,
+           !element("photos-more").exists {
             return
         }
+        XCTAssertTrue(tile.waitForExistence(timeout: 10), "the tile in the photos' place")
+        XCTAssertFalse(button.waitForExistence(timeout: 2), "asked before the tile was touched")
+        // SpringBoard presents this question over the sheet. Retrying a tap on the app
+        // while it is covered lets XCTest dismiss that interruption on our behalf.
+        tile.tap()
         if !button.waitForExistence(timeout: 20) {
             keepTree("\(name)-springboard", of: springboard)
             keepTree("\(name)-app", of: app)
@@ -131,7 +135,8 @@ final class AttachPanelTests: RoomTest {
         press(message(question), until: element("action-reply"), "answer with the two photos")
         element("action-reply").tap()
 
-        // From below, iOS asking for the photos as it first opens: all of them allowed.
+        // From below, iOS asking for the photos once the tile in their place is touched: all of
+        // them allowed.
         openPanel(answering: "allow", picture: "attach-asked-full")
         let panel = element("attach-panel")
         XCTAssertTrue(showing("Photos & videos").exists, "its heading")

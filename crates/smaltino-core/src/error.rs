@@ -34,6 +34,9 @@ pub enum Error {
     NoVerification,
     NoIdentityOf(String),
     CannotVouch,
+    /// Somebody in the room, by this name, whom the user had verified has another identity since:
+    /// nothing is sent there until that is settled (`held.rs`).
+    IdentityChanged(String),
     OwnAccount,
     WrongRecoveryKey,
     RecoveryWithoutIdentity,
@@ -206,6 +209,14 @@ impl std::fmt::Display for Error {
             Self::CannotVouch => {
                 t("this device is not verified itself, so it cannot vouch for anyone")
             }
+            Self::IdentityChanged(name) => format!(
+                "{} {}",
+                t_with(
+                    "{name}'s identity has changed since you verified them.",
+                    &[("name", name)],
+                ),
+                nothing_is_sent(),
+            ),
             Self::OwnAccount => t("that is this account itself; verify its devices instead"),
             Self::WrongRecoveryKey => t("that is not this account's recovery key"),
             Self::RecoveryWithoutIdentity => t(
@@ -420,6 +431,13 @@ impl Error {
         }
         message
     }
+}
+
+/// What is said where somebody's changed identity holds back what is sent (`held.rs`), after
+/// whose it is; by these words it is known again where only the message is left
+/// ([`crate::NotSent::of_message`]).
+pub(crate) fn nothing_is_sent() -> String {
+    t("Until you verify them again or withdraw the verification, nothing is sent here.")
 }
 
 /// What is said of an action refused because the account is suspended or locked.

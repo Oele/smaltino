@@ -92,7 +92,10 @@ final class TrustTests: AppTest {
         shot("confirm-incoming")
         tap(app.buttons["That is not me"], until: element("verify-with-device"), "declining keeps the step open")
         XCTAssertFalse(app.buttons["account"].exists || element("device-check-continue").exists)
-        tap(element("device-check-sign-out"), until: app.textFields["server"], "sign out before opening the rooms")
+        let asked = app.alerts["Sign out?"]
+        tap(element("device-check-sign-out"), until: asked, "signing out before opening the rooms, asked first")
+        asked.buttons["device-check-sign-out-confirm"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form")
     }
 
     /// Where no recovery key and no other device is left, the step says so and lets go on; the
@@ -325,6 +328,30 @@ final class TrustTests: AppTest {
         openSettings()
         reach(app.buttons["sign-out"], "Sign out")
         app.buttons["sign-out"].tap()
+    }
+
+    /// Signing out is always asked first, also where nothing can be lost: a short question with
+    /// the account's name. "Cancel" keeps the session, "Sign out" signs out.
+    func testSigningOutIsAskedFirstWhereNothingCanBeLost() async throws {
+        let lab = try Lab()
+        let name = "nell\(Lab.run)"
+        let me = try await lab.register(name, "nell-secret-1")
+        signIn(lab, name, "nell-secret-1")
+        let asked = app.alerts["Sign out?"]
+        for (which, look) in [("Light", "light"), ("Dark", "dark"), ("Black", "black")] {
+            if look != "light" { appearance(which) }
+            askToSignOut()
+            XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question, \(look)")
+            XCTAssertTrue(asked.staticTexts["You are signing out of \(me.userId) on this device."].exists, "of which account")
+            shot("signout-nothing-lost-\(look)")
+            if look == "black" { break }
+            asked.buttons["sign-out-cancel"].firstMatch.tap()
+            XCTAssertTrue(asked.waitForNonExistence(timeout: 10), "the question gone, \(look)")
+            XCTAssertTrue(app.buttons["sign-out"].isEnabled, "still signed in")
+            closeAccount()
+        }
+        asked.buttons["sign-out-confirm"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form")
     }
 
     /// Signing out asks first what it would cost, as on Android and the web. The account's

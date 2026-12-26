@@ -204,6 +204,7 @@ func notSentWords(_ why: NotSent?) -> String {
     case .noConnection: t("Not sent: no connection to the server.")
     case .roomGone: t("Not sent: the conversation is gone or was replaced.")
     case .suspended: t("Not sent: your account is suspended.")
+    case .identityChanged: t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.")
     case .unreadable: t("What was shared could not be read.")
     case .notFetched: t("Not sent: the file could not be fetched.")
     case .tooLargeHere: t("Not sent: too large to forward from this device.")
@@ -224,6 +225,7 @@ func answerNotSentWords(_ problem: String) -> String {
     case .noConnection: t("Your answer was not sent: no connection to the server.")
     case .roomGone: t("Your answer was not sent: the conversation is gone or was replaced.")
     case .suspended: t("Your answer was not sent: your account is suspended.")
+    case .identityChanged: t("Your answer was not sent: someone's identity has changed since you verified them. Open the conversation to settle that.")
     case .unreadable, .notFetched, .tooLargeHere, .other: t("Your answer was not sent.")
     }
     let after = told.serverSaid.map { t("The server said: {words}", ["words": $0]) }
@@ -268,13 +270,12 @@ struct SentSummary: View {
         let name = nameOf(room)
         let picture = Leading.picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl)
         if let outcome = sending.outcomes[room.id], !outcome.sent {
-            ListRow(name, supporting: notSentWords(outcome.why),
-                    supportingLines: 2, leading: picture,
+            ListRow(name, supporting: notSentWords(outcome.why), leading: picture,
                     trailing: .control(AnyView(
                         Button(t("Try again")) { sending.tryAgain(room) }
                             .buttonStyle(.borderless)
                             .accessibilityIdentifier("send-again")
-                    )))
+                    )), wrap: true)
         } else {
             ListRow(name, supporting: sending.outcomes[room.id] == nil ? t("Sending…") : t("Sent"), leading: picture) {
                 open(room.id)

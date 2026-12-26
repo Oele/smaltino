@@ -42,11 +42,13 @@ mod full_rooms;
 mod gestures;
 mod gifs;
 mod hearing;
+mod held;
 mod hide_selected;
 #[cfg(not(target_family = "wasm"))]
 mod http;
 mod identities;
 mod ignored;
+mod invites;
 mod joins;
 mod key_queries;
 mod knocks;

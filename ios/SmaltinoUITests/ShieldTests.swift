@@ -161,21 +161,30 @@ final class ShieldTests: RoomTest {
         XCTAssertEqual(shields.count, 0, "no shield on a message from someone verified")
         XCTAssertFalse(element("identity-notice").exists, "nothing told while nothing changed")
 
-        // Jan starts over with a new identity.
+        // Jan starts over with a new identity, while something is being written.
+        element("composer").tap()
+        element("composer").typeText("half a thought")
         if case .password = try await jan.client.resetIdentity() {
             try await jan.client.confirmIdentityReset(password: "jan-secret-1")
         }
         let notice = element("identity-notice")
-        XCTAssertTrue(notice.waitForExistence(timeout: 60), "the notice above the box")
+        XCTAssertTrue(notice.waitForExistence(timeout: 60), "the notice in the box's place")
         XCTAssertTrue(showing("jan\(run)'s identity has changed since you verified them.").exists, "who it is about, and that they were verified")
-        XCTAssertTrue(showing("Their messages carry a warning until you withdraw the verification or verify them again.").exists, "what to do about it")
+        XCTAssertTrue(showing("Until you verify them again or withdraw the verification, nothing is sent here.").exists, "what to do about it")
+        XCTAssertTrue(element("composer").waitForNonExistence(timeout: 30), "no box to write in until then")
         XCTAssertEqual(app.buttons["identity-settle"].label, "Withdraw verification")
         XCTAssertEqual(app.buttons["identity-verify"].label, "Verify again")
         shot("identity-notice-verified")
 
-        // Withdrawn: the notice goes, and Jan is someone to verify again.
+        // Withdrawn: the notice goes, the box is back with what was in it, and Jan is someone to
+        // verify again.
         app.buttons["identity-settle"].tap()
         XCTAssertTrue(notice.waitForNonExistence(timeout: 30), "the notice gone, once the verification is withdrawn")
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the box again")
+        XCTAssertEqual(element("composer").value as? String, "half a thought", "what was being written")
+        element("send").tap()
+        XCTAssertTrue(message("half a thought").waitForExistence(timeout: 60), "it went")
+        XCTAssertFalse(element("not-sent").exists, "and is not left unsent")
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
         touch(element("people-row"), until: element("member jan\(run)"), "the room's people")
         touch(element("member jan\(run)"), until: element("person-name"), "Jan's page")

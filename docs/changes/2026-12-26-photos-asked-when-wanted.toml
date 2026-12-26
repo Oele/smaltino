@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "The plus button no longer asks for your photos: \"Show recent photos here\" does, only when you touch it."
+nl = "De plusknop vraagt niet meer om je foto's: dat doet \"Recente foto's hier tonen\", alleen als je dat aanraakt."
+es = "El botón más ya no pide acceso a tus fotos: lo hace «Mostrar aquí las fotos recientes», solo si lo tocas."

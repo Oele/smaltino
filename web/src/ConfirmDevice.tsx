@@ -63,16 +63,14 @@ export function ConfirmDevice({
   const help = helping && device !== "verified" && !comparing && !nothing;
 
   const [problem, setProblem] = useState<string>();
-  const [question, setQuestion] = useState<Exclude<SignOutRisk, "nothing_encrypted">>();
+  const [question, setQuestion] = useState<SignOutRisk>();
   const [weighing, setWeighing] = useState(false);
-  /** As the account's own "Sign out" does: asked first where that would cost messages. */
+  /** As the account's own "Sign out" does: asked first, with what it would cost. */
   async function askToSignOut() {
     setWeighing(true);
     setProblem(undefined);
     try {
-      const risk = await client.signOutRisk();
-      if (risk === "nothing_encrypted") onSignOut();
-      else setQuestion(risk);
+      setQuestion(await client.signOutRisk());
     } catch (e) {
       setProblem(errorWords(e));
     } finally {

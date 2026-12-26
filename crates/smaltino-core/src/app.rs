@@ -123,6 +123,8 @@ pub struct App {
     sync_log: Arc<SyncLog>,
     restored_memberships: Option<Subscription>,
     _resend_after_failures: Subscription,
+    /// What waits for somebody's changed identity to be settled (`held.rs`).
+    pub(crate) held: crate::held::Held,
     /// The people the user ignores, for the timelines.
     pub(crate) ignored: Ignored,
     _ignored: Subscription,
@@ -151,6 +153,8 @@ pub struct App {
     pub(crate) announcer: Announcer,
     pub(crate) ringer: Ringer,
     pub(crate) parental: Guard,
+    /// Whether the invitations are folded away in the list (`invites.rs`).
+    pub(crate) invitations: Arc<crate::invites::Invitations>,
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
     pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
@@ -345,7 +349,8 @@ fn resume_sending_after_failures(
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => break,
             };
-            if !failure.is_recoverable {
+            // (What waits for a changed identity goes out once that is settled: `held.rs`.)
+            if !failure.is_recoverable || crate::held::held_back(&failure.error) {
                 continue;
             }
             let now = Instant::now();
@@ -679,6 +684,7 @@ impl App {
         let resend = resume_sending_when_syncing(&client, &sync, sync_log.clone());
         let resend_after_failures =
             resume_sending_after_failures(&client, &pausing, ended.subscribe());
+        let held = crate::held::Held::watch(&client, &pausing);
         #[cfg(not(target_family = "wasm"))]
         let brought = pausing.watch(&client, &sync);
         // In the browser nothing here is `Send`, and nothing needs to be: one thread.
@@ -701,6 +707,7 @@ impl App {
         let (restrictions, restrictions_task) =
             crate::restricted::Restrictions::watch(&client).await;
         Ok(Self {
+            invitations: crate::invites::Invitations::load(&client).await,
             client,
             sync,
             session,
@@ -709,6 +716,7 @@ impl App {
             sync_log,
             restored_memberships: None,
             _resend_after_failures: resend_after_failures,
+            held,
             ignored,
             _ignored: ignored_task,
             presenting: presence,

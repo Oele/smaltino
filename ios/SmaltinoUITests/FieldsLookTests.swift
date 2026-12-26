@@ -801,21 +801,17 @@ final class FieldsLookTests: RoomTest {
               "\(what): its words 16 in, not \(words.map { $0 - frame.minX } ?? -1)", file: file, line: line)
     }
 
-    /// The attachment panel may ask for Photos while Location asks where the device is.
-    /// Answer whichever SpringBoard is showing, including a prompt that appears after the map.
+    /// Location asks where the device is: answered whenever SpringBoard shows it, also after the
+    /// map came.
     private func openMap(in look: String) async throws {
         let location = element("attach-location")
         let map = element("map")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        var permissions = [springboard.buttons["Allow While Using App"]]
-        #if targetEnvironment(simulator)
-        // Restore the simulator's normal full Photos access for the tests that follow.
-        permissions.append(springboard.buttons.matching(identifier: "kTCCServicePhotos-allow-button").element(boundBy: 0))
-        #endif
+        let allow = springboard.buttons["Allow While Using App"]
 
         func answerPermission() -> Bool {
-            guard let button = permissions.first(where: { $0.exists && $0.isHittable }) else { return false }
-            button.tap()
+            guard allow.exists, allow.isHittable else { return false }
+            allow.tap()
             return true
         }
 

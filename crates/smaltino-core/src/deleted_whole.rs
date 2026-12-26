@@ -18,7 +18,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     room::{IncludeRelations, RelationsOptions, redact_correction::CORRECTION_OF},
     ruma::{
-        EventId, OwnedEventId, UInt, UserId,
+        EventId, OwnedEventId, TransactionId, UInt, UserId,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             relation::RelationType,
@@ -56,10 +56,31 @@ impl TimelineHandle {
         {
             tracing::warn!("a correction on its way could not be held back: {e}");
         }
-        let corrections = corrections(timeline.room(), item, id).await;
-        timeline.redact(&item.identifier(), reason).await?;
-        let queue = timeline.room().send_queue();
+        let room = timeline.room();
+        let corrections = corrections(room, item, id).await;
+        // (Not behind what waits in the room's queue for a changed identity to be settled, which
+        // a deletion does not wait for: `held.rs`.)
+        let past_the_queue = !room.members_with_changed_identities().await?.is_empty();
+        if past_the_queue {
+            room.redact(id, reason, None)
+                .await
+                .map_err(matrix_sdk::Error::from)?;
+        } else {
+            timeline.redact(&item.identifier(), reason).await?;
+        }
+        let queue = room.send_queue();
         for correction in corrections {
+            if past_the_queue {
+                let txn_id = TransactionId::new();
+                match room
+                    .redact_correction(&correction, reason, txn_id, id.to_owned())
+                    .await
+                {
+                    Ok(_) => continue,
+                    // The message is gone; this one goes when it can, from the queue.
+                    Err(e) => tracing::warn!("a correction was not deleted at once: {e}"),
+                }
+            }
             queue
                 .redact_correction(correction, reason, id.to_owned())
                 .await

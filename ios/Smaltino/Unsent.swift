@@ -58,6 +58,7 @@ func unsentWords(_ why: NotSent) -> String {
     case .tooMany: t("Too many at once. Try again in a moment.")
     case .noConnection: t("No connection to the server.")
     case .suspended: t("Your account is suspended: you can read, but not send.")
+    case .identityChanged: t("Someone's identity has changed since you verified them.")
     case .unreadable, .notFetched, .tooLargeHere, .other: t("Something went wrong while sending.")
     }
 }

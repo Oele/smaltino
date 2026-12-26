@@ -689,10 +689,6 @@ final class SettingsLookTests: RoomTest {
         bringInto(other, "\(size): \(kiln) in the list")
         tap(other, until: message(long), "\(size): the conversation in \(kiln)")
         tap(element("attach"), until: element("attach-formatting"), "\(size): the panel behind the plus")
-        // (iOS's question whether the app may see the photos, the first time: not now.)
-        let deny = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
-            .matching(identifier: "kTCCServicePhotos-deny-button").element(boundBy: 0)
-        if deny.waitForExistence(timeout: 3) { deny.tap() }
         settle()
         shot("ends-\(size)-attach")
         let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]

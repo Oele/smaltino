@@ -153,7 +153,7 @@ final class Conversation {
     /// where they may not write, a line stands in the box's place, and answering and
     /// correcting are not offered; where they may not react, reacting is not. Anything until
     /// the core says otherwise.
-    private(set) var posting = Posting(mayPost: true, mayReact: true)
+    private(set) var posting = Posting(mayPost: true, mayReact: true, heldBack: false)
     private(set) var timeline: Timeline?
     /// All that the core told of the timeline, in its order, what is not shown too: `whole`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
@@ -1031,6 +1031,8 @@ struct RoomView: View {
                                               mention: boxed ? { mention($0, $1) } : nil, problem: { conversation.tell($0) }))
         // (For others' pictures, which may wait to be asked for in a room anyone may join: PictureRules.swift.)
         .environment(\.roomIsPublic, room?.isPublic ?? true)
+        // (In a conversation of two nobody's name or picture stands at their messages: MessageLook.swift.)
+        .environment(\.aloneWith, room?.aloneWith)
         // Back from a picture by itself leads here, by the room's name (OwnPicture.swift).
         .environment(\.pictureBackTo, room.map { $0.name.isEmpty ? t("Unnamed room") : $0.name })
         // Measure the safe top of the messages inside ConversationFurniture, below
@@ -1532,6 +1534,10 @@ struct RoomView: View {
             } else if suspended {
                 // Nor while the account is suspended: the box's place says so (Restricted.swift).
                 SuspendedBanner(placement: .foot)
+            } else if conversation.posting.heldBack {
+                // Nor while somebody's changed identity holds back what is sent: what happened,
+                // and the ways to settle it, stand here (`IdentityBar`).
+                EmptyView()
             } else if !conversation.posting.mayPost {
                 // Nor where only some members write (an announcement room, or one where the
                 // user was muted): a line, until the room's power levels let them.
@@ -1981,6 +1987,7 @@ private struct ConversationRows: View {
     /// reached: MessageActionTests' links, 10 times in 12, 3 December 2026.)
     let act: (Message) -> Void
     @Environment(\.roomIsPublic) private var roomIsPublic
+    @Environment(\.aloneWith) private var aloneWith
     @Environment(Furniture.self) private var furniture: Furniture?
 
     var body: some View {
@@ -2002,6 +2009,8 @@ private struct ConversationRows: View {
                          react: { message, key in
                              if suspended {
                                  conversation.tell(suspendedWords())
+                             } else if conversation.posting.heldBack {
+                                 conversation.tell(t("Until you verify them again or withdraw the verification, nothing is sent here."))
                              } else if !conversation.posting.mayReact {
                                  conversation.tell(t("Only some members can react in this conversation."))
                              } else {
@@ -2015,7 +2024,7 @@ private struct ConversationRows: View {
                 // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
                 if item.id == offerBy {
                     MediaOffer(session: session)
-                        .padding(.leading, MessageMeasure.gutter - MessageMeasure.across)
+                        .padding(.leading, MessageMeasure.gutter(alone: aloneWith) - MessageMeasure.across)
                         .padding(.vertical, Space.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -2185,6 +2194,7 @@ struct MessageView: View {
     @Environment(\.pinnedMessages) private var pinned
     @Environment(Conversation.self) private var conversation: Conversation?
     @Environment(\.roomIsPublic) private var roomIsPublic
+    @Environment(\.aloneWith) private var aloneWith
     /// Whether a link, a search or what is pinned led to it (Found.swift): its ground is
     /// marked then, and it says so.
     @Environment(\.foundHere) private var found
@@ -2204,7 +2214,10 @@ struct MessageView: View {
     }
 
     var body: some View {
-        let introduced = first && !message.isOwn
+        // In a conversation of two the other one's stand without their name and picture too, where
+        // only a screen reader needs to be told.
+        let plain = aloneWith == message.sender
+        let introduced = first && !message.isOwn && !plain
         let audioFile: Bool = if case .media(.audio, _, _, _, _, _, _, _, _, _, _, false, _) = message.body {
             true
         } else {
@@ -2213,11 +2226,12 @@ struct MessageView: View {
         // (Of several files sent as one, each is a thing of its own to touch.)
         let apart = if case .gallery = message.body { true } else { audioFile }
         // (One's own has no picture beside it to keep clear of.)
-        let start = message.isOwn ? 0 : MessageMeasure.gutter - MessageMeasure.across
+        let start = message.isOwn ? 0 : MessageMeasure.gutter(alone: aloneWith, sender: message.sender) - MessageMeasure.across
         MessageAndReactions(own: message.isOwn, start: start, reserved: conversation?.threadRoot == nil ? 0 : Touch.least) {
             ZStack(alignment: .topLeading) {
                 // The message gone to says so first, as on the web and Android.
                 if found { FoundSaid() }
+                if plain && first { SaidBy(name: message.who) }
                 VStack(alignment: .leading, spacing: 0) {
                     // The name over the message, beside the picture, off its ground.
                     if introduced {

@@ -175,6 +175,8 @@ fun notSentWords(why: NotSent?): String = when (why) {
     NotSent.NO_CONNECTION -> t("Not sent: no connection to the server.")
     NotSent.ROOM_GONE -> t("Not sent: the conversation is gone or was replaced.")
     NotSent.SUSPENDED -> t("Not sent: your account is suspended.")
+    NotSent.IDENTITY_CHANGED ->
+        t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.")
     NotSent.UNREADABLE -> t("What was shared could not be read.")
     NotSent.NOT_FETCHED -> t("Not sent: the file could not be fetched.")
     NotSent.TOO_LARGE_HERE -> t("Not sent: too large to forward from this device.")
@@ -192,6 +194,7 @@ fun unsentWords(why: NotSent): String = when (why) {
     NotSent.TOO_MANY -> t("Too many at once. Try again in a moment.")
     NotSent.NO_CONNECTION -> t("No connection to the server.")
     NotSent.SUSPENDED -> t("Your account is suspended: you can read, but not send.")
+    NotSent.IDENTITY_CHANGED -> t("Someone's identity has changed since you verified them.")
     NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> t("Something went wrong while sending.")
 }
 

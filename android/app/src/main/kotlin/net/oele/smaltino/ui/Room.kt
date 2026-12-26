@@ -683,6 +683,7 @@ fun RoomScreen(
                     LocalInRoom provides joined,
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
+                    LocalAloneWith provides room.aloneWith,
                     LocalReadersList provides { readers = it },
                     LocalReactionsList provides { reactions = it },
                     LocalPeople provides people,
@@ -1142,7 +1143,7 @@ private fun Conversation(
 }
 
 /** What stands in the box's place while nothing is written from there. */
-private enum class Foot { Older, Replaced, Choosing, Suspended, MayNotPost }
+private enum class Foot { Older, Replaced, Choosing, Suspended, HeldBack, MayNotPost }
 
 /** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
 @Stable
@@ -1464,12 +1465,20 @@ private fun ConversationAt(
         // (Suspended, or where only some members react: who gave which can still be looked
         // at; giving is said not to work.)
         if (suspendedNow) return refuse(suspendedWords())
+        if (mayAdd.heldBack) return refuse(t("Until you verify them again or withdraw the verification, nothing is sent here."))
         if (!mayAdd.mayReact) return refuse(t("Only some members can react in this conversation."))
         if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
         ask {
             if (shortcode == null) it.toggleReaction(item.id, key)
             else it.toggleCustomReaction(item.id, key, shortcode)
         }
+    }
+    // The words of a correction that is being written, as they are now: where somebody's changed
+    // identity takes the box away, they are in it again after that, as those of a new message are.
+    val correcting = remember(client, roomId, thread) { MutableStateFlow<String?>(null) }
+    LaunchedEffect(mayAdd.heldBack) {
+        val words = correcting.value ?: return@LaunchedEffect
+        if (mayAdd.heldBack) (draft as? Draft.Edit)?.let { draft = it.copy(words = words) }
     }
     val typing = typists(client, roomId)
     // The picture or video that is looked at by itself, and keeping a message's file.
@@ -1605,6 +1614,9 @@ private fun ConversationAt(
                 chosen != null -> Foot.Choosing
                 // Suspended by the server's admin: the composer's place says so (Restricted.kt).
                 suspended -> Foot.Suspended
+                // While somebody's changed identity holds back what is sent: what happened, and
+                // the ways to settle it, stand here ([IdentityNotice]).
+                mayAdd.heldBack -> Foot.HeldBack
                 // Where only some members write (an announcement room, or one where the user
                 // was muted): a line, until the room's power levels let them.
                 !mayAdd.mayPost -> Foot.MayNotPost
@@ -1620,6 +1632,7 @@ private fun ConversationAt(
                     )
                     Foot.Replaced -> Replaced(client, roomId, onOpenRoom)
                     Foot.Suspended -> SuspendedBanner(Placement.Foot)
+                    Foot.HeldBack -> Unit
                     Foot.MayNotPost -> Banner(
                         Tone.Info,
                         t("Only some members can write in this conversation."),
@@ -1651,6 +1664,7 @@ private fun ConversationAt(
                     draft,
                     onDone = { draft = Draft.New },
                     onAgain = { draft = it },
+                    correcting = correcting,
                     onCommanded = onCommanded,
                     toLatest = {
                         if (at == null) {
@@ -2525,7 +2539,7 @@ private fun Messages(
                 }
             }
             // Under what waits, where a message's ground starts.
-            if (item.id == offerBy) MediaOffer(client, Modifier.padding(start = GUTTER - HALO_ACROSS, top = Space.xs, bottom = Space.xs))
+            if (item.id == offerBy) MediaOffer(client, Modifier.padding(start = gutter() - HALO_ACROSS, top = Space.xs, bottom = Space.xs))
             }
             }
         }
@@ -2726,7 +2740,26 @@ private val PICTURE = 32.dp
  * text starts 2 dp inside the picture's edge and 3 dp below it, its name 6 dp past it, the
  * top of its letters 5 dp below the picture's top.
  */
-internal val GUTTER = 29.dp
+private val GUTTER = 29.dp
+
+/**
+ * The other one of a conversation of two, encrypted or not, with nobody else in it or invited (the
+ * core says so): their messages stand without their name and picture, as the user's own do (chosen
+ * on 26 December 2026; as on the web and iOS). Null in any other room.
+ */
+internal val LocalAloneWith = compositionLocalOf<String?> { null }
+
+/**
+ * [GUTTER], or in a conversation of two no more than the ground's own reach: no picture stands there,
+ * nor is room kept for one, and it starts as far from its edge as the user's own from theirs (the
+ * list keeps 12 at its start and 16 at its end). Beside what a third one wrote there, who has left
+ * since, one does ([sender]).
+ */
+@Composable
+internal fun gutter(sender: String? = null): Dp {
+    val alone = LocalAloneWith.current
+    return if (alone == null || (sender != null && sender != alone)) GUTTER else HALO_ACROSS + Space.xs
+}
 
 /** How much further in the name beside the picture starts than the text under it. */
 private val NAME_CLEAR = 7.5.dp
@@ -2901,7 +2934,7 @@ private fun EventRow(
         // The word of a call has its time beside it, as a message has, and then the way into the
         // call while it goes on, or to call back where nobody answered; on the next line where
         // they do not fit.
-        FlowRow(Modifier.padding(start = GUTTER - Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.padding(start = gutter() - Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
                     .clip(RoundedCornerShape(Radius.xs))
@@ -2955,9 +2988,11 @@ private fun EventRow(
         else -> messageGround()
     }
     // The user's own messages stand on the right, without their picture and name; everyone
-    // else's on the left, as in Element X.
+    // else's on the left, as in Element X. In a conversation of two the other one's stand without
+    // them too, where only a screen reader needs to be told.
     val mine = item.isOwn
-    val introduced = !continues && !mine
+    val plain = LocalAloneWith.current == item.sender
+    val introduced = !continues && !mine && !plain
     val ground = MaterialTheme.colorScheme.background
     // What its writer hid and the reader opened, and the links that leaves in sight.
     val opened = rememberOpened(item.body)
@@ -2979,6 +3014,8 @@ private fun EventRow(
             // the messages around it, and a little space between it and theirs.
             .padding(vertical = HALO_DOWN + BETWEEN / 2),
     ) {
+        // (Where the name would stand, taking no room.)
+        if (plain && !continues) Box(Modifier.size(1.dp).semantics { contentDescription = sender }.testTag("said-by"))
         // The picture does what the name beside it does: it shows who this is. It lies over the
         // corner of the message's ground, with a ring of the conversation's keeping the two apart.
         if (introduced) {
@@ -3038,7 +3075,7 @@ private fun EventRow(
         // keeps its bubbles.)
         val widest = (LocalConfiguration.current.screenWidthDp * GROUND_SHARE).dp - HALO_ACROSS - HALO_END
         Column(
-            Modifier.padding(start = GUTTER, end = HALO_END).fillMaxWidth(),
+            Modifier.padding(start = gutter(item.sender), end = HALO_END).fillMaxWidth(),
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
         ) {
             // The name stands over the message, beside the picture, off its ground: only the
@@ -4158,6 +4195,8 @@ private fun Composer(
     onDone: () -> Unit,
     /** Called with a correction that could not be sent, to go on with it: the box is free. */
     onAgain: (Draft.Edit) -> Unit,
+    /** Where the box leaves the words of a message that is being corrected, as they are now. */
+    correcting: MutableStateFlow<String?>,
     /** Called when what was written was a command such as "/part" or "/join", and is done. */
     onCommanded: (Commanded) -> Unit,
     /** Brings the conversation to its latest message: asked for when a message is sent, as Element does it. */
@@ -4210,6 +4249,7 @@ private fun Composer(
             writing()
             notice.tell(it.isNotBlank())
             if (drafting !is Draft.Edit) drafts[kept] = it
+            correcting.value = it.takeIf { drafting is Draft.Edit }
         }
     }
     // A message to correct comes into the box as it reads now, the cursor at its end. Answering

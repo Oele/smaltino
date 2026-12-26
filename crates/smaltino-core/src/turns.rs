@@ -71,12 +71,13 @@ impl App {
     }
 }
 
-/// Queues `content` in `room` as a conversation queues a message: once the room counts as
-/// joined (`settle`), behind what was queued there before, shown at once, and sent in the
+/// Queues `content` in `room` as a conversation queues a message, where nothing holds that back
+/// (`held.rs`): once the room counts as joined (`settle`), behind what was queued there before, shown at once, and sent in the
 /// background. For what is sent from outside the room's conversation, with the room's turn
 /// taken first.
 pub(crate) async fn queue(room: &Room, content: AnyMessageLikeEventContent) -> Result<()> {
     settle(room).await;
+    crate::held::refuse_where_held(room).await?;
     room.send_queue()
         .send(content)
         .await

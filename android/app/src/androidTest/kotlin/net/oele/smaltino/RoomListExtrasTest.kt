@@ -54,7 +54,7 @@ class RoomListExtrasTest : AppTest() {
     /**
      * The invitation to `name` in sight: the list scrolled to its top where the row is not
      * (one that came while the list was scrolled comes above what is shown), and the
-     * invitations' section unfolded where it is folded away (as it comes by default).
+     * invitations' section unfolded where the test folded it away.
      */
     private fun invitationsShown(name: String) {
         val invitation = hasText(name) and hasClickAction()
@@ -81,6 +81,36 @@ class RoomListExtrasTest : AppTest() {
             }
         }
         waitFor("what can be done about $name", hasText(t("Notifications")))
+    }
+
+    /**
+     * The invitations stand open by themselves. Folded away by the user they stay so, also once the
+     * app has been away, until one comes that was not there; which opens them again (`invites.rs`).
+     */
+    @Test
+    fun invitationsStandOpenUntilFoldedAwayAndAgainForANewOne() {
+        val me = register("ira$run", "ira-secret-1")
+        register("lev$run", "lev-secret-1")
+        val lev = peer("lev$run", "lev-secret-1")
+        runBlocking { lev.createRoom("Kiln", listOf(me), false, null) }
+        signIn("ira$run", "ira-secret-1")
+        waitFor("the invitation, in sight by itself", hasText("Kiln"))
+        shot("invites-open")
+        fun gone(name: String) = waitUntil("$name out of sight") { app.onAllNodes(hasText(name)).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Kiln")
+        app.activityRule.scenario.recreate()
+        waitFor("the invitations' section", hasTestTag("section-Invites") and hasText("${t("Invites")} (1)"))
+        assertTrue("still folded away", app.onAllNodes(hasText("Kiln")).fetchSemanticsNodes().isEmpty())
+
+        runBlocking { lev.createRoom("Glaze", listOf(me), false, null) }
+        waitFor("the new one, in sight by itself", hasText("Glaze"))
+        waitFor("with the one from before", hasText("Kiln"))
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Glaze")
+        gone("Kiln")
+        app.onNodeWithTag("section-Invites").performClick()
+        waitFor("opened by the user", hasText("Glaze"))
     }
 
     /** A room may be reported while declining, with or without a reason. The inviter is not ignored. */

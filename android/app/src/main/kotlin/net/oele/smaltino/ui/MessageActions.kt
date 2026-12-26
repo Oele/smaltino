@@ -728,7 +728,7 @@ fun typists(client: Client, roomId: String): List<Person> {
 }
 
 /** What the user may add to a room before the core has said: anything, as before. */
-private val ANYTHING = Posting(mayPost = true, mayReact = true)
+private val ANYTHING = Posting(mayPost = true, mayReact = true, heldBack = false)
 
 /**
  * What the user may add to a room's conversation (write, react), by its power levels: now,

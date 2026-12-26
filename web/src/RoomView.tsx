@@ -715,6 +715,7 @@ export function RoomView({
       <OpenRoomMessage.Provider value={goToMessage}>
       <Pinning.Provider value={pinning}>
       <JoinedRoom.Provider value={joined}>
+      <AloneWith.Provider value={room.alone_with ?? undefined}>
       <div className={side ? "room-body with-side" : "room-body"}>
         <div className="room-main">
           {room.membership === "knocked" ? (
@@ -878,6 +879,7 @@ export function RoomView({
         )}
         {side && <Toast shown={overSide.shown} />}
       </div>
+      </AloneWith.Provider>
       </JoinedRoom.Provider>
       </Pinning.Provider>
       </OpenRoomMessage.Provider>
@@ -985,6 +987,7 @@ function shieldMeaning(shield: Shield): string {
  * Someone in the room whose identity changed, as Element X tells it above the box: the
  * first of them, and what to do about it. For someone the user had verified it is a
  * verification that no longer holds, which is withdrawn; anyone else is taken note of.
+ * While it holds back what is sent (`holds_back`, in the core), it stands in the box's place.
  */
 function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) {
   const [changed, setChanged] = useState<IdentityChange[]>([]);
@@ -1025,13 +1028,16 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
               : t("{name}'s identity has changed.", { name })
         }
         text={
-          serious
-            ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
-            : first.own_is_new
-              ? t("Verify them again to be sure that it is them.")
-              : t("If you are not sure it was them, ask them some other way.")
+          first.holds_back
+            ? t("Until you verify them again or withdraw the verification, nothing is sent here.")
+            : serious
+              ? t("Their messages carry a warning until you withdraw the verification or verify them again.")
+              : first.own_is_new
+                ? t("Verify them again to be sure that it is them.")
+                : t("If you are not sure it was them, ask them some other way.")
         }
         icon="unverified"
+        placement={first.holds_back ? "foot" : undefined}
         className={serious ? "identity-notice serious" : "identity-notice"}
         actions={[
           {
@@ -1457,6 +1463,14 @@ function Conversation({
   }, [forwarding, toForward, timeline, toasts.say]);
   // The box itself: not where the account is suspended, nor where the user may not write.
   const writing = boxed && !suspended && posting.may_post;
+  // Where somebody's changed identity takes the box away, a correction that was being written is
+  // there again after it, as the words of a new message are (drafts.ts).
+  const correcting = useRef<string>(undefined);
+  useEffect(() => {
+    if (!posting.held_back) return;
+    const words = correcting.current;
+    setDraft((current) => (current.kind === "edit" && words !== undefined ? { ...current, words } : current));
+  }, [posting.held_back]);
   // A poll has a form of its own, which leaves what is in the box as it is.
   const mayEditPoll = useContext(JoinedRoom) && writable && !suspended && posting.may_post && !chosen && !!timeline;
   const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem; saving?: boolean }>();
@@ -1635,8 +1649,9 @@ function Conversation({
       {/* Suspended: the composer's place says so, in every conversation (account.tsx). */}
       <Unfold>{boxed && suspended && <SuspendedBanner placement="foot" />}</Unfold>
       {/* Where only some members write (an announcement room, or one where the user was
-          muted): a line in the composer's place, until the room's power levels let them. */}
-      <Unfold>{boxed && !suspended && !posting.may_post && <Banner tone="info" icon="lock" text={t("Only some members can write in this conversation.")} placement="foot" className="may-not-post" />}</Unfold>
+          muted): a line in the composer's place, until the room's power levels let them. (Where
+          somebody's changed identity holds it back, IdentityNotice stands there.) */}
+      <Unfold>{boxed && !suspended && !posting.may_post && !posting.held_back && <Banner tone="info" icon="lock" text={t("Only some members can write in this conversation.")} placement="foot" className="may-not-post" />}</Unfold>
       {writing && (
       <Composer
         client={client}
@@ -1648,6 +1663,7 @@ function Conversation({
         draft={draft}
         onDone={(sent) => setDraft((current) => current === sent ? { kind: "new" } : current)}
         onAgain={(item, words) => setDraft({ kind: "edit", item, words })}
+        correcting={correcting}
         onFilled={setFilled}
         onTyping={tellTyping}
         onWrite={() => unmark.current?.()}
@@ -1858,6 +1874,13 @@ const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 /** Whether the user is in the room that is open, its threads included. */
 const JoinedRoom = createContext(false);
 
+/**
+ * The other one of a conversation of two, encrypted or not, with nobody else in it or invited (the
+ * core says so): their messages stand without their name and picture, as the user's own do (chosen
+ * on 26 December 2026).
+ */
+const AloneWith = createContext<string | undefined>(undefined);
+
 /** Whether the user may change a poll of their own here, while nobody has voted. */
 const PollEditing = createContext(false);
 
@@ -1865,7 +1888,7 @@ const PollEditing = createContext(false);
 const Moderating = createContext(false);
 
 /** What the user may add to a room before the core has said: anything, as before. */
-const ANYTHING: Posting = { may_post: true, may_react: true };
+const ANYTHING: Posting = { may_post: true, may_react: true, held_back: false };
 
 /** What the user may add to the conversation that is open (`usePosting`). */
 const MayAdd = createContext<Posting>(ANYTHING);
@@ -3194,9 +3217,10 @@ function Messages({
       <span>{dayLabel(topDay.at)}</span>
     </div>
   );
+  const ofTwo = useContext(AloneWith) !== undefined;
   return (
     <div
-      className="messages"
+      className={ofTwo ? "messages of-two" : "messages"}
       ref={scroller}
       tabIndex={-1}
       onWheel={(e) => {
@@ -3557,6 +3581,7 @@ const EventRow = memo(function EventRow({
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
   const editsPolls = useContext(PollEditing);
+  const alone = useContext(AloneWith);
   const editLabel = !answers || !item.editable ? undefined
     : item.body.type !== "poll" ? t("Edit")
     : editsPolls && editablePoll(item, client) ? t("Edit poll") : undefined;
@@ -3689,8 +3714,11 @@ const EventRow = memo(function EventRow({
   const sending = item.send_state?.state === "sending";
   const ownPicture = item.is_own && item.body.type === "media" && item.body.media === "image";
   // The user's own messages stand on the right, without their picture and name; everyone
-  // else's on the left, with the picture and name over the first of a run, as in Element X.
-  const introduced = !continues && !item.is_own;
+  // else's on the left, with the picture and name over the first of a run, as in Element X. In a
+  // conversation of two the other one's stand without them too, where only a screen reader needs
+  // to be told; not what somebody else wrote there, who has left since.
+  const byThird = alone !== undefined && !item.is_own && item.sender !== alone;
+  const introduced = !continues && !item.is_own && (alone === undefined || byThird);
   // A message that ends in words has its time beside their last line, where there is room.
   const wordsEnd = Boolean(text) && !failed && !(openThread && item.thread);
   const words = text ? (
@@ -3831,6 +3859,7 @@ const EventRow = memo(function EventRow({
         item.is_own ? "own" : "",
         continues ? "continues" : "",
         introduced ? "introduced" : "",
+        byThird ? "third" : "",
         item.highlighted ? "highlighted" : "",
         found ? "found" : "",
         isChoosing ? "choosing" : "",
@@ -3876,6 +3905,7 @@ const EventRow = memo(function EventRow({
           {isChosen && <Icon name="save" />}
         </button>
       )}
+      {alone !== undefined && !continues && !item.is_own && !byThird && <span className="sr-only">{sender}</span>}
       {/* The picture beside the first of a run of someone else's messages, over the corner
           of its ground, and the name over that ground, off it. */}
       {introduced && (
@@ -4037,9 +4067,11 @@ const EventRow = memo(function EventRow({
               onClick={() =>
                 suspended
                   ? say(suspendedWords())
-                  : !adding.may_react
-                    ? say(t("Only some members can react in this conversation."))
-                    : inOpen((open) => open.toggleReaction(item.id, r.key))
+                  : adding.held_back
+                    ? say(t("Until you verify them again or withdraw the verification, nothing is sent here."))
+                    : !adding.may_react
+                      ? say(t("Only some members can react in this conversation."))
+                      : inOpen((open) => open.toggleReaction(item.id, r.key))
               }
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -4297,6 +4329,8 @@ export function unsentWords(why: NotSent): string {
       return t("No connection to the server.");
     case "suspended":
       return t("Your account is suspended: you can read, but not send.");
+    case "identity_changed":
+      return t("Someone's identity has changed since you verified them.");
     case "unreadable":
     case "not_fetched":
     case "too_large_here":
@@ -5173,6 +5207,7 @@ function Composer({
   draft,
   onDone,
   onAgain,
+  correcting,
   onFilled,
   onTyping,
   onWrite,
@@ -5193,6 +5228,8 @@ function Composer({
   onDone: (completed: Draft) => void;
   /** Called with a correction that could not be sent, to go on with it: the box is free. */
   onAgain: (item: EventItem, words: string) => void;
+  /** Where the box leaves the words of a message that is being changed, as they are now. */
+  correcting: { current: string | undefined };
   /** Told whether the box holds something not sent: words, files laid ready, a recording. */
   onFilled?: (filled: boolean) => void;
   onTyping: (typing: boolean) => void;
@@ -5226,10 +5263,11 @@ function Composer({
     setCaret(restoredSelection[0]);
   }, [restoredSelection]);
   useEffect(() => {
+    correcting.current = draft.kind === "edit" ? text : undefined;
     if (draft.kind === "edit") return;
     keepDraft(client.userId, kept, text);
     if (box.current) keepSelection(client.userId, kept, box.current);
-  }, [client, kept, text, draft.kind]);
+  }, [client, kept, text, draft.kind, correcting]);
   // Those named, kept with the words (drafts.ts): a name chosen is still a pill, and still
   // a mention when it goes, after the box was away and came back. Not those chosen while a
   // message is changed: those are that message's.

@@ -108,6 +108,7 @@ struct RoomChangesLine: View {
     let line: RoomChanges.Line
     let turn: () -> Void
     @Environment(\.layoutDirection) private var direction
+    @Environment(\.aloneWith) private var aloneWith
 
     var body: some View {
         let title = t("{count} room changes", ["count": line.changes.count])
@@ -133,7 +134,7 @@ struct RoomChangesLine: View {
         .accessibilityHint(line.open ? t("Hide {title}", ["title": title]) : t("Show {title}", ["title": title]))
         .accessibilityIdentifier(line.open ? "room-changes-open" : "room-changes")
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, MessageMeasure.gutter)
+        .padding(.leading, MessageMeasure.gutter(alone: aloneWith))
         .padding(.vertical, Space.xs)
     }
 }

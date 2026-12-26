@@ -312,8 +312,6 @@ class WideTest : AppTest() {
      */
     @Test
     fun sheetsComeUpWholeAndPagesStayNarrow() {
-        // (Android is not asked for the photos here: RecentPhotosTest does that.)
-        instrumentation.targetContext.getSharedPreferences("photos", Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
         register("ott$run", "ott-secret-1")
         signIn("ott$run", "ott-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))

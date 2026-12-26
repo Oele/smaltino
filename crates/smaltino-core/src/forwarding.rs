@@ -607,6 +607,9 @@ impl Forwarding {
             None
         };
         joined(room).map_err(Arc::new)?;
+        crate::held::refuse_where_held(room)
+            .await
+            .map_err(Arc::new)?;
         let mut files = held.iter();
         let mut ready = Vec::with_capacity(self.what.len());
         for passed in &self.what {
@@ -620,6 +623,9 @@ impl Forwarding {
         };
         settle(room).await;
         joined(room).map_err(Arc::new)?;
+        crate::held::refuse_where_held(room)
+            .await
+            .map_err(Arc::new)?;
         let queue = room.send_queue();
         let going_up = if in_a_row {
             queue.subscribe().await.ok()

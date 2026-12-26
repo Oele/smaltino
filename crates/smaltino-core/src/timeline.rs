@@ -1656,8 +1656,11 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
 fn sending(state: &EventSendState, known: &Known) -> SendState {
     match state {
         EventSendState::NotSentYet { .. } => SendState::Sending,
-        // (Cut off by a pause, it is sent after the resume: `pause.rs`.)
-        EventSendState::SendingFailed { error, .. } if cut_off_by_a_pause(error) => {
+        // (Cut off by a pause, it is sent after the resume: `pause.rs`. Held back for somebody's
+        // changed identity, once that is settled, which is asked in the box's place: `held.rs`.)
+        EventSendState::SendingFailed { error, .. }
+            if cut_off_by_a_pause(error) || crate::held::held_back(error) =>
+        {
             SendState::Sending
         }
         EventSendState::SendingFailed {
@@ -4201,6 +4204,14 @@ impl TimelineHandle {
             .clone()
     }
 
+    /// The turn to send in the room ([`crate::turns::Turn::take`]), for whatever adds to the
+    /// conversation: refused where somebody's changed identity holds that back (`held.rs`).
+    pub(crate) async fn turn_to_send(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = self.turn.take(&self.pausing).await;
+        crate::held::refuse_where_held(self.timeline().room()).await?;
+        Ok(turn)
+    }
+
     /// Queues a text message. A command at its start is done: `/me waves` goes out as
     /// something the sender does, and so on (see `said`); one that is not known is an
     /// error, and nothing is sent. Markdown in it (`**bold**`, `` `code` ``, lists, links, ...)
@@ -4255,7 +4266,7 @@ impl TimelineHandle {
         typed_too: bool,
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
@@ -4311,7 +4322,7 @@ impl TimelineHandle {
         where_i_am: bool,
         to: Option<&str>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let place = crate::Place::new(latitude, longitude, uncertainty)?;
         let content = crate::places::message(place, description.as_deref(), where_i_am);
         settle(self.timeline().room()).await;
@@ -4378,7 +4389,7 @@ impl TimelineHandle {
         mentions: &[Mention],
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
         let people = nameable_for(text, self.timeline().room()).await;
         let content = compose(text, mentions, &emoticons, &people)?;
@@ -4433,7 +4444,7 @@ impl TimelineHandle {
         text: &str,
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         if item.content().is_poll() {
             return Err(Error::PollNotEditable);
@@ -4537,7 +4548,7 @@ impl TimelineHandle {
         key: &str,
         extra: Option<serde_json::Map<String, serde_json::Value>>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         // The SDK uses the name only for a new reaction to a remote event.
         // Reactions queued on a pending message keep their usual key alone.
@@ -4643,7 +4654,7 @@ impl TimelineHandle {
     /// Votes in a poll: for the answers with these IDs, in place of whatever the user
     /// chose there before. With none, the vote is taken back.
     pub async fn vote(&self, id: &str, answers: Vec<String>) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         let poll = item.event_id().ok_or(Error::NotSentYet)?.to_owned();
         let vote = UnstablePollResponseEventContent::new(answers, poll);
@@ -4676,7 +4687,7 @@ impl TimelineHandle {
         hidden: bool,
         to: Option<&str>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
         let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
         let timeline = self.timeline();
@@ -4733,7 +4744,7 @@ impl TimelineHandle {
         several: bool,
         hidden: bool,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let timeline = self.timeline();
         let room = timeline.room();
         let allowed = |item: &EventTimelineItem| {
@@ -4802,7 +4813,7 @@ impl TimelineHandle {
     /// Ends a poll: no more votes are taken, and everyone sees what was chosen. For the
     /// one who asked, and for those who keep order in the room.
     pub async fn end_poll(&self, id: &str) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         let poll = item.event_id().ok_or(Error::NotSentYet)?.to_owned();
         let end = UnstablePollEndEventContent::new("The poll has ended.", poll);
@@ -4877,7 +4888,7 @@ impl TimelineHandle {
 
     /// Queues a file with the same explicit reply and thread semantics as a text reply.
     pub async fn send_file_to(&self, file: Attachment, to: Option<&str>) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let parts = FileParts::of(file, self.timeline().room()).await?;
         let in_reply_to = match to {
             Some(to) => Some(self.reply_event_id(to).await?),

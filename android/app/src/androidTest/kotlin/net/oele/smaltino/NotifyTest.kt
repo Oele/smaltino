@@ -66,6 +66,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReset
+import net.oele.smaltino.core.Security
+import net.oele.smaltino.core.Verification
 
 /**
  * What is said while the app is in the background is announced, and leads to its room; while
@@ -398,6 +402,77 @@ class NotifyTest : AppTest() {
         assertFalse("the conversation on screen announced: ${shown()}", shownFor(glaze))
         inKiln.close()
         inGlaze.close()
+    }
+
+    /**
+     * An answer from the notification of somebody the user had verified, whose identity changed
+     * since, is not sent: the notification says so, and why, and the conversation has it nowhere.
+     */
+    @Test
+    fun anAnswerToSomeoneVerifiedWithANewIdentityIsRefusedInTheNotification() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        listOf(
+            jan.subscribeSecurity(object : SecurityListener {
+                override fun onChange(security: Security) = hisSecurity.set(security)
+            }),
+            jan.subscribeVerification(object : VerificationListener {
+                override fun onChange(verification: Verification) = hisVerification.set(verification)
+            }),
+        ).kept()
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        val atJan = AtomicReference<List<TimelineItem>>(emptyList())
+        val jans = runBlocking {
+            jan.openTimeline(talk, object : TimelineListener {
+                override fun onUpdate(items: List<TimelineItem>) = atJan.set(items)
+            })
+        }.kept()
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
+        val invitation = hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true)
+        waitFor("the invitation", invitation)
+        app.onNode(invitation).performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // The two verify each other, from the conversation's info.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the way to verify jan", hasTestTag("verify-direct"))
+        app.onNodeWithTag("verify-direct").performClick()
+        waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
+        runBlocking { jan.acceptVerification() }
+        toTheEmoji()
+        waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText(t("They match")).performScrollTo().performClick()
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+        app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+
+        // He starts over with a new identity, and writes while the app is behind something else.
+        runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
+        waitFor("the notice in the box's place", hasTestTag("identity-verify"))
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking { jans.sendText("are you coming?") }
+        waitUntil("his message announced") { of(talk)?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }?.messages?.any { it.text.toString() == "are you coming?" } == true }
+        val reply = of(talk)!!.actions.first { it.title.toString() == t("Reply") }
+        val filled = Intent()
+        android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, filled, Bundle().apply { putCharSequence("words", "on my way") })
+        reply.actionIntent.send(context, 0, filled)
+        val refused = t("Your answer was not sent: someone's identity has changed since you verified them. Open the conversation to settle that.")
+        waitUntil("the refusal said in the notification: ${allSaid()}") {
+            of(talk)?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }?.messages?.lastOrNull()?.text?.toString()?.startsWith(refused) == true
+        }
+        Thread.sleep(3_000)
+        assertTrue("it went to him all the same", atJan.get().none { ((it as? TimelineItem.Event)?.body as? EventBody.Text)?.text == "on my way" })
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the notice still there", hasTestTag("identity-verify"))
+        assertTrue("it is in the conversation", app.onAllNodes(hasText("on my way")).fetchSemanticsNodes().isEmpty())
     }
 
     /** A timeline of `room` for `someone` to write in. */

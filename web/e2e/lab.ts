@@ -210,6 +210,11 @@ export async function joinRoom(token: string, roomId: string): Promise<void> {
   await call("POST", `/join/${encodeURIComponent(roomId)}`, {}, token);
 }
 
+/** Leaves a room, or declines an invitation to it, over the API. */
+export async function leaveRoom(token: string, roomId: string): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/leave`, {}, token);
+}
+
 /** Invites `user` to a room, over the API, as whoever `token` belongs to. */
 export async function inviteToRoom(token: string, roomId: string, user: User): Promise<void> {
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/invite`, { user_id: user.userId }, token);
@@ -365,27 +370,13 @@ export async function openSettings(page: Page, subject?: SettingsPage): Promise<
 }
 
 /**
- * Signs out at the foot of the settings' list, where Android and iOS have it too. Where signing
- * out would cost encrypted messages that is asked first, and answered with signing out all
- * the same.
+ * Signs out at the foot of the settings' list, where Android and iOS have it too. It is always
+ * asked first, and answered with signing out, also where that costs encrypted messages.
  */
 export async function signOut(page: Page): Promise<void> {
   const settings = await openSettings(page);
   await settings.getByRole("button", { name: "Sign out", exact: true }).click();
-  const answer = page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ });
-  // The question comes, or the page goes on without it (and is loaded again, signed out).
-  await expect
-    .poll(
-      async () => {
-        if (await answer.isVisible().catch(() => false)) {
-          await answer.click();
-          return true;
-        }
-        return (await settings.count().catch(() => 1)) === 0;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
+  await page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ }).click();
 }
 
 /**

@@ -88,7 +88,7 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
     // "Can't confirm?" was asked: what going on without it means.
     var helping by rememberSaveable { mutableStateOf(false) }
     val help = helping && !verified && !comparing && !nothing
-    // As the account's own "Sign out" does: asked first where that would cost messages.
+    // As the account's own "Sign out" does: asked first, with what it would cost.
     var question by remember { mutableStateOf<SignOutRisk?>(null) }
 
     BackHandler(enabled = help || comparing) {
@@ -153,10 +153,7 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
                 }
                 TextButton(
                     onClick = {
-                        attempt {
-                            val risk = client.signOutRisk()
-                            if (risk == SignOutRisk.NOTHING_ENCRYPTED) onSignOut() else question = risk
-                        }
+                        attempt { question = client.signOutRisk() }
                     },
                     enabled = !attempt.busy,
                     modifier = Modifier.fillMaxWidth().testTag("device-check-sign-out"),

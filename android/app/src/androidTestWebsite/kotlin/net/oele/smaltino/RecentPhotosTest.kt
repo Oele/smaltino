@@ -95,27 +95,32 @@ class RecentPhotosTest : PanelTest() {
     }
 
     /**
-     * The first time the panel opens, Android is asked for the photos (and never before: the app
-     * started, and the conversation opened, without the question). Refused, a tile in the
-     * strip's place asks again; refused twice, Android asks no more, and the tile leads to the
-     * app's page in Android's settings.
+     * The panel opens the first time without a question from Android, with all its ways and, in the
+     * photos' place, the tile that has it ask. Touched, Android asks. Refused, the tile asks
+     * again; refused twice, Android asks no more, and the tile leads to the app's page in
+     * Android's settings.
      */
     @Test
-    fun aTheFirstOpeningAsksAndARefusalLeavesATileThatAsksAgain() {
+    fun aThePanelOpensWithoutAQuestionAndItsTileAsks() {
         context.getSharedPreferences("photos", Context.MODE_PRIVATE).edit().remove("asked").commit()
         assertEquals("photos allowed before the test", PhotoAccess.NONE, RecentMedia.access(context))
         val device = UiDevice.getInstance(instrumentation)
         inARoom("Kiln")
-        assertTrue("asked before the panel was opened", !RecentMedia.asked(context))
-
-        // Opening the sheet needs a Compose frame. Keep the test clock advancing while
-        // waiting for its permission request, then answer Android's dialog through UiDevice.
-        touchThePlus()
-        waitUntil("the panel to ask for photos") { RecentMedia.asked(context) }
-        refuse(device)
+        openPanel()
         waitFor("the tile that asks", hasTestTag("recent-allow") and hasText(t("Show recent photos here")))
-        // The camera before it, as before the photos.
+        // The camera before it, as before the photos, and the ways that need no photos.
         waitFor("the camera's tile", hasTestTag("recent-camera") and hasContentDescription(t("Take a photo")))
+        for (way in listOf("attach-files", "attach-poll", "attach-location")) waitFor(way, hasTestTag(way))
+        shotInEach("attach-unasked-tile") {
+            if (app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isEmpty()) openPanel()
+        }
+        assertEquals("Android asked nothing", context.packageName, device.currentPackageName)
+        assertTrue("nor was it told to ask", !RecentMedia.asked(context))
+
+        app.onNodeWithTag("recent-allow").performClick()
+        waitUntil("the tile to have Android ask") { RecentMedia.asked(context) }
+        refuse(device)
+        waitFor("the tile that asks, again", hasTestTag("recent-allow") and hasText(t("Show recent photos here")))
         shotInEach("attach-denied") {
             if (app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isEmpty()) openPanel()
         }

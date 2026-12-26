@@ -15,4 +15,9 @@ was_verified: boolean,
  * Whether theirs is the identity the user verified, and it is the user who has another one
  * since: it did not vouch for them, so that they are to be verified again.
  */
-own_is_new: boolean, };
+own_is_new: boolean, 
+/**
+ * Whether nothing is sent in the room until the user has settled this (`held.rs`): somebody
+ * they had verified has another identity since, and the room is encrypted.
+ */
+holds_back: boolean, };

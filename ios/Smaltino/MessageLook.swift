@@ -7,6 +7,33 @@ import SwiftUI
 // begins, as a small grey word between two lines. Until 24 November 2026 iOS had bubbles of
 // its own (the time under them, the picture at their foot, one's own in the theme's tint).
 
+private struct AloneWithKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    /// The other one of a conversation of two, encrypted or not, with nobody else in it or invited
+    /// (the core says so): their messages stand without their name and picture, as the user's own
+    /// do (chosen on 26 December 2026; as on Android and the web). Nil in any other room.
+    var aloneWith: String? {
+        get { self[AloneWithKey.self] }
+        set { self[AloneWithKey.self] = newValue }
+    }
+}
+
+/// Who says a message of theirs, for a screen reader: where no name stands over it.
+struct SaidBy: View {
+    let name: String
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityIdentifier("said-by")
+    }
+}
+
 /// The measures of a message in the conversation, in points: Android's, in dp.
 enum MessageMeasure {
     /// The sender's picture beside the first message of a run.
@@ -14,6 +41,14 @@ enum MessageMeasure {
     /// Where the words of every message start: a little inside the right edge of the
     /// sender's picture.
     static let gutter: CGFloat = 29
+    /// The same, or in a conversation of two (`aloneWith`) no more than the ground's own reach: no
+    /// picture stands there, nor is room kept for one, and it starts as far from its edge as the
+    /// user's own from theirs. Beside what a third one wrote there, who has left since, one does
+    /// (`sender`).
+    static func gutter(alone: String?, sender: String? = nil) -> CGFloat {
+        guard let alone, sender == nil || sender == alone else { return gutter }
+        return across + inset.trailing - inset.leading
+    }
     /// How far a message's ground reaches past what it holds: on the left, above and below
     /// (a point more inside), and on the right, where the time is.
     static let across: CGFloat = 12
@@ -268,6 +303,7 @@ struct NarrationLine: View {
     @Environment(\.joinCall) private var joinCall
     @Environment(\.callBack) private var callBack
     @Environment(\.foundHere) private var found
+    @Environment(\.aloneWith) private var aloneWith
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -296,7 +332,7 @@ struct NarrationLine: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, MessageMeasure.gutter)
+        .padding(.leading, MessageMeasure.gutter(alone: aloneWith))
         .padding(.vertical, Space.xs)
     }
 

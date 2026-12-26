@@ -592,32 +592,16 @@ extension AppTest {
     }
 
     /// Touches "Sign out" at the foot of the settings' list, drawn up to it first; the list is open,
-    /// or a page behind it. Where
-    /// signing out would cost encrypted messages that is asked first, and answered with signing
-    /// out all the same.
+    /// or a page behind it. It is always asked first, and answered with signing out, also where
+    /// that costs encrypted messages.
     func signOutHere() {
         if !app.buttons["account-close"].waitForExistence(timeout: 3) { backToTheSettings() }
         reach(app.buttons["sign-out"], "Sign out, at the foot of the settings' list")
         app.buttons["sign-out"].tap()
         let answer = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["sign-out-anyway", "sign-out-confirm"])).firstMatch
-        // The question comes, or signing out goes ahead without it (the button says so, or the
-        // settings are gone already). The button as it was is looked for in one query,
-        // which finds it or not: looked for and then read, it was two, and a sign-out that asks
-        // nothing can end between them, the screen gone with it. Reading what was no longer
-        // there failed the test, which looked as if the app had signed itself out (the lab
-        // Synapse, 2026-12-11: its log has the app's own sign-out, and nothing refused).
-        let untouched = app.buttons
-            .matching(NSPredicate(format: "identifier == 'sign-out' AND label != %@", "Signing out…")).firstMatch
-        let until = Date().addingTimeInterval(30)
-        while Date() < until {
-            if answer.exists {
-                answer.tap()
-                return
-            }
-            if !untouched.exists { return }
-            Thread.sleep(forTimeInterval: 0.3)
-        }
+        XCTAssertTrue(answer.waitForExistence(timeout: 30), "asked before signing out")
+        answer.tap()
     }
 
     /// Closes the settings, whatever page of them is open, and waits for the rooms.
