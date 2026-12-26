@@ -21,6 +21,9 @@ enum CallProblem: Equatable {
     case declined(userId: String, name: String?)
     /// The call ended otherwise than by being left: the core's words for why.
     case ended(String)
+    /// The call was not begun at all, somebody's changed identity being in the way: the core's
+    /// words, which are all there is to say of it.
+    case notBegun(String)
 }
 
 /// What a call looks like from outside, for whatever shows it. As Android's `CallState`.
@@ -372,8 +375,10 @@ final class CallSession {
                     }
                 }
                 if video { film(true) }
+            } catch ClientError.CallNotBegun(let words) {
+                finish(.notBegun(words))
             } catch {
-                if !ended { finish(callSaid(error)) }
+                if !ended { finish(.ended(callSaid(error))) }
             }
         })
     }
@@ -459,7 +464,7 @@ final class CallSession {
                 leave()
             }
         case .ended(let problem):
-            finish(problem)
+            finish(problem.map(CallProblem.ended))
         }
     }
 
@@ -1056,7 +1061,7 @@ final class CallSession {
         for room in rooms { Task.detached(priority: .userInitiated) { await room.disconnect() } }
     }
 
-    private func finish(_ problem: String?) {
+    private func finish(_ problem: CallProblem?) {
         guard !ended else { return }
         NSLog("smaltino-call: the call is over%@", problem.map { ": \($0)" } ?? "")
         ended = true
@@ -1070,7 +1075,7 @@ final class CallSession {
         change {
             $0.status = .left
             $0.over = true
-            $0.problem = leaving ? reason : problem.map(CallProblem.ended) ?? reason
+            $0.problem = leaving ? reason : problem ?? reason
         }
         joined = nil
         for task in work { task.cancel() }

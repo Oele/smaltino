@@ -66,7 +66,8 @@
    `refuse_where_held` (or the SDK does), whatever the interface shows. In a call that is
    going on, their devices are left out of who gets the key to this device's sound and picture,
    in our copy of the SDK as well. The interfaces say what happened
-   (`IdentityChange.holds_back`, `Posting.held_back`, `NotSent::IdentityChanged`).
+   (`IdentityChange.holds_back`, `Posting.held_back`, `NotSent::IdentityChanged`,
+   `Error::CallNotBegun`).
 
 ## Testing
 

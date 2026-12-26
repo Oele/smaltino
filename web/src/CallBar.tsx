@@ -106,6 +106,7 @@ function memberName(state: CallState, people: Person[], userId: string): string 
 
 /** What the bar says of where the call stands. */
 function standing(state: CallState, people: Person[], ownId: string): string {
+  if (state.over && state.notBegun && state.problem) return state.problem;
   if (state.over) return state.problem ? t("The call ended: {problem}", { problem: state.problem }) : t("You left the call.");
   if (state.status === "connecting" || state.status === "joining") return t("Joining the call…");
   if (state.status === "disconnected") return t("The call lost its connection, and is trying to get it back…");

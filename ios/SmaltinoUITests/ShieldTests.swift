@@ -115,6 +115,7 @@ final class ShieldTests: RoomTest {
         let watching = jan.client.subscribeRooms(listener: atJan)
         let myId = "@\(me):\(jan.client.userId().split(separator: ":", maxSplits: 1)[1])"
 
+        app.launchArguments += ["--no-microphone"]
         signIn(lab, me, "ida-secret-1")
         XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
         let room = "Kiln \(run)"
@@ -194,6 +195,17 @@ final class ShieldTests: RoomTest {
         chip.tap()
         XCTAssertTrue(element("toast").waitForExistence(timeout: 30), "why it is not given again")
         XCTAssertTrue(chip.label == "👍 1" && !chip.isSelected, "and it is not")
+        // A call is not begun, which is what is said of it, and not that one ended.
+        element("call-start").tap()
+        let told = element("call-told")
+        try await eventually("that the call was not started", seconds: 60) {
+            told.exists && told.label == "The call was not started, because jan\(run)'s identity has changed since you verified them. "
+                + "Verify them again or withdraw the verification first."
+        }
+        shot("identity-notice-call")
+        element("call-close").tap()
+        XCTAssertTrue(told.waitForNonExistence(timeout: 30), "the word of the call put away")
+        XCTAssertTrue(notice.exists, "the notice still")
 
         // Withdrawn: the notice goes, the box is back with what was in it, and Jan is someone to
         // verify again.

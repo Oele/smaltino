@@ -445,10 +445,17 @@ async fn nothing_goes_to_someone_verified_whose_identity_changed() {
         "Ugo",
     );
     let (on_call, call_heard) = collecting::<CallUpdate>();
-    refused(
-        "a call",
-        tamsin.app.join_call(&room, on_call).await.map(|_| ()),
-        "Ugo",
+    // (A call says that it was not begun, by itself: nothing ended, and it is no message.)
+    let call = tamsin.app.join_call(&room, on_call).await.map(|_| ());
+    let not_begun = call.unwrap_err();
+    assert!(
+        matches!(&not_begun, Error::CallNotBegun(name) if name == "Ugo"),
+        "{not_begun:?}"
+    );
+    assert_eq!(
+        not_begun.to_string(),
+        "The call was not started, because Ugo's identity has changed since you verified them. \
+         Verify them again or withdraw the verification first."
     );
     assert!(call_heard.borrow().is_empty());
     for (what, sent) in [

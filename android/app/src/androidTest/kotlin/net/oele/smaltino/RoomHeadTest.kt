@@ -355,6 +355,7 @@ class RoomHeadTest : AppTest() {
      */
     @Test
     fun theOtherPersonIsVerifiedFromAConversationOfTwo() {
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
         val ida = register("ida$run", "ida-secret-1")
         register("jan$run", "jan-secret-1")
         val jan = peer("jan$run", "jan-secret-1")
@@ -463,6 +464,16 @@ class RoomHeadTest : AppTest() {
         waitFor("why it is not given again", hasAnyAncestor(hasTestTag("toast")) and
             hasText(t("Until you verify them again or withdraw the verification, nothing is sent here.")))
         app.onNode(chip(1)).assertExists()
+        // A call is not begun, which is what is said of it, and not that one ended.
+        app.onNodeWithTag("voice-call").performClick()
+        waitFor("that the call was not started", hasTestTag("call-told") and hasText(t(
+            "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.",
+            "name" to "jan$run",
+        )))
+        shot("identity-notice-call")
+        app.onNodeWithContentDescription(t("Close")).performClick()
+        waitUntil("the word of the call gone") { app.onAllNodesWithTag("call-told").fetchSemanticsNodes().isEmpty() }
+        waitFor("the notice still", hasTestTag("identity-notice"))
         // Said in the info too, whose row asks to verify him again, and on the page about him.
         openInfo("the conversation")
         waitFor("the changed identity, under the name", hasTestTag("mark-lost") and hasText(t("Identity changed")))

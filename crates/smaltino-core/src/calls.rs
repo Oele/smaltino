@@ -387,8 +387,8 @@ impl App {
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
     /// the keys and the SFU it is told of. Refused where somebody's changed identity holds back
-    /// what is sent ([`Error::IdentityChanged`], `held.rs`); a call that is going on when that
-    /// happens goes on.
+    /// what is sent ([`Error::CallNotBegun`], `held.rs`); a call that is going on when that
+    /// happens goes on, without its media key for the devices of the new identity.
     pub async fn join_call(
         &self,
         room_id: &str,
@@ -430,7 +430,9 @@ impl App {
         // Parental control: only in a room it allows, while it holds.
         self.parental.check_room(&room)?;
         // Nor where somebody's changed identity holds back what is sent (`held.rs`).
-        crate::held::refuse_where_held(&room).await?;
+        crate::held::refuse_where_held(&room)
+            .await
+            .map_err(crate::held::not_begun)?;
         let own = (
             self.client.user_id().map(ToString::to_string),
             self.client.device_id().map(ToString::to_string),
@@ -459,7 +461,11 @@ impl App {
                     .await
                     .map_err(crate::transport::call_error)
             },
-            crate::held::ask_and_refuse_where_held(&room),
+            async {
+                crate::held::ask_and_refuse_where_held(&room)
+                    .await
+                    .map_err(crate::held::not_begun)
+            },
         )?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;

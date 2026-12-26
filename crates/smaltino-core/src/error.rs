@@ -37,6 +37,9 @@ pub enum Error {
     /// Somebody in the room, by this name, whom the user had verified has another identity since:
     /// nothing is sent there until that is settled (`held.rs`).
     IdentityChanged(String),
+    /// As [`Error::IdentityChanged`], of a call that was not begun for it: a sentence that stands
+    /// by itself, for the apps to show as it is and not as what a call ended with.
+    CallNotBegun(String),
     OwnAccount,
     WrongRecoveryKey,
     RecoveryWithoutIdentity,
@@ -210,6 +213,10 @@ impl std::fmt::Display for Error {
                     &[("name", name)],
                 ),
                 nothing_is_sent(),
+            ),
+            Self::CallNotBegun(name) => t_with(
+                "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.",
+                &[("name", name)],
             ),
             Self::OwnAccount => t("that is this account itself; verify its devices instead"),
             Self::WrongRecoveryKey => t("that is not this account's recovery key"),

@@ -2606,8 +2606,16 @@ test("nothing is sent to someone verified whose identity changed, until that is 
   // A call is not begun, and says why.
   await i.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const call = i.locator(".call-bar");
-  await expect(call).toContainText(`The call ended: ${why} ${until}`);
+  await expect(call.locator(".call-told")).toHaveText(
+    `The call was not started, because ${otto.name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.`,
+  );
   await designShot(i, "identity-held-call");
+  // (All of it, also on a device's width.)
+  await i.setViewportSize({ width: 360, height: 740 });
+  await expect(call).toBeVisible();
+  expect(await call.locator(".call-told").evaluate((e) => Math.max(e.scrollHeight - e.clientHeight, e.scrollWidth - e.clientWidth)), "words cut off").toBeLessThanOrEqual(1);
+  await designShot(i, "identity-held-call-narrow");
+  await i.setViewportSize({ width: 1280, height: 800 });
   await call.getByRole("button", { name: "Close" }).click();
   await expect(call).toHaveCount(0);
 

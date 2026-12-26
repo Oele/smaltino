@@ -856,6 +856,7 @@
   "Jump to the latest message": "Naar het nieuwste bericht",
   "Video: {name}": "Video: {name}",
   "The call ended: {problem}": "Het gesprek is beëindigd: {problem}",
+  "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.": "Het gesprek is niet begonnen, omdat de identiteit van {name} is veranderd sinds je die hebt geverifieerd. Verifieer die eerst opnieuw of trek de verificatie in.",
   "You left the call.": "Je hebt het gesprek verlaten.",
   "Joining the call…": "Deelnemen aan het gesprek…",
   "The call lost its connection, and is trying to get it back…": "Het gesprek is de verbinding kwijt en probeert die te herstellen…",

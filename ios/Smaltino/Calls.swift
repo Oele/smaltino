@@ -214,7 +214,7 @@ func callProblemWords(_ problem: CallProblem) -> String {
     case .camera(let why): t("The camera could not be used: {problem}", ["problem": why ?? t("iOS has not allowed it.")])
     case .screen(let why): t("The screen could not be shown: {problem}", ["problem": why])
     case let .declined(userId, name): t("{name} declined the call.", ["name": name ?? localpart(userId)])
-    case .ended(let words): words
+    case .ended(let words), .notBegun(let words): words
     }
 }
 
@@ -252,6 +252,7 @@ func callMemberName(_ state: CallState, _ people: [Person], _ userId: String) ->
 /// for their names.
 func callStanding(_ state: CallState, people: [Person], ownId: String) -> String {
     if state.over {
+        if case .notBegun(let words) = state.problem { return words }
         return state.problem.map { t("The call ended: {problem}", ["problem": callProblemWords($0)]) } ?? t("You left the call.")
     }
     switch state.status {

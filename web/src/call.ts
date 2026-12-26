@@ -70,6 +70,8 @@ export interface CallState {
   heard: string[];
   /** Why it is not going as it should, if it is not: said to the user as it is. */
   problem?: string;
+  /** It was not begun at all, somebody's changed identity being in the way: `problem` is all there is to say of it. */
+  notBegun?: boolean;
   /**
    * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
    * device may not use (on plain HTTP elsewhere). Each with the core's words for who and why,
@@ -217,7 +219,7 @@ export class Call {
     } catch (e) {
       // (Left while its SFU was being reached, which LiveKit's library then gives up as
       // "Client initiated disconnect": simply left.)
-      this.finish(this.left ? undefined : e instanceof Error ? e.message : String(e));
+      this.finish(this.left ? undefined : e instanceof Error ? e.message : String(e), e instanceof Error && e.name === "CallNotBegun");
     }
   }
 
@@ -701,12 +703,12 @@ export class Call {
     if (this.state.pictures.length > 0 || this.state.camera || this.state.screen) this.change({ pictures: [], camera: false, screen: false });
   }
 
-  private finish(problem?: string) {
+  private finish(problem?: string, notBegun = false) {
     if (this.ended) return;
     this.ended = true;
     this.hangUp();
     this.joined?.close();
-    this.change({ status: "left", over: true, problem: problem ?? this.reason });
+    this.change({ status: "left", over: true, problem: problem ?? this.reason, notBegun: notBegun && problem !== undefined });
   }
 }
 

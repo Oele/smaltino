@@ -856,6 +856,7 @@
   "Jump to the latest message": "Ir al último mensaje",
   "Video: {name}": "Vídeo: {name}",
   "The call ended: {problem}": "La llamada terminó: {problem}",
+  "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.": "La llamada no se inició, porque la identidad de {name} ha cambiado desde que la verificaste. Vuelve a verificarla o retira la verificación primero.",
   "You left the call.": "Has salido de la llamada.",
   "Joining the call…": "Entrando en la llamada…",
   "The call lost its connection, and is trying to get it back…": "La llamada ha perdido la conexión e intenta recuperarla…",

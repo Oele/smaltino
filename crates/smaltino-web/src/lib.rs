@@ -61,7 +61,8 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 /// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
 /// call whose SFU this device may not use, `MemberNotSecure` (said beside the call); of a pack
 /// that is to be saved, `PackTooLarge` (trying again does not help); of a picture that cannot
-/// go into a pack, `PictureRefused` (the others chosen with it can).
+/// go into a pack, `PictureRefused` (the others chosen with it can); of a call that was not begun
+/// for somebody's changed identity, `CallNotBegun` (its message the whole sentence to show).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
@@ -69,6 +70,7 @@ fn named_js_error(e: smaltino_core::Error) -> JsValue {
         smaltino_core::Error::MemberCallNotSecure(_) => Some("MemberNotSecure"),
         smaltino_core::Error::PackTooLarge => Some("PackTooLarge"),
         smaltino_core::Error::PictureRefused(..) => Some("PictureRefused"),
+        smaltino_core::Error::CallNotBegun(_) => Some("CallNotBegun"),
         _ => None,
     };
     let error = JsValue::from(js_error(e));
@@ -1004,12 +1006,12 @@ impl Client {
     /// whatever happens in it: our own standing, who is in it, the keys media is encrypted
     /// with, and its end. The media is the page's to see to.
     #[wasm_bindgen(js_name = joinCall)]
-    pub async fn join_call(&self, room_id: String, on_update: Function) -> Result<Call, JsError> {
+    pub async fn join_call(&self, room_id: String, on_update: Function) -> Result<Call, JsValue> {
         let handle = self
             .app
             .join_call(&room_id, callback(on_update))
             .await
-            .map_err(js_error)?;
+            .map_err(named_js_error)?;
         Ok(Call {
             handle: RefCell::new(Some(Rc::new(handle))),
         })
@@ -1037,12 +1039,12 @@ impl Client {
         user_id: String,
         video: bool,
         on_update: Function,
-    ) -> Result<Call, JsError> {
+    ) -> Result<Call, JsValue> {
         let handle = self
             .app
             .join_person_call(&room_id, &user_id, video, callback(on_update))
             .await
-            .map_err(js_error)?;
+            .map_err(named_js_error)?;
         Ok(Call {
             handle: RefCell::new(Some(Rc::new(handle))),
         })
