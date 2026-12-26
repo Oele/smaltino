@@ -12011,6 +12011,18 @@ async fn a_thread_from_before_keeps_its_count_when_the_app_starts_again() {
     })
     .await;
     xia.join_room(&room).await.unwrap();
+    // The thread is open before the conversation comes to its message, as from the list of
+    // threads, and read after: what is kept of it with the receipt is not what was known of
+    // it at first.
+    let (on_xia_thread, mut xia_thread_items) = channel::<Vec<TimelineItem>>();
+    let xia_thread = xia
+        .open_thread(&room, &question, on_xia_thread)
+        .await
+        .unwrap();
+    wait_for(&mut xia_thread_items, "the thread at xia's", |items| {
+        is_sent(items, "then I will")
+    })
+    .await;
     let (on_xia, mut xia_items) = channel::<Vec<TimelineItem>>();
     let xia_timeline = xia.open_timeline(&room, on_xia).await.unwrap();
     paged_back(&xia_timeline, &xia_items).await;
@@ -12019,7 +12031,12 @@ async fn a_thread_from_before_keeps_its_count_when_the_app_starts_again() {
     })
     .await;
 
+    xia_thread.mark_as_read().await.unwrap();
+    // (Its receipt comes back with the sync, of which nothing is told here.)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
     // The app is started again: what it shows comes from its store.
+    drop(xia_thread);
     drop(xia_timeline);
     let session = put_away(xia, xia_sub).await;
     let xia = App::restore(session, None).await.unwrap();

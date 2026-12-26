@@ -530,4 +530,17 @@ test("an emoji is taken out of its pack from the emoji, by whoever may change it
   await his.press("Delete");
   await expect(b.getByRole("alertdialog")).toHaveCount(0);
   expect(await named()).toEqual(["wheel"]);
+
+  // One that is a sticker too is gone among the stickers as well, in the picker that is open.
+  const [emoji, stickers] = [picker.getByRole("tab", { name: "Emoji", exact: true }), picker.getByRole("tab", { name: "Stickers", exact: true })];
+  await stickers.click();
+  const sticker = picker.getByRole("button", { name: "Send sticker: wheel" });
+  await expect(sticker).toBeVisible();
+  await emoji.click();
+  await wheel.click({ button: "right" });
+  await asked.getByRole("button", { name: "Take out" }).click();
+  await expect(wheel).toHaveCount(0);
+  await stickers.click();
+  await expect(sticker).toHaveCount(0);
+  await expect(picker.getByRole("alert")).toHaveCount(0);
 });

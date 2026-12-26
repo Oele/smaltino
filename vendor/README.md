@@ -2065,7 +2065,10 @@ What it does: the event is loaded with the corrections that the event cache hold
 valid one counts (`check_validity_of_replacement_events`, by when it was made, as the
 specification says). Where a gap lies between the event and the newest one, or its place is not
 known, the server is asked for it, once and for three seconds at most; without an answer it is as
-the device has it. The latest answer under a thread is shown with its corrections too, those this
+the device has it, and so it is where this device cannot read the server's. The corrections that the
+sync brought since the gap (`events_since_a_gap`) count with the server's answer, also those that
+came while it was waited for; those held from before it do not: one may have been deleted in the
+gap, and the server bundles the one that counts. The latest answer under a thread is shown with its corrections too, those this
 device holds: the timeline waits for that one, so the server is not asked. And a correction that
 comes at the end of a timeline without the message in it is taken over by the answers that quote it,
 where its sender is the message's, and it is encrypted if the room is.
@@ -2108,7 +2111,8 @@ server and the new one: "2 replies" where there were four.
 What it does: what the server said (how many, which was the latest and when that was sent) is kept
 in the thread's `ThreadInfo`, and the answers that are newer count with it; where more are held
 than that, those are counted, as before. An answer that is deleted goes off it, where this device
-holds that answer; else it does with the next word of the server.
+holds that answer; else it does with the next word of the server. An answer from a device whose
+clock is behind counts with the next word of the server too: it seems older than the latest one.
 
 `crates/smaltino-core/tests/lab.rs` has it:
 `a_thread_from_before_keeps_its_count_when_the_app_starts_again`.

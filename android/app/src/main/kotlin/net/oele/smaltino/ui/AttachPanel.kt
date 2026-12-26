@@ -32,7 +32,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -101,9 +100,9 @@ fun AttachPanel(
     val photos = canAttach && part.fills
     // (On a low window all of it at once, with the strip: there is no room for the grid.)
     val low = lowWindow()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = low)
+    val sheet = rememberSheetState()
     // With photos the panel reaches to the top of the screen: it opens half way, the strip
-    // and the buttons in sight, and drawn up the strip is a grid.
+    // and the buttons in sight, and drawn up the strip is a grid, as it is at once on a wide window.
     val high = photos && !low
     val grid = high && sheet.targetValue == SheetValue.Expanded
     // Allowed while it was open, it was as high as it needed: back to half way.

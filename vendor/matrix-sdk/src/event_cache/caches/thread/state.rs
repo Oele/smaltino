@@ -719,16 +719,20 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
     where
         F: FnOnce(&mut ThreadInfo),
     {
-        // (smaltino) The room's cache keeps what the server says of the thread.
-        let from_server = self
+        // (smaltino) The room's cache keeps what the server says of the thread, and with it
+        // how many replies there are and which is the latest, in the store alone.
+        let kept = self
             .store
             .load_thread_info(&self.state.room_id, &self.state.thread_id, true)
-            .await?
-            .and_then(|kept| kept.from_server);
+            .await?;
         let mut thread_info = self.state.thread_info.write().await;
 
         ObservableWriteGuard::update(&mut thread_info, |thread_info| {
-            thread_info.from_server = from_server;
+            if let Some(kept) = kept {
+                thread_info.number_of_replies = kept.number_of_replies;
+                thread_info.latest_event = kept.latest_event;
+                thread_info.from_server = kept.from_server;
+            }
             update(thread_info);
         });
 

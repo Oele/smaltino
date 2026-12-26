@@ -351,7 +351,10 @@ class PacksTest : AppTest() {
         }
     }
 
-    /** An emoji that is no sticker is taken out of its pack by a long press among the emoji, asked first. */
+    /**
+     * An emoji that is no sticker is taken out of its pack by a long press among the emoji, asked
+     * first; and one that is a sticker too is gone among the stickers of the open picker as well.
+     */
     @Test
     fun anEmojiIsTakenOutOfItsPack() {
         var room = ""
@@ -375,8 +378,20 @@ class PacksTest : AppTest() {
             if (answer == t("Cancel")) assertEquals("nothing changed yet", listOf("cup", "wheel"), named())
         }
         waitUntil("the cup gone") { gone(cup) }
-        waitFor("the other still there", hasTestTag("own-emoji") and hasContentDescription(":wheel:"))
+        val wheel = hasTestTag("own-emoji") and hasContentDescription(":wheel:")
+        waitFor("the other still there", wheel)
         assertEquals(listOf("wheel"), named())
+
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("it among the stickers", hasTestTag("sticker"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        waitFor("the emoji again", wheel)
+        app.onNode(wheel).performTouchInput { longClick() }
+        waitFor("asked again", hasText(t("Take this emoji out of the pack?")))
+        app.onNodeWithText(t("Take out")).performClick()
+        waitUntil("the wheel gone") { gone(wheel) }
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitUntil("gone among the stickers") { gone(hasTestTag("sticker")) }
     }
 
     /** A sticker pack of Signal's, by its link: seen first, and then with me in every room, its author named. */

@@ -49,6 +49,7 @@ use matrix_sdk_base::{
     deserialized_responses::{
         RawAnySyncOrStrippedState, RawSyncOrStrippedState, SyncOrStrippedState,
     },
+    event_cache::store::extract_event_relation,
     media::{MediaThumbnailSettings, store::IgnoreMediaRetentionPolicy},
     serde_helpers::extract_relation,
     store::{StateStoreExt, ThreadSubscriptionStatus},
@@ -58,7 +59,7 @@ use matrix_sdk_base::{crypto::RoomEventDecryptionResult, deserialized_responses:
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_common::BoxFuture;
 use matrix_sdk_common::{
-    deserialized_responses::TimelineEvent,
+    deserialized_responses::{TimelineEvent, UnsignedDecryptionResult, UnsignedEventLocation},
     executor::{JoinHandle, spawn},
     timeout::timeout,
 };
@@ -399,6 +400,16 @@ macro_rules! make_media_type {
             }
         }
     }};
+}
+
+/// (smaltino) Whether this device cannot read an event, or the correction that
+/// the server bundled in it.
+fn unreadable(event: &TimelineEvent) -> bool {
+    let bundled = event
+        .kind
+        .unsigned_encryption_map()
+        .and_then(|map| map.get(&UnsignedEventLocation::RelationsReplace));
+    event.kind.is_utd() || matches!(bundled, Some(UnsignedDecryptionResult::UnableToDecrypt(_)))
 }
 
 impl Room {
@@ -922,7 +933,10 @@ impl Room {
     /// What the event cache holds of an event from before a gap in what the
     /// sync brought is as it was then, and the event may have been deleted or
     /// corrected in there. With `ask_after_a_gap` the server is asked for such
-    /// a one; where it does not answer soon, it is as this device knows it.
+    /// a one; where it does not answer soon, or with something that this device
+    /// cannot read, it is as this device knows it. The corrections that the
+    /// sync brought since the gap count with the server's answer, also those
+    /// that came while it was waited for.
     pub async fn load_or_fetch_event_as_it_is(
         &self,
         event_id: &EventId,
@@ -931,9 +945,10 @@ impl Room {
         const WITHIN: Duration = Duration::from_secs(3);
 
         let mut held = None;
+        let mut cache = None;
         if let Some(event_cache) = self.client.event_cache() {
             match event_cache.room(self.room_id()).await {
-                Ok((room_event_cache, _drop_handles)) => {
+                Ok((room_event_cache, drop_handles)) => {
                     if let Some((event, corrections, before_a_gap)) =
                         room_event_cache.find_event_as_it_is(event_id).await?
                     {
@@ -942,6 +957,7 @@ impl Room {
                         }
                         held = Some((event, corrections));
                     }
+                    cache = Some((room_event_cache, drop_handles));
                 }
                 Err(err) => {
                     debug!("error when getting the event cache: {err}");
@@ -949,14 +965,26 @@ impl Room {
             }
         }
 
-        let Some(held) = held else {
-            return Ok((Box::pin(self.event(event_id, None)).await?, Vec::new()));
+        let event = if let Some(held) = held {
+            let once = RequestConfig::new().timeout(WITHIN).disable_retry();
+            match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
+                Ok(Ok(event)) if !unreadable(&event) || held.0.kind.is_utd() => event,
+                _ => return Ok(held),
+            }
+        } else {
+            Box::pin(self.event(event_id, None)).await?
         };
-        let once = RequestConfig::new().timeout(WITHIN).disable_retry();
-        match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
-            Ok(Ok(event)) => Ok((event, Vec::new())),
-            _ => Ok(held),
+
+        let mut corrections = Vec::new();
+        if let Some((cache, _drop_handles)) = cache {
+            corrections = cache.events_since_a_gap().await?;
+            corrections.retain(|one| {
+                extract_event_relation(one.raw()).is_some_and(|(corrected, relation)| {
+                    corrected == event_id && relation == RelationType::Replacement.as_str()
+                })
+            });
         }
+        Ok((event, corrections))
     }
 
     /// Try to load the event and its relations from the
