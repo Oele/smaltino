@@ -262,7 +262,7 @@ pub(super) fn webp(turn: u8, frames: u8) -> Vec<u8> {
 }
 
 /// The same moving picture in a file of `length` bytes: with more in its last frame than is
-/// needed to draw that, which nobody looks at.
+/// needed to draw that.
 pub(super) fn enlarged(file: &[u8], length: usize) -> Vec<u8> {
     // Without what follows its end, and what else is not needed.
     let kind = image::guess_format(file).unwrap();
@@ -270,18 +270,31 @@ pub(super) fn enlarged(file: &[u8], length: usize) -> Vec<u8> {
     let mut file = picture.bytes;
     let more = length - file.len();
     match kind {
-        // Between the last block of the last frame and the empty one after it.
+        // In blocks before those of the last frame: codes that say to begin anew, eight of which
+        // take as many bytes as one has bits.
         ImageFormat::Gif => {
+            let frame = file
+                .windows(3)
+                .rposition(|at| at == [0x21, 0xF9, 4])
+                .unwrap()
+                + 8;
+            let bits = frame + 10 + super::picture::colours(file[frame + 9]);
+            let width = usize::from(file[bits]) + 1;
+            let codes = (0..8).fold(0_u128, |all, n| all | 1 << (n * width + width - 1));
+            let codes = &codes.to_le_bytes()[..width];
+            // (Each block takes a byte more: so many of them that it comes out even.)
+            let sets = |count: usize| (more - count) / width;
+            let count = (1..more)
+                .filter(|count| (more - count).is_multiple_of(width))
+                .find(|count| (*count..=count * (255 / width)).contains(&sets(*count)))
+                .unwrap();
             let mut blocks = Vec::new();
-            while blocks.len() < more {
-                let left = more - blocks.len();
-                // (A block takes two bytes at least.)
-                let block = if left == 257 { 255 } else { left.min(256) };
-                blocks.push(u8::try_from(block - 1).unwrap());
-                blocks.resize(blocks.len() + block - 1, 7);
+            for n in 0..count {
+                let here = sets(count) / count + usize::from(n < sets(count) % count);
+                blocks.push(u8::try_from(here * width).unwrap());
+                blocks.extend(codes.repeat(here));
             }
-            let at = file.len() - 2;
-            file.splice(at..at, blocks);
+            file.splice(bits + 1..bits + 1, blocks);
         }
         ImageFormat::Png => {
             let mut parts = chunks(&file);

@@ -1667,7 +1667,10 @@ mod tests {
         let mut seen = 0;
         for (name, said) in expected.as_object().unwrap() {
             let kind = said["mime"].as_str().unwrap();
-            if !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&kind) {
+            // (What becomes of the damaged ones: `by_hand.rs`.)
+            if !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&kind)
+                || said["damaged"] == true
+            {
                 continue;
             }
             seen += 1;
@@ -1700,7 +1703,7 @@ mod tests {
                 assert_eq!(json!(samples::frames(&up).len()), said["frames"], "{name}");
             }
         }
-        assert_eq!(seen, 7);
+        assert_eq!(seen, 9);
     }
 
     #[test]

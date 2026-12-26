@@ -1131,7 +1131,7 @@ export function ChangePicture({ client, roomId }: { client: Client; roomId: stri
     setBusy(true);
     setProblem(undefined);
     try {
-      const { mime, bytes } = await readFile(file);
+      const { mime, bytes } = await readFile(client, file);
       await client.setRoomPicture(roomId, mime, bytes);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));

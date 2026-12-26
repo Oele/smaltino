@@ -470,17 +470,19 @@ async function asFullJpeg(bitmap: ImageBitmap): Promise<{ bytes: Uint8Array; mim
   return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/jpeg", width: bitmap.width, height: bitmap.height };
 }
 
-/** A file's name with the ending that says it is a JPEG now. */
-function asJpeg(name: string): string {
-  return /\.(jpe?g)$/i.test(name) ? name : `${name.replace(/\.[^./]+$/, "")}.jpg`;
+/** A file's name with the ending that says what kind of picture was made of it: a JPEG, or a PNG. */
+function endingAs(mime: string, name: string): string {
+  const [ending, has] = mime === "image/png" ? [".png", /\.png$/i] : [".jpg", /\.jpe?g$/i];
+  return has.test(name) ? name : name.replace(/\.[^./]+$/, "") + ending;
 }
 
 /**
  * A file picked or pasted by the user, read into what the core wants; a picture made smaller
  * where pictures go smaller, and a video larger than 720p made 720p then; a picture, a sound
- * or a video without its private metadata either way.
+ * or a video without its private metadata either way. Fails, in words for the user, for a
+ * picture whose file is so damaged that those cannot be taken out: it is not to be sent.
  */
-export async function readFile(file: File): Promise<{
+export async function readFile(client: Client, file: File): Promise<{
   name: string;
   mime: string;
   bytes: Uint8Array;
@@ -523,7 +525,7 @@ export async function readFile(file: File): Promise<{
           ? await asFullJpeg(bitmap)
           : undefined;
       if (smaller) {
-        if (smaller.mime === "image/jpeg" && mime !== "image/jpeg") name = asJpeg(name);
+        if (smaller.mime !== mime) name = endingAs(smaller.mime, name);
         ({ bytes, mime } = smaller);
         known = { width: smaller.width, height: smaller.height };
       }
@@ -542,16 +544,27 @@ export async function readFile(file: File): Promise<{
     known = await probe(file, "audio");
   }
   // Whatever goes as it is, or was made here, goes without what it says of where, when and by
-  // whom it was made (metadata.ts): a picture's EXIF, XMP and comments, a sound's tags, a
-  // video's place and dates and its timed metadata (where it was, moment by moment). Without
-  // anything of the picture or the sound being coded again.
-  if (/^(image|audio|video)\//.test(mime)) bytes = withoutMetadata(bytes);
+  // whom it was made: a picture's EXIF, XMP and comments, which the core takes out of the kinds
+  // that every app can show; a sound's tags, a video's place and dates and its timed metadata
+  // (where it was, moment by moment), and what a HEIC photo says (metadata.ts). Without anything
+  // of the picture or the sound being coded again, but for a picture whose file is damaged.
+  const left = mime.startsWith("image/") ? await client.pictureForMessage(bytes, name) : undefined;
+  if (left && left.type !== "other") {
+    ({ bytes } = left);
+    if (left.type === "anew") {
+      if (left.mime !== mime) name = endingAs(left.mime, name);
+      ({ mime } = left);
+      known = { ...known, width: left.width, height: left.height };
+    }
+  } else if (/^(image|audio|video)\//.test(mime)) {
+    bytes = withoutMetadata(bytes);
+  }
   return { name, mime, bytes, ...known };
 }
 
 /**
- * A picture chosen for a pack, for the core, which makes a large one smaller and refuses what not
- * every app can show (`stickers/by_hand.rs`): as it is, without its private metadata. Only a
+ * A picture chosen for a pack, for the core, which takes out its private metadata, makes a large
+ * one smaller and refuses what not every app can show (`stickers/by_hand.rs`): as it is. Only a
  * photo larger than one goes in a message, and a HEIC one, which the core cannot read, is
  * made a JPEG of that size first, where the browser can (for HEIC only Safari).
  */
@@ -564,7 +577,7 @@ export async function readForPack(file: File): Promise<Uint8Array> {
     }
     bitmap?.close();
   }
-  return withoutMetadata(bytes);
+  return bytes;
 }
 
 /** "0:07", "12:40", "1:02:05" */

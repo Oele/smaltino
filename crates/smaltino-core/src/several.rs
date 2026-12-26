@@ -84,7 +84,8 @@ pub enum NotSent {
     /// The account is suspended: it can read, but not send (`M_USER_SUSPENDED`).
     Suspended,
     /// What was to be sent could not be read, a file another app shared: what the apps say
-    /// of their own, before the core has it.
+    /// of their own, before the core has it. (Or a picture is not to go: `detail` then says why,
+    /// for the user, `NotTaken::Damaged`.)
     Unreadable,
     /// Anything else.
     Other,

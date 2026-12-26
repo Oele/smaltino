@@ -209,6 +209,12 @@ func notSentWords(_ why: NotSent?) -> String {
     }
 }
 
+/// The same of how it went in one: why a picture is not to be sent is said in the core's words
+/// (`withoutNotes`).
+private func notSentWords(_ outcome: SentTo) -> String {
+    (outcome.why == .unreadable ? outcome.detail : nil) ?? notSentWords(outcome.why)
+}
+
 /// What a notification says of an answer from it that did not go out, in the same words as
 /// on Android: the app's own for the kind of failure the core tells from its message
 /// `problem` (`not_sent_of`), then what the server said, where it refused it; where it said
@@ -266,8 +272,8 @@ struct SentSummary: View {
         let name = nameOf(room)
         let picture = Leading.picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl)
         if let outcome = sending.outcomes[room.id], !outcome.sent {
-            ListRow(name, supporting: notSentWords(outcome.why),
-                    supportingLines: 2, leading: picture,
+            ListRow(name, supporting: notSentWords(outcome),
+                    supportingLines: outcome.why == .unreadable ? 6 : 2, leading: picture,
                     trailing: .control(AnyView(
                         Button(t("Try again")) { sending.tryAgain(room) }
                             .buttonStyle(.borderless)
@@ -348,10 +354,13 @@ struct SharesToRooms: ViewModifier {
         sending = run
         guard let shared = ShareInbox.shared.take() else { return }
         Task {
-            guard let what = await read(shared) else {
+            let what: Outgoing
+            do {
+                what = try await read(shared)
+            } catch {
                 shared.done()
                 prepared = .unreadable
-                run.failRest(.unreadable, nil)
+                run.failRest(.unreadable, refusal(error))
                 return
             }
             prepared = .read(what)
@@ -377,11 +386,15 @@ struct SharesToRooms: ViewModifier {
     }
 
     /// Reads what was shared: the words, and the file as one picked to send is read (a photo
-    /// made smaller, a video's still); nil where the file cannot be.
-    private func read(_ shared: ShareInbox.Waiting) async -> Outgoing? {
+    /// made smaller, a video's still); throws where the file cannot be, or is not to be sent.
+    private func read(_ shared: ShareInbox.Waiting) async throws -> Outgoing {
         guard let file = shared.file else { return Outgoing(text: shared.text, file: nil) }
-        guard let picked = await readPicked(file) else { return nil }
-        return Outgoing(text: shared.text, file: picked.attachment)
+        return Outgoing(text: shared.text, file: try await readPicked(file).attachment)
+    }
+
+    /// Why a picture is not to be sent, in the core's words; nil for anything else.
+    private func refusal(_ error: Error) -> String? {
+        if case ClientError.PictureRefused(let why) = error { why } else { nil }
     }
 }
 

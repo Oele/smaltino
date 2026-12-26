@@ -61,7 +61,7 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 /// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
 /// call whose SFU this device may not use, `MemberNotSecure` (said beside the call); of a pack
 /// that is to be saved, `PackTooLarge` (trying again does not help); of a picture that cannot
-/// go into a pack, `PictureRefused` (the others chosen with it can).
+/// go into a pack, or with a message, `PictureRefused` (the others chosen with it can).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
@@ -1220,6 +1220,20 @@ impl Client {
     #[wasm_bindgen(js_name = hideSelected)]
     pub fn hide_selected(&self, text: &str, start: u32, end: u32) -> Result<JsValue, JsError> {
         to_js(&smaltino_core::hide_selected(text, start, end))
+    }
+
+    /// A `PictureForMessage`: what goes of a picture in a message, or as someone's or a room's
+    /// own (see `smaltino_core::picture_for_message`). One that cannot go fails as
+    /// `PictureRefused`, in words that name it by its `name`, where it has one.
+    #[wasm_bindgen(js_name = pictureForMessage)]
+    pub fn picture_for_message(
+        &self,
+        file: &[u8],
+        name: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let picture = smaltino_core::picture_for_message(file, name).map_err(named_js_error)?;
+        // (Not through what makes JSON of a value: its bytes stay bytes.)
+        serde_wasm_bindgen::to_value(&picture).map_err(|e| shape_error(e).into())
     }
 
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a

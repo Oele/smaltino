@@ -116,7 +116,7 @@ import net.oele.smaltino.ui.Viewed
 import net.oele.smaltino.ui.ViewerActions
 import net.oele.smaltino.ui.openTimeline
 import net.oele.smaltino.ui.rememberRooms
-import net.oele.smaltino.ui.MediaMetadata
+import net.oele.smaltino.ui.withoutNotes
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import kotlinx.coroutines.runBlocking
@@ -1116,7 +1116,7 @@ class FilesTest : AppTest() {
     }
 
     /**
-     * What is sent says nothing of where, when and by whom it was made ([MediaMetadata]): samples
+     * What is sent says nothing of where, when and by whom it was made ([withoutNotes]): samples
      * from tests/fixtures/metadata, picked as files, as the server keeps them. A photo made
      * smaller is made anew; with pictures going as they are, each goes as it was but for its
      * metadata, and a turned photo upright. A sound and a video go as they are, but for their
@@ -1154,6 +1154,10 @@ class FilesTest : AppTest() {
             return (0..bytes.size - sought.size).any { at -> sought.indices.all { bytes[at + it] == sought[it] } }
         }
         fun files() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+        /** The sample `name` as it is to go. */
+        fun clean(name: String) = withoutNotes(
+            Attachment(name, expected.getJSONObject(name).getString("mime"), sample(name), null, null, null, null, null, null),
+        ).bytes
         /** Sends the sample `name` as the file `named`, and gives it as it reached Lea, with its message. */
         fun sent(name: String, named: String): Pair<EventBody.Media, ByteArray> {
             answer(Intent.ACTION_GET_CONTENT, atHand(named, sample(name)))
@@ -1176,11 +1180,25 @@ class FilesTest : AppTest() {
             net.oele.smaltino.ui.Sending.choose(instrumentation.targetContext, false)
             for (name in listOf("exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.ogg", "located.mp4", "timed.mov", "timed.mp4")) {
                 val (_, bytes) = sent(name, name)
-                assertTrue("$name as sent: as it was, but for its metadata", bytes.contentEquals(MediaMetadata.withoutMetadata(sample(name))))
+                assertTrue("$name as sent: as it was, but for its metadata", bytes.contentEquals(clean(name)))
             }
+            // One whose file is damaged goes in a new one; one that moves is not sent, and why is said.
+            for (name in listOf("stray.jpg", "cut.png")) sent(name, name)
+            answer(Intent.ACTION_GET_CONTENT, atHand("cut.webp", sample("cut.webp")))
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
+            app.onNodeWithTag("attach-files").performClick()
+            waitFor(
+                "why it is not sent",
+                hasText(
+                    t(
+                        "{name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.",
+                        "name" to "cut.webp",
+                    ),
+                    substring = true,
+                ),
+            )
             // A turned photo goes upright, as it is shown, without even its orientation note.
             val (turned, bytes) = sent("turned.jpg", "turned.jpg")
-            assertEquals(1, MediaMetadata.orientationOf(bytes))
             assertFalse("no EXIF left", holds(bytes, "Exif\u0000\u0000"))
             assertEquals(48u to 64u, turned.width to turned.height)
         } finally {

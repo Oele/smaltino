@@ -168,7 +168,7 @@ function Profile({ client, own }: { client: Client; own: Own }) {
   function savePicture(file: File | undefined) {
     if (!file) return;
     void change(async () => {
-      const { mime, bytes } = await readFile(file);
+      const { mime, bytes } = await readFile(client, file);
       return { avatar_url: await client.setAvatar(mime, bytes) };
     });
   }

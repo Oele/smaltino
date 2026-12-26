@@ -5,7 +5,7 @@ Every file is small and made from nothing (a gradient, a tone, a test picture), 
 metadata that names nobody: each text field holds PRIVATE-MARKER, GPS points at the sea
 (12.3456 N, 65.4321 E) and dates are 2001-02-03. expected.json says for each file what it is,
 how large it is shown, how many frames it has and how long it plays, which bytes must be gone
-after stripping and which must stay.
+after stripping and which must stay; and of a damaged one what becomes of it (`damaged`).
 
 Run it again only to change the samples (it needs Pillow, ffmpeg, exiftool and ImageMagick
 with HEIC/AVIF); the tests read the files as they are committed.
@@ -588,8 +588,85 @@ def timed(expected: dict) -> None:
     timed_mp4(expected, picture, tone)
 
 
+def jpeg_parts(data: bytes) -> list[bytes]:
+    """The beginning of a JPEG, each of its parts up to its picture, and all the rest."""
+    parts, at = [data[:2]], 2
+    while data[at + 1] != 0xDA:
+        end = at + 2 + int.from_bytes(data[at + 2 : at + 4], "big")
+        parts.append(data[at:end])
+        at = end
+    return [*parts, data[at:]]
+
+
+def damaged(expected: dict) -> None:
+    """Files that are not quite as their kind should be, of samples that are: "damaged" says so,
+    "anew" the kind that such a picture is written anew as, and "refused" that it moves and
+    cannot be sent. And two with notes in places of their own that are not damaged."""
+    exif, turned = ((HERE / name).read_bytes() for name in ("exif.jpg", "turned.jpg"))
+    notes = expected["exif.jpg"]["forbidden"]
+
+    # Bytes that belong to nothing between two parts, after the camera's notes; and a part of a
+    # kind that nobody knows.
+    unknown = b"\xff\xf5" + struct.pack(">H", 2 + len(MARK)) + MARK.encode()
+    for name, whole, between, size in (
+        ("stray.jpg", exif, b"stray", (W, H)),
+        ("stray-turned.jpg", turned, b"stray", (H, W)),
+        ("unknown.jpg", exif, unknown, (W, H)),
+    ):
+        parts = jpeg_parts(whole)
+        (HERE / name).write_bytes(b"".join([*parts[:-2], between, *parts[-2:]]))
+        expected[name] = {
+            "mime": "image/jpeg", "width": size[0], "height": size[1], "frames": 1, "damaged": True, "anew": "image/jpeg",
+            "forbidden": notes, "kept": ["ICC_PROFILE"],
+        }
+
+    # A small copy in the part that says which kind of JPEG it is: eight pixels by two.
+    parts = jpeg_parts(exif)
+    assert parts[1][4:9] == b"JFIF\0"
+    copy = (MARK.encode() * 4)[: 8 * 2 * 3]
+    jfif = parts[1][4:16] + bytes((8, 2)) + copy
+    parts[1] = b"\xff\xe0" + struct.pack(">H", 2 + len(jfif)) + jfif
+    (HERE / "small-copy.jpg").write_bytes(b"".join(parts))
+    expected["small-copy.jpg"] = dict(expected["exif.jpg"], kept=["ICC_PROFILE", "JFIF"])
+
+    # Broken off: a PNG just before its picture is whole, a GIF in its last frame, and a WebP
+    # that moves.
+    png = (HERE / "text.png").read_bytes()
+    after = png.rindex(b"tEXt") - 4
+    (HERE / "cut.png").write_bytes(png[: after - 40])
+    expected["cut.png"] = {
+        "mime": "image/png", "width": W, "height": H, "frames": 1, "damaged": True, "anew": "image/png",
+        "forbidden": [MARK, "tEXt", "zTXt", "iTXt", "eXIf", "tIME"], "kept": ["iCCP"],
+    }
+    gif = (HERE / "comment.gif").read_bytes()
+    (HERE / "cut.gif").write_bytes(gif[:-200])
+    expected["cut.gif"] = dict(expected["comment.gif"], frames=2, durationMs=300, damaged=True)
+    webp = (HERE / "moving.webp").read_bytes()
+    # (Its notes stand at its end: here they come before its frames.)
+    chunks, at = [], 12
+    while at < len(webp):
+        end = at + 8 + (int.from_bytes(webp[at + 4 : at + 8], "little") + 1 & ~1)
+        chunks.append(webp[at:end])
+        at = end
+    told = [c for c in chunks if c[:4] in (b"EXIF", b"XMP ")]
+    drawn = [c for c in chunks if c not in told]
+    whole = b"".join([drawn[0], *told, *drawn[1:]])
+    (HERE / "cut.webp").write_bytes((b"RIFF" + struct.pack("<I", len(whole) + 4) + b"WEBP" + whole)[:-100])
+    expected["cut.webp"] = dict(expected["moving.webp"], damaged=True, refused=True, kept=[])
+
+    # A part of a program's own within a frame of a WebP.
+    own = b"mine" + struct.pack("<I", len(MARK)) + MARK.encode()
+    for n, c in enumerate(chunks):
+        if c[:4] == b"ANMF":
+            size = int.from_bytes(c[4:8], "little")
+            chunks[n] = b"ANMF" + struct.pack("<I", size + len(own)) + c[8:] + own
+    whole = b"".join(chunks)
+    (HERE / "in-frames.webp").write_bytes(b"RIFF" + struct.pack("<I", len(whole) + 4) + b"WEBP" + whole)
+    expected["in-frames.webp"] = dict(expected["moving.webp"], forbidden=[*expected["moving.webp"]["forbidden"], "mine"])
+
+
 GROUPS = {"jpegs": None, "pngs": None, "gif": gif, "webps": None, "heifs": heifs, "bmps": bmps, "sounds": sounds, "videos": videos,
-          "timed": timed}
+          "timed": timed, "damaged": damaged}
 
 
 def main() -> None:
@@ -611,13 +688,14 @@ def main() -> None:
         sounds(expected)
         videos(expected)
         timed(expected)
+        damaged(expected)
     # Every sample has what it is to lose: checked here, so that a test never passes on a
     # sample that had nothing to strip.
     for name, about in expected.items():
         data = (HERE / name).read_bytes()
         assert MARK.encode() in data, name
         for kept in about["kept"]:
-            assert kept.encode("latin-1") in data, (name, kept)
+            assert about.get("damaged") or kept.encode("latin-1") in data, (name, kept)
     (HERE / "expected.json").write_text(json.dumps(expected, indent=1, sort_keys=True) + "\n")
 
 

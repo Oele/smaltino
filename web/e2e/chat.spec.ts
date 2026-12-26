@@ -3487,8 +3487,8 @@ test("names, pictures and files", async ({ browser }) => {
   // Where the browser can share files, the picture itself is handed to its sheet, in the click.
   await wallViewer.getByRole("button", { name: "Share" }).click();
   await expect.poll(() => a.evaluate(() => (window as unknown as { handed: unknown[] }).handed)).toEqual([
-    // (As it was sent: without the words its PNG had, metadata.spec.ts.)
-    [basename(WALL), "image/png", withoutMetadata(readFileSync(WALL)).length, "click"],
+    // (As it was sent: without the words its PNG had, three parts of 49, 49 and 52 bytes.)
+    [basename(WALL), "image/png", readFileSync(WALL).length - 150, "click"],
   ]);
   await wallViewer.getByRole("button", { name: /^Back to / }).click();
   await expect(wallViewer).toHaveCount(0);

@@ -53,7 +53,7 @@ mod picture_samples;
 mod signal;
 mod spaces;
 pub use brought::{Bringing, Brought};
-pub use by_hand::NotTaken;
+pub use by_hand::{NotTaken, PictureForMessage, picture_for_message};
 pub(crate) use emoji_zip::Looked;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 pub use linked::LinkedPacks;

@@ -142,14 +142,14 @@ struct GifBody: View {
             problem = nil
             Task {
                 do {
-                    // (Without what a program wrote into it, as every picture sent.)
-                    let bytes = MediaMetadata.withoutMetadata(try await GifSearch.bytes(session.client, gif.url))
+                    let bytes = try await GifSearch.bytes(session.client, gif.url)
                     // Named after what it shows, as far as that makes a file name.
                     let named = String(gif.title.filter { $0.isLetter || $0.isNumber || " _-".contains($0) }).trimmed
                     // Handed over as a file, to be sent like one: with words, or taken back.
-                    let file = Attachment(filename: (named.isEmpty ? "giphy" : named) + ".gif", mime: "image/gif", bytes: bytes,
-                                          width: gif.width, height: gif.height, duration: nil, caption: nil, thumbnail: nil, voice: nil)
-                    pick(Picked(attachment: file, preview: UIImage(data: bytes)))
+                    // (Without what a program wrote into it, as every picture sent.)
+                    let file = try await withoutNotes(Attachment(filename: (named.isEmpty ? "giphy" : named) + ".gif", mime: "image/gif", bytes: bytes,
+                                          width: gif.width, height: gif.height, duration: nil, caption: nil, thumbnail: nil, voice: nil))
+                    pick(Picked(attachment: file, preview: UIImage(data: file.bytes)))
                 } catch {
                     problem = said(error)
                 }

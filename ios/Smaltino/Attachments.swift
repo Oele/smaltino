@@ -31,10 +31,10 @@ struct Picked: Identifiable {
 /// a PNG is only brought down where it is larger than that; a GIF, or anything that moves,
 /// goes as it is. With that switched off a picture goes as it is, but for a HEIC photo,
 /// which goes as JPEG at its full size, and a JPEG to be turned, which goes upright. Either
-/// way a picture, a sound or a video goes without its private metadata (MediaMetadata). A
-/// picture has its size and, when it is large, a small version; a video its shape, its length
-/// and its first picture.
-func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
+/// way a picture, a sound or a video goes without its private metadata (`withoutNotes`, which
+/// refuses some damaged pictures). A picture has its size and, when it is large, a small
+/// version; a video its shape, its length and its first picture.
+func attachment(named name: String, data: Data, type: UTType?) async throws -> Picked {
     var name = name
     var bytes = data
     var mime = type?.preferredMIMEType ?? "application/octet-stream"
@@ -66,10 +66,7 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
             bytes = made.data
             if !png {
                 mime = "image/jpeg"
-                let lower = name.lowercased()
-                if !lower.hasSuffix(".jpg") && !lower.hasSuffix(".jpeg") {
-                    name = (name as NSString).deletingPathExtension + ".jpg"
-                }
+                name = endingAs(mime, name)
             }
             width = UInt32(made.width)
             height = UInt32(made.height)
@@ -83,7 +80,7 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
             name = (name as NSString).deletingPathExtension + ".jpg"
             width = UInt32(made.width)
             height = UInt32(made.height)
-        } else if mime == "image/jpeg", MediaMetadata.orientationOf(bytes) != 1,
+        } else if mime == "image/jpeg", orientation(source) != 1,
                   let made = resized(bytes, side: max(w, h), png: false, quality: 0.92) {
             // So does a JPEG whose orientation note says it is to be turned: it goes upright,
             // as on Android and the web (the note is all that would be left of its notes
@@ -135,16 +132,54 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
             }
         }
     }
-    // Whatever goes as it is, or was made here, goes without what it says of where, when and by
-    // whom it was made (MediaMetadata): a picture's EXIF, XMP and comments, a sound's tags, a
-    // video's place and dates and its timed metadata (where it was, moment by moment). Without
-    // anything of the picture or the sound being coded again.
-    if mime.hasPrefix("image/") || mime.hasPrefix("audio/") || mime.hasPrefix("video/") {
-        bytes = MediaMetadata.withoutMetadata(bytes)
+    let made = Attachment(filename: name, mime: mime, bytes: bytes, width: width, height: height,
+                          duration: duration, caption: nil, thumbnail: thumbnail, voice: nil)
+    return Picked(attachment: try await withoutNotes(made), preview: preview)
+}
+
+/// What goes of `file`: whatever goes as it is, or was made here, goes without what it says of
+/// where, when and by whom it was made: a picture's EXIF, XMP and comments, which the core takes
+/// out of the kinds that every app can show; a sound's tags, a video's place and dates and its
+/// timed metadata (where it was, moment by moment), and what a HEIC photo says (MediaMetadata).
+/// Without anything of the picture or the sound being coded again, but for a picture whose file
+/// is damaged. One so damaged that those cannot be taken out is not to be sent, and is thrown as
+/// `ClientError.PictureRefused`, in words for the user. (Off the main thread, as it is async.)
+func withoutNotes(_ file: Attachment) async throws -> Attachment {
+    var file = file
+    if file.mime.hasPrefix("image/") {
+        switch try pictureForMessage(file: file.bytes, name: file.filename) {
+        case .other: break
+        case .asItWas(let bytes):
+            file.bytes = bytes
+            return file
+        case .anew(let bytes, let mime, let width, let height):
+            if mime != file.mime { file.filename = endingAs(mime, file.filename) }
+            file.mime = mime
+            file.bytes = bytes
+            file.width = width
+            file.height = height
+            return file
+        }
     }
-    let attachment = Attachment(filename: name, mime: mime, bytes: bytes, width: width, height: height,
-                                duration: duration, caption: nil, thumbnail: thumbnail, voice: nil)
-    return Picked(attachment: attachment, preview: preview)
+    if ["image/", "audio/", "video/"].contains(where: { file.mime.hasPrefix($0) }) {
+        file.bytes = MediaMetadata.withoutMetadata(file.bytes)
+    }
+    return file
+}
+
+/// A file chosen to send that could not be read.
+struct NotRead: Error {}
+
+/// What is said of a file that could not be read, `words`; or why a picture is not to be sent.
+func notRead(_ error: Error, _ words: String) -> String {
+    if case ClientError.PictureRefused(let why) = error { why } else { words }
+}
+
+/// A file's name with the ending that says what kind of picture was made of it: a JPEG, or a PNG.
+private func endingAs(_ mime: String, _ name: String) -> String {
+    let endings = mime == "image/png" ? ["png"] : ["jpg", "jpeg"]
+    let name = name as NSString
+    return endings.contains(name.pathExtension.lowercased()) ? name as String : name.deletingPathExtension + "." + endings[0]
 }
 
 /// The shorter side, in pixels, of a video as it is sent when videos go smaller: 720p.
@@ -186,8 +221,13 @@ private func pixels(_ source: CGImageSource) -> (Int, Int) {
     let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
     let w = properties[kCGImagePropertyPixelWidth] as? Int ?? 0
     let h = properties[kCGImagePropertyPixelHeight] as? Int ?? 0
-    let orientation = properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
-    return orientation >= 5 ? (h, w) : (w, h)
+    return orientation(source) >= 5 ? (h, w) : (w, h)
+}
+
+/// How a picture's orientation note says it is to be turned (1 to 8), or 1 for not at all.
+private func orientation(_ source: CGImageSource) -> UInt32 {
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+    return properties[kCGImagePropertyOrientation] as? UInt32 ?? 1
 }
 
 /// A picture brought down to at most `side` pixels on its longer side (never up), upright,
@@ -211,7 +251,9 @@ private func encoded(_ image: CGImage, png: Bool, quality: Double) -> Data? {
     else { return nil }
     CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
     // (Without what ImageIO writes of its own into it besides the picture and its colours.)
-    return CGImageDestinationFinalize(destination) ? MediaMetadata.withoutMetadata(out as Data) : nil
+    guard CGImageDestinationFinalize(destination),
+          case .asItWas(let bytes)? = try? pictureForMessage(file: out as Data, name: nil) else { return nil }
+    return bytes
 }
 
 /// A video from the photo library, as a file of its own.
@@ -237,27 +279,26 @@ private let stampFormat: DateFormatter = {
 }()
 
 /// Reads what was chosen from the photo library: a picture or a video, named after when it
-/// was chosen (the library gives no name).
-func readPicked(_ item: PhotosPickerItem) async -> Picked? {
+/// was chosen (the library gives no name). Throws `NotRead`, or as `withoutNotes`.
+func readPicked(_ item: PhotosPickerItem) async throws -> Picked {
     let type = item.supportedContentTypes.first { $0.conforms(to: .movie) || $0.conforms(to: .image) }
         ?? item.supportedContentTypes.first
     let stamp = stampFormat.string(from: .now)
     if type?.conforms(to: .movie) == true {
-        guard let movie = try? await item.loadTransferable(type: Movie.self) else { return nil }
+        guard let movie = try? await item.loadTransferable(type: Movie.self) else { throw NotRead() }
         defer { try? FileManager.default.removeItem(at: movie.url) }
-        guard let data = try? Data(contentsOf: movie.url) else { return nil }
+        guard let data = try? Data(contentsOf: movie.url) else { throw NotRead() }
         let ext = movie.url.pathExtension.isEmpty ? (type?.preferredFilenameExtension ?? "mov") : movie.url.pathExtension
-        return await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? type)
+        return try await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? type)
     }
-    guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
-    return await attachment(named: "IMG_\(stamp).\(type?.preferredFilenameExtension ?? "jpg")", data: data, type: type)
+    guard let data = try? await item.loadTransferable(type: Data.self) else { throw NotRead() }
+    return try await attachment(named: "IMG_\(stamp).\(type?.preferredFilenameExtension ?? "jpg")", data: data, type: type)
 }
 
-/// Reads a picture chosen from the library for a pack, for the core, which makes a large one
-/// smaller and refuses what not every app can show: as it is, without its private metadata
-/// (MediaMetadata). Only a photo larger than one goes in a message, and one of the camera's own
-/// kinds that the core cannot read (HEIC, raw), is made a JPEG of that size first. As on Android
-/// and the web.
+/// Reads a picture chosen from the library for a pack, for the core, which takes out its private
+/// metadata, makes a large one smaller and refuses what not every app can show: as it is. Only a
+/// photo larger than one goes in a message, and one of the camera's own kinds that the core
+/// cannot read (HEIC, raw), is made a JPEG of that size first. As on Android and the web.
 func readForPack(_ item: PhotosPickerItem) async -> EmojiFile? {
     guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
     let source = CGImageSourceCreateWithData(data as CFData, nil)
@@ -269,18 +310,18 @@ func readForPack(_ item: PhotosPickerItem) async -> EmojiFile? {
             photo = resized(data, side: sentSide, png: false, quality: 0.88)?.data
         }
     }
-    return EmojiFile(name: pictureName(kind?.preferredFilenameExtension ?? "jpg"), bytes: MediaMetadata.withoutMetadata(photo ?? data))
+    return EmojiFile(name: pictureName(kind?.preferredFilenameExtension ?? "jpg"), bytes: photo ?? data)
 }
 
 /// Reads a photo or a video chosen in the panel behind the plus (AttachPanel.swift), as one
 /// chosen in iOS's picker is read: as it looks now (edited, where it was), named after when it
 /// was chosen; fetched from iCloud where it is only there.
-func readPicked(_ asset: PHAsset) async -> Picked? {
+func readPicked(_ asset: PHAsset) async throws -> Picked {
     let stamp = stampFormat.string(from: .now)
     if asset.mediaType == .video {
         let resources = PHAssetResource.assetResources(for: asset)
         guard let resource = resources.first(where: { $0.type == .fullSizeVideo }) ?? resources.first(where: { $0.type == .video })
-        else { return nil }
+        else { throw NotRead() }
         let ext = (resource.originalFilename as NSString).pathExtension.isEmpty ? "mov" : (resource.originalFilename as NSString).pathExtension
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).\(ext)")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -291,8 +332,8 @@ func readPicked(_ asset: PHAsset) async -> Picked? {
                 done.resume(returning: error == nil)
             }
         }
-        guard written, let data = try? Data(contentsOf: file) else { return nil }
-        return await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? .movie)
+        guard written, let data = try? Data(contentsOf: file) else { throw NotRead() }
+        return try await attachment(named: "VID_\(stamp).\(ext)", data: data, type: UTType(filenameExtension: ext) ?? .movie)
     }
     let options = PHImageRequestOptions()
     options.version = .current
@@ -303,17 +344,17 @@ func readPicked(_ asset: PHAsset) async -> Picked? {
             done.resume(returning: (data, kind))
         }
     }
-    guard let data else { return nil }
+    guard let data else { throw NotRead() }
     let type = kind.flatMap { UTType($0) } ?? .jpeg
-    return await attachment(named: "IMG_\(stamp).\(type.preferredFilenameExtension ?? "jpg")", data: data, type: type)
+    return try await attachment(named: "IMG_\(stamp).\(type.preferredFilenameExtension ?? "jpg")", data: data, type: type)
 }
 
 /// Reads a file chosen among the device's files.
-func readPicked(_ url: URL) async -> Picked? {
+func readPicked(_ url: URL) async throws -> Picked {
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
-    guard let data = try? Data(contentsOf: url) else { return nil }
-    return await attachment(named: url.lastPathComponent, data: data, type: UTType(filenameExtension: url.pathExtension))
+    guard let data = try? Data(contentsOf: url) else { throw NotRead() }
+    return try await attachment(named: url.lastPathComponent, data: data, type: UTType(filenameExtension: url.pathExtension))
 }
 
 /// A name for a picture that came without one (pasted in, handed over by the keyboard, or

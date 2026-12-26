@@ -1,31 +1,30 @@
-// What a picture, a sound or a video says about where, when and by whom it was made, taken
-// out of it before it is sent: the camera's notes (EXIF, with the place among them), XMP and
-// IPTC, comments, tags of sounds, and the place and dates of videos, with their tracks of
-// timed metadata (where it was, moment by moment). Losslessly: the parts that hold such notes
-// are dropped, or blanked where the file must keep its length (MP4 and its kin, Matroska),
-// and nothing of the picture or the sound is coded again, so that quality, frames, timing and
-// transparency stay as they were.
+// What a sound, a video or a photo in HEIC or AVIF says about where, when and by whom it was
+// made, taken out of it before it is sent: the camera's notes (EXIF, with the place among them),
+// XMP, tags of sounds, and the place and dates of videos, with their tracks of timed metadata
+// (where it was, moment by moment). Losslessly: the parts that hold such notes are dropped, or
+// blanked where the file must keep its length (MP4 and its kin, Matroska), and nothing of the
+// picture or the sound is coded again, so that quality and timing stay as they were.
+//
+// Not of a JPEG, PNG, GIF or WebP: the core takes those out, once for all three apps
+// (crates/smaltino-core, `picture_for_message`; `readFile` in media.ts asks it).
 //
 // The same on Android (ui/MediaMetadata.kt) and iOS (MediaPrivacy/MediaMetadata.swift); the
 // sample files in tests/fixtures/metadata are stripped by the tests of all three.
 //
-// Written from the formats' own specifications: JPEG (ITU T.81, JFIF, Exif 2.32), PNG (third
-// edition), GIF89a, WebP's RIFF container, BMP, ISO/IEC 14496-12 (MP4, MOV, M4A, HEIF, AVIF;
-// timed metadata, movie fragments) with the QuickTime File Format (boxed timed metadata) and
-// 23008-12 (HEIF items), RIFF WAVE, Ogg (RFC 3533) with Opus (RFC 7845) and Vorbis I,
-// ID3v2/ID3v1/APEv2, FLAC (RFC 9639) and Matroska/EBML (RFC 8794, RFC 9559).
+// Written from the formats' own specifications: BMP, ISO/IEC 14496-12 (MP4, MOV, M4A, HEIF,
+// AVIF; timed metadata, movie fragments) with the QuickTime File Format (boxed timed metadata)
+// and 23008-12 (HEIF items), RIFF WAVE, Ogg (RFC 3533) with Opus (RFC 7845) and Vorbis I,
+// ID3v2/ID3v1/APEv2, FLAC (RFC 9639) and Matroska/EBML (RFC 8794, RFC 9559); and for a photo's
+// orientation JPEG (ITU T.81) and Exif 2.32.
 
 /** Seen in every text field of the samples; not used here, for the tests. */
 export const SAMPLE_MARK = "PRIVATE-MARKER";
 
 /**
  * `bytes` without their private metadata, if they are a kind of file this knows; as they are
- * otherwise, and where they are not as their kind says they should be. May change `bytes`
- * themselves (the kinds that keep their length) and give them back.
- *
- * A JPEG, PNG or WebP picture whose orientation note says it is to be turned keeps that note
- * alone, so that it is still shown upright; the apps put such a photo upright before this,
- * where they can.
+ * otherwise (a JPEG, PNG, GIF or WebP too: those are the core's), and where they are not as
+ * their kind says they should be. May change `bytes` themselves (the kinds that keep their
+ * length) and give them back.
  */
 export function withoutMetadata(bytes: Uint8Array): Uint8Array {
   try {
@@ -36,22 +35,18 @@ export function withoutMetadata(bytes: Uint8Array): Uint8Array {
   }
 }
 
-/** The orientation a JPEG, PNG or WebP picture's EXIF note gives (1 to 8), or 1 for none. */
+/** The orientation a JPEG's EXIF note gives (1 to 8), or 1 for none. */
 export function orientationOf(bytes: Uint8Array): number {
   try {
-    const exif = isJpeg(bytes) ? jpegExif(bytes) : isPng(bytes) ? pngExif(bytes) : isRiff(bytes, "WEBP") ? webpExif(bytes) : undefined;
-    return exif ? tiffOrientation(tiffOf(exif)) : 1;
+    const exif = isJpeg(bytes) ? jpegExif(bytes) : undefined;
+    return exif ? tiffOrientation(exif) : 1;
   } catch {
     return 1;
   }
 }
 
 function stripped(b: Uint8Array): Uint8Array | undefined {
-  if (isJpeg(b)) return jpeg(b);
-  if (isPng(b)) return png(b);
-  if (ascii(b, 0, 6) === "GIF87a" || ascii(b, 0, 6) === "GIF89a") return gif(b);
-  if (isRiff(b, "WEBP")) return webp(b);
-  if (isRiff(b, "WAVE")) return wave(b);
+  if (isWave(b)) return wave(b);
   if (ascii(b, 0, 4) === "OggS") return ogg(b);
   if (ascii(b, 0, 4) === "fLaC") return flac(b);
   if (ascii(b, 0, 3) === "ID3") return id3(b);
@@ -141,7 +136,7 @@ function latin1(s: string): Uint8Array {
   return Uint8Array.from(s, (c) => c.charCodeAt(0));
 }
 
-// ---- EXIF orientation ------------------------------------------------------------------------
+// ---- A JPEG's orientation --------------------------------------------------------------------
 
 /** The orientation in a TIFF structure's first directory (as EXIF is), or 1. */
 function tiffOrientation(tiff: Uint8Array): number {
@@ -161,19 +156,6 @@ function tiffOrientation(tiff: Uint8Array): number {
   }
   return 1;
 }
-
-/** A TIFF structure that says only the orientation, as EXIF: all that is kept of a turned picture's notes. */
-function orientationTiff(orientation: number): Uint8Array {
-  // "MM", 42, the first directory at 8; one entry: 0x0112, SHORT, one, the value; no next.
-  return Uint8Array.of(0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0);
-}
-
-/** The TIFF in an EXIF block that may start with "Exif\0\0". */
-function tiffOf(exif: Uint8Array): Uint8Array {
-  return ascii(exif, 0, 4) === "Exif" && exif[4] === 0 ? exif.subarray(6) : exif;
-}
-
-// ---- JPEG ------------------------------------------------------------------------------------
 
 function isJpeg(b: Uint8Array): boolean {
   return b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
@@ -204,207 +186,14 @@ function jpegExif(b: Uint8Array): Uint8Array | undefined {
   return undefined;
 }
 
-/**
- * A JPEG without its APP segments other than JFIF, the colour profile and Adobe's (which
- * says how its colours are coded), without comments, and without what follows its end (the
- * other pictures of an MPF file: depth, a gain map, a camera maker's own data).
- */
-function jpeg(b: Uint8Array): Uint8Array | undefined {
-  const out = new Out();
-  out.add(b.subarray(0, 2));
-  let i = 2;
-  for (;;) {
-    if (i >= b.length) break;
-    if (b[i] !== 0xff) return undefined;
-    while (b[i + 1] === 0xff) i++;
-    const marker = byte(b, i + 1);
-    if (marker === 0xd9) {
-      out.add(b.subarray(i, i + 2));
-      break;
-    }
-    if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
-      out.add(b.subarray(i, i + 2));
-      i += 2;
-      continue;
-    }
-    const end = i + 2 + u16be(b, i + 2);
-    if (end > b.length) return undefined;
-    const payload = i + 4;
-    if (marker === 0xe1) {
-      // EXIF (with the place, the camera, the times, a small copy), XMP: all of it, but a
-      // turned picture's orientation.
-      if (ascii(b, payload, 4) === "Exif") {
-        const orientation = tiffOrientation(b.subarray(payload + 6, end));
-        if (orientation !== 1) {
-          const tiff = orientationTiff(orientation);
-          const segment = new Uint8Array(4 + 6 + tiff.length);
-          segment.set([0xff, 0xe1, 0, 2 + 6 + tiff.length]);
-          segment.set(latin1("Exif\0\0"), 4);
-          segment.set(tiff, 10);
-          out.add(segment);
-        }
-      }
-    } else if (
-      (marker === 0xe0 && ascii(b, payload, 5) === "JFIF\0") ||
-      (marker === 0xe2 && ascii(b, payload, 12) === "ICC_PROFILE\0") ||
-      (marker === 0xee && ascii(b, payload, 5) === "Adobe") ||
-      ((marker < 0xe0 || marker > 0xef) && marker !== 0xfe)
-    ) {
-      out.add(b.subarray(i, end));
-    }
-    i = end;
-    if (marker === 0xda) {
-      // The coded picture, to the next marker: 0xff 0x00 is a 0xff of the picture, and the
-      // restart markers are part of it.
-      const from = i;
-      while (i < b.length) {
-        if (b[i] !== 0xff) {
-          i++;
-          continue;
-        }
-        let next = i + 1;
-        while (b[next] === 0xff) next++;
-        if (next >= b.length) {
-          i = b.length;
-          break;
-        }
-        const after = b[next]!;
-        if (after === 0 || (after >= 0xd0 && after <= 0xd7)) {
-          i = next + 1;
-          continue;
-        }
-        break;
-      }
-      out.add(b.subarray(from, i));
-    }
-  }
-  return out.bytes();
+// ---- WAVE ------------------------------------------------------------------------------------
+
+function isWave(b: Uint8Array): boolean {
+  return b.length >= 12 && ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 4) === "WAVE";
 }
 
-// ---- PNG -------------------------------------------------------------------------------------
-
-function isPng(b: Uint8Array): boolean {
-  return b.length > 8 && ascii(b, 1, 3) === "PNG" && b[0] === 0x89 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a;
-}
-
-/** The chunks a PNG keeps besides its critical ones: how it is drawn, its colours, its frames. */
-const PNG_KEPT = new Set(["tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "mDCv", "cLLi", "sBIT", "bKGD", "hIST", "sPLT", "pHYs", "acTL", "fcTL", "fdAT"]);
-
-function pngExif(b: Uint8Array): Uint8Array | undefined {
-  for (let i = 8; i + 12 <= b.length; ) {
-    const length = u32be(b, i);
-    if (ascii(b, i + 4, 4) === "eXIf") return b.subarray(i + 8, i + 8 + length);
-    i += 12 + length;
-  }
-  return undefined;
-}
-
-/** A PNG without its words (tEXt, zTXt, iTXt), EXIF, time and other notes. */
-function png(b: Uint8Array): Uint8Array | undefined {
-  const out = new Out();
-  out.add(b.subarray(0, 8));
-  let i = 8;
-  while (i + 12 <= b.length) {
-    const length = u32be(b, i);
-    const kind = ascii(b, i + 4, 4);
-    const end = i + 12 + length;
-    if (end > b.length) return undefined;
-    const critical = (b[i + 4]! & 0x20) === 0;
-    if (critical || PNG_KEPT.has(kind)) {
-      out.add(b.subarray(i, end));
-    } else if (kind === "eXIf") {
-      const orientation = tiffOrientation(tiffOf(b.subarray(i + 8, i + 8 + length)));
-      if (orientation !== 1) out.add(pngChunk("eXIf", orientationTiff(orientation)));
-    }
-    i = end;
-    if (kind === "IEND") break;
-  }
-  return out.bytes();
-}
-
-function pngChunk(kind: string, data: Uint8Array): Uint8Array {
-  const chunk = new Uint8Array(12 + data.length);
-  putU32be(chunk, 0, data.length);
-  chunk.set(latin1(kind), 4);
-  chunk.set(data, 8);
-  putU32be(chunk, 8 + data.length, crc32(chunk.subarray(4, 8 + data.length)));
-  return chunk;
-}
-
-let CRC32: Uint32Array | undefined;
-
-/** The CRC of PNG (and zlib). */
-function crc32(data: Uint8Array): number {
-  if (!CRC32) {
-    CRC32 = new Uint32Array(256);
-    for (let n = 0; n < 256; n++) {
-      let c = n;
-      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-      CRC32[n] = c >>> 0;
-    }
-  }
-  let crc = 0xffffffff;
-  for (const value of data) crc = CRC32[(crc ^ value) & 0xff]! ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-// ---- GIF -------------------------------------------------------------------------------------
-
-/** After `at`, the end of a run of sub-blocks (past its empty one). */
-function subBlocksEnd(b: Uint8Array, at: number): number {
-  let i = at;
-  for (;;) {
-    const size = byte(b, i);
-    i += 1 + size;
-    if (size === 0) return i;
-  }
-}
-
-/**
- * A GIF without its comments and its application blocks (XMP, a program's own), but the one
- * that says how often it plays (NETSCAPE2.0, or ANIMEXTS1.0, which says the same); every
- * frame, with its timing, as it was.
- */
-function gif(b: Uint8Array): Uint8Array | undefined {
-  const out = new Out();
-  const packed = byte(b, 10);
-  let i = 13 + (packed & 0x80 ? 3 << ((packed & 7) + 1) : 0);
-  out.add(b.subarray(0, i));
-  for (;;) {
-    // (Some programs leave out the trailer at the end.)
-    const kind = i < b.length ? byte(b, i) : 0x3b;
-    if (kind === 0x3b) {
-      out.add(i < b.length ? b.subarray(i, i + 1) : Uint8Array.of(0x3b));
-      break;
-    }
-    if (kind === 0x2c) {
-      const local = byte(b, i + 9);
-      const data = i + 10 + (local & 0x80 ? 3 << ((local & 7) + 1) : 0);
-      const end = subBlocksEnd(b, data + 1);
-      out.add(b.subarray(i, end));
-      i = end;
-    } else if (kind === 0x21) {
-      const label = byte(b, i + 1);
-      const end = subBlocksEnd(b, i + 2);
-      const loop = label === 0xff && byte(b, i + 2) === 11 && ["NETSCAPE2.0", "ANIMEXTS1.0"].includes(ascii(b, i + 3, 11));
-      // A frame's timing and what is drawn: kept; comments and other applications' blocks not.
-      if (label === 0xf9 || label === 0x01 || loop) out.add(b.subarray(i, end));
-      i = end;
-    } else {
-      return undefined;
-    }
-  }
-  return out.bytes();
-}
-
-// ---- RIFF: WebP and WAVE ---------------------------------------------------------------------
-
-function isRiff(b: Uint8Array, form: string): boolean {
-  return b.length >= 12 && ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 4) === form;
-}
-
-/** The chunks of a RIFF file: their kind, where they start and end (padding included). */
-function* riffChunks(b: Uint8Array): Generator<{ kind: string; start: number; size: number; end: number }> {
+/** The chunks of a RIFF file, as a WAVE is: their kind, where they start and end (padding included). */
+function* riffChunks(b: Uint8Array): Generator<{ kind: string; start: number; end: number }> {
   // (A file written as it was recorded may say 0, or more than there is.)
   const said = 8 + u32le(b, 4);
   const last = said < 12 ? b.length : Math.min(b.length, said);
@@ -412,63 +201,9 @@ function* riffChunks(b: Uint8Array): Generator<{ kind: string; start: number; si
   while (i + 8 <= last) {
     const size = u32le(b, i + 4);
     const end = Math.min(last, i + 8 + size + (size & 1));
-    yield { kind: ascii(b, i, 4), start: i, size, end };
+    yield { kind: ascii(b, i, 4), start: i, end };
     i = end;
   }
-}
-
-function riff(form: string, chunks: Uint8Array[]): Uint8Array {
-  const length = chunks.reduce((sum, chunk) => sum + chunk.length, 12);
-  const out = new Uint8Array(length);
-  out.set(latin1("RIFF"), 0);
-  putU32le(out, 4, length - 8);
-  out.set(latin1(form), 8);
-  let at = 12;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-  return out;
-}
-
-function riffChunk(kind: string, data: Uint8Array): Uint8Array {
-  const chunk = new Uint8Array(8 + data.length + (data.length & 1));
-  chunk.set(latin1(kind), 0);
-  putU32le(chunk, 4, data.length);
-  chunk.set(data, 8);
-  return chunk;
-}
-
-function webpExif(b: Uint8Array): Uint8Array | undefined {
-  for (const chunk of riffChunks(b)) {
-    if (chunk.kind === "EXIF") return tiffOf(b.subarray(chunk.start + 8, chunk.start + 8 + chunk.size));
-  }
-  return undefined;
-}
-
-/** A WebP picture without its EXIF and XMP; its frames (ANIM, ANMF), transparency and colour profile kept. */
-function webp(b: Uint8Array): Uint8Array | undefined {
-  const kept: Uint8Array[] = [];
-  let header: Uint8Array | undefined;
-  let orientation = 1;
-  for (const chunk of riffChunks(b)) {
-    if (chunk.kind === "VP8X") {
-      header = b.slice(chunk.start, chunk.end);
-      kept.push(header);
-    } else if (["VP8 ", "VP8L", "ICCP", "ANIM", "ANMF", "ALPH"].includes(chunk.kind)) {
-      kept.push(b.subarray(chunk.start, chunk.end));
-    } else if (chunk.kind === "EXIF") {
-      orientation = tiffOrientation(tiffOf(b.subarray(chunk.start + 8, chunk.start + 8 + chunk.size)));
-    }
-  }
-  // Without a picture found, it is not what this knows: as it is.
-  if (!kept.some((chunk) => ["VP8 ", "VP8L", "ANMF"].includes(ascii(chunk, 0, 4)))) return undefined;
-  if (orientation !== 1) kept.push(riffChunk("EXIF", orientationTiff(orientation)));
-  if (header) {
-    // Its flags: no XMP, and EXIF only for the orientation kept.
-    header[8] = (header[8]! & ~0x0c) | (orientation !== 1 ? 0x08 : 0);
-  }
-  return riff("WEBP", kept);
 }
 
 /** The chunks a WAVE file keeps: its sound, how it is coded, and where its cues and loops are. */
@@ -476,12 +211,18 @@ const WAVE_KEPT = new Set(["fmt ", "fact", "data", "cue ", "plst", "smpl", "inst
 
 /** A WAVE file without its LIST (INFO: name, artist, date, program; labels), ID3, bext, iXML and XMP chunks. */
 function wave(b: Uint8Array): Uint8Array | undefined {
-  const kept: Uint8Array[] = [];
+  const out = new Out();
+  out.add(b.slice(0, 12));
+  let sound = false;
   for (const chunk of riffChunks(b)) {
-    if (WAVE_KEPT.has(chunk.kind)) kept.push(b.subarray(chunk.start, chunk.end));
+    if (!WAVE_KEPT.has(chunk.kind)) continue;
+    out.add(b.subarray(chunk.start, chunk.end));
+    sound ||= chunk.kind === "data";
   }
-  if (!kept.some((chunk) => ascii(chunk, 0, 4) === "data")) return undefined;
-  return riff("WAVE", kept);
+  if (!sound) return undefined;
+  const made = out.bytes();
+  putU32le(made, 4, made.length - 8);
+  return made;
 }
 
 // ---- BMP -------------------------------------------------------------------------------------

@@ -60,6 +60,7 @@ import type { Role } from "./generated/Role";
 import type { RoomSettings } from "./generated/RoomSettings";
 import type { LinkTarget } from "./generated/LinkTarget";
 import type { PackImage } from "./generated/PackImage";
+import type { PictureForMessage } from "./generated/PictureForMessage";
 import type { Pinned } from "./generated/Pinned";
 import type { Pins } from "./generated/Pins";
 import type { PublicRoom } from "./generated/PublicRoom";
@@ -1667,6 +1668,17 @@ export class Client {
   /** As `addToPack`, beside the pictures that are there: a name that is taken gets a number. Resolves to the name it got. */
   fillPack(roomId: string, key: string, picture: PictureForPack): Promise<string> {
     return this.call("fillPack", [roomId, key, picture.name, picture.bytes, picture.file], [picture.bytes.buffer]);
+  }
+
+  /**
+   * What goes of a picture in a message, or as someone's or a room's own: all of the picture,
+   * and nothing else that its file says (where it was taken, by which camera). Written anew
+   * where its file is damaged; what cannot be, or moves, fails as `PictureRefused`, in words
+   * that name it by its `name`. (The bytes are not handed over: of a kind that the core does
+   * not look after, "other", they are still the page's.)
+   */
+  pictureForMessage(file: Uint8Array, name: string): Promise<PictureForMessage> {
+    return this.call("pictureForMessage", [file, name]);
   }
 
   /** Uploads a picture, for a pack; resolves to what the pack is to hold of it (`putInOwnPack`). Made smaller or refused as by `addToPack`. */

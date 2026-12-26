@@ -5663,7 +5663,7 @@ function Composer({
         await open.sendFile({ name: one.file.name, mime: one.file.type, bytes, duration, voice: Float32Array.from(waveform), caption, replyTo: target });
       } else if (one.file) {
         setPreparing((now) => now + 1);
-        const read = await readFile(one.file).finally(() => setPreparing((now) => now - 1));
+        const read = await readFile(client, one.file).finally(() => setPreparing((now) => now - 1));
         await open.sendFile({ ...read, caption, replyTo: target });
       } else if (one.sticker && !caption && !target) {
         await open.sendSticker(one.sticker);

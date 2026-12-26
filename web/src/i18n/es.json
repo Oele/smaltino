@@ -1822,6 +1822,7 @@
   "This picture": "Esta imagen",
   "{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.": "{name} no se puede mostrar en todas las aplicaciones. Elige una imagen PNG, JPEG, GIF o WebP.",
   "{name} could not be read. It may be damaged.": "{name} no se pudo leer. Puede que el archivo esté dañado.",
+  "{name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.": "{name} no se puede enviar: el archivo está dañado y no se le pueden quitar los datos privados, como el lugar.",
   "{name} is too large. Choose a smaller picture.": "{name} es demasiado grande. Elige una imagen más pequeña.",
   "{name} moves and is too large. A picture that moves can be up to 4 MB, and 2048 pixels on each side.": "{name} se mueve y es demasiado grande. Una imagen que se mueve puede tener hasta 4 MB y 2048 píxeles por lado.",
   "This pack is too large to save as a ZIP.": "Este paquete es demasiado grande para guardarlo como ZIP.",

@@ -328,7 +328,8 @@ scope.onmessage = ({ data: request }) => {
   handle(request).then(
     (ok) => {
       // Bytes are handed over, not copied.
-      const transfer = ok instanceof Uint8Array ? [ok.buffer] : [];
+      const bytes = ok instanceof Object && "bytes" in ok ? ok.bytes : ok;
+      const transfer = bytes instanceof Uint8Array ? [bytes.buffer] : [];
       scope.postMessage({ id: request.id, ok }, transfer);
     },
     (error) =>

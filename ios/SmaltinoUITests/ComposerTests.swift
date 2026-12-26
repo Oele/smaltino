@@ -706,11 +706,18 @@ final class ComposerTests: RoomTest {
         tap(row, until: message("any samples?"), "Lena's message")
         for (name, type) in [("exif.jpg", UTType.jpeg), ("comment.gif", .gif), ("timed.mov", .quickTimeMovie)] {
             let (_, bytes) = try await send(name, type)
-            XCTAssertEqual(bytes, MediaMetadata.withoutMetadata(try MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
+            XCTAssertEqual(bytes, try MediaMetadataTests.clean(MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
         }
+        // One whose file is damaged goes in a new one; one that moves is not sent, and why is said.
+        _ = try await send("stray.jpg", .jpeg)
+        UIPasteboard.general.setData(try MediaSamples.data("cut.webp"), forPasteboardType: UTType.webP.identifier)
+        paste()
+        let refused = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "can't be sent: the file is damaged")).firstMatch
+        XCTAssertTrue(refused.waitForExistence(timeout: 30), "why it is not sent")
+        XCTAssertFalse(element("picked").exists, "it does not lie ready")
         // A turned photo goes upright, as it is shown, without even its orientation note.
         let (info, bytes) = try await send("turned.jpg", .jpeg)
-        XCTAssertEqual(MediaMetadata.orientationOf(bytes), 1)
+        XCTAssertEqual(MediaMetadataTests.orientation(bytes), 1)
         XCTAssertFalse(MediaSamples.holds(bytes, "Exif\0\0"), "no EXIF left")
         XCTAssertEqual(info["w"] as? Int, 48)
         XCTAssertEqual(info["h"] as? Int, 64)

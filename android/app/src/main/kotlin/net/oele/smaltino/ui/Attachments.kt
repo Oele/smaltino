@@ -122,6 +122,7 @@ import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.EmojiFile
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.PictureForMessage
 import net.oele.smaltino.core.Thumbnail
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -148,6 +149,7 @@ import java.util.UUID
 import net.oele.smaltino.AppLock
 import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.Stage
+import net.oele.smaltino.pictureForMessage
 import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomListFilter
@@ -203,7 +205,7 @@ fun givenByAnotherApp(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_
  * Reads the file the user picked, to send it: its name, its kind and its bytes, and for a
  * picture its size and a small version to show before the whole is fetched; a photo made
  * smaller where pictures go smaller ([Sending]); a picture, a sound or a video without its
- * private metadata either way ([MediaMetadata]).
+ * private metadata either way ([withoutNotes]).
  */
 @Throws(IOException::class)
 suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
@@ -215,9 +217,7 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
     var bytes = allOf(context, uri).let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
     if (Sending.smaller && mime.startsWith("image/")) {
         madeSmaller(bytes, mime)?.let { (smaller, made) ->
-            if (made == "image/jpeg" && !name.lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") }) {
-                name = name.substringBeforeLast('.', name) + ".jpg"
-            }
+            if (made != mime) name = endingAs(made, name)
             bytes = smaller
             mime = made
         }
@@ -285,21 +285,62 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
             }
         }
     }
-    // Whatever goes as it is, or was made here, goes without what it says of where, when and
-    // by whom it was made ([MediaMetadata]): a picture's EXIF, XMP and comments, a sound's tags, a
-    // video's place and dates and its timed metadata (where it was, moment by moment). Without
-    // anything of the picture or the sound being coded again.
-    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
-        bytes = MediaMetadata.withoutMetadata(bytes)
-    }
-    Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null)
+    withoutNotes(Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null))
 }
 
 /**
- * Reads a picture chosen for a pack, for the core, which makes a large one smaller and refuses
- * what not every app can show: as it is, without its private metadata ([MediaMetadata]). Only a
- * photo larger than one goes in a message, and a HEIC one, which the core cannot read, is made
- * a JPEG of that size first. As on the web and iOS.
+ * A picture whose file is so damaged that its private metadata cannot be taken out of it: it is
+ * not to be sent, and the message says so, in words for the user.
+ */
+class PictureNotSent(why: String) : IOException(why)
+
+/** What is said of a file that could not be read, [words]; or why a picture is not to be sent. */
+fun notRead(e: IOException, words: String): String = (e as? PictureNotSent)?.message ?: words
+
+/**
+ * What goes of [file]: whatever goes as it is, or was made here, goes without what it says of
+ * where, when and by whom it was made: a picture's EXIF, XMP and comments, which the core takes
+ * out of the kinds that every app can show; a sound's tags, a video's place and dates and its
+ * timed metadata (where it was, moment by moment), and what a HEIC photo says ([MediaMetadata]).
+ * Without anything of the picture or the sound being coded again, but for a picture whose file
+ * is damaged. Takes a while: not for the main thread.
+ */
+@Throws(PictureNotSent::class)
+fun withoutNotes(file: Attachment): Attachment {
+    val media = file.mime.substringBefore('/')
+    val picture = try {
+        if (media == "image") pictureForMessage(file.bytes, file.filename) else PictureForMessage.Other
+    } catch (e: ClientException) {
+        throw PictureNotSent(e.message ?: t("That picture could not be read."))
+    }
+    return when (picture) {
+        is PictureForMessage.AsItWas -> file.copy(bytes = picture.bytes)
+        is PictureForMessage.Anew -> file.copy(
+            filename = if (picture.mime == file.mime) file.filename else endingAs(picture.mime, file.filename),
+            mime = picture.mime,
+            bytes = picture.bytes,
+            width = picture.width,
+            height = picture.height,
+        )
+        PictureForMessage.Other -> if (media in setOf("image", "audio", "video")) {
+            file.copy(bytes = MediaMetadata.withoutMetadata(file.bytes))
+        } else {
+            file
+        }
+    }
+}
+
+/** A file's name with the ending that says what kind of picture was made of it: a JPEG, or a PNG. */
+private fun endingAs(mime: String, name: String): String {
+    val endings = if (mime == "image/png") listOf(".png") else listOf(".jpg", ".jpeg")
+    return if (endings.any { name.endsWith(it, ignoreCase = true) }) name else name.substringBeforeLast('.', name) + endings[0]
+}
+
+/**
+ * Reads a picture chosen for a pack, for the core, which takes out its private metadata, makes a
+ * large one smaller and refuses what not every app can show: as it is. Only a photo larger than
+ * one goes in a message, and a HEIC one, which the core cannot read, is made a JPEG of that size
+ * first. As on the web and iOS.
  */
 @Throws(IOException::class)
 suspend fun readForPack(context: Context, uri: Uri): EmojiFile = withContext(Dispatchers.IO) {
@@ -311,7 +352,7 @@ suspend fun readForPack(context: Context, uri: Uri): EmojiFile = withContext(Dis
         maxOf(bounds.outWidth, bounds.outHeight) > SENT_SIDE
     }
     val photo = if (large || mime == "image/heic" || mime == "image/heif") madeSmaller(read, mime)?.first else null
-    EmojiFile(name, MediaMetadata.withoutMetadata(photo ?: read))
+    EmojiFile(name, photo ?: read)
 }
 
 /** What a file that was picked is called, and its kind. */

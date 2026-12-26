@@ -13,6 +13,55 @@
   "mime": "image/gif",
   "width": 64
  },
+ "cut.gif": {
+  "damaged": true,
+  "durationMs": 300,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "XMP DataXMP"
+  ],
+  "frames": 2,
+  "height": 48,
+  "kept": [
+   "NETSCAPE2.0"
+  ],
+  "mime": "image/gif",
+  "width": 64
+ },
+ "cut.png": {
+  "anew": "image/png",
+  "damaged": true,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "tEXt",
+   "zTXt",
+   "iTXt",
+   "eXIf",
+   "tIME"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "iCCP"
+  ],
+  "mime": "image/png",
+  "width": 64
+ },
+ "cut.webp": {
+  "damaged": true,
+  "durationMs": 600,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "EXIF",
+   "XMP "
+  ],
+  "frames": 3,
+  "height": 48,
+  "kept": [],
+  "mime": "image/webp",
+  "refused": true,
+  "width": 64
+ },
  "exif.jpg": {
   "forbidden": [
    "PRIVATE-MARKER",
@@ -26,6 +75,24 @@
    "ICC_PROFILE"
   ],
   "mime": "image/jpeg",
+  "width": 64
+ },
+ "in-frames.webp": {
+  "durationMs": 600,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "EXIF",
+   "XMP ",
+   "mine"
+  ],
+  "frames": 3,
+  "height": 48,
+  "kept": [
+   "VP8X",
+   "ANIM",
+   "ANMF"
+  ],
+  "mime": "image/webp",
   "width": 64
  },
  "linked.bmp": {
@@ -134,6 +201,22 @@
   "mime": "image/heic",
   "width": 64
  },
+ "small-copy.jpg": {
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "Exif\u0000\u0000",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ICC_PROFILE",
+   "JFIF"
+  ],
+  "mime": "image/jpeg",
+  "width": 64
+ },
  "still.webp": {
   "forbidden": [
    "PRIVATE-MARKER",
@@ -147,6 +230,40 @@
    "ALPH"
   ],
   "mime": "image/webp",
+  "width": 64
+ },
+ "stray-turned.jpg": {
+  "anew": "image/jpeg",
+  "damaged": true,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "Exif\u0000\u0000",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 64,
+  "kept": [
+   "ICC_PROFILE"
+  ],
+  "mime": "image/jpeg",
+  "width": 48
+ },
+ "stray.jpg": {
+  "anew": "image/jpeg",
+  "damaged": true,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "Exif\u0000\u0000",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ICC_PROFILE"
+  ],
+  "mime": "image/jpeg",
   "width": 64
  },
  "tags.flac": {
@@ -298,6 +415,23 @@
   "mime": "image/jpeg",
   "orientation": 6,
   "width": 48
+ },
+ "unknown.jpg": {
+  "anew": "image/jpeg",
+  "damaged": true,
+  "forbidden": [
+   "PRIVATE-MARKER",
+   "Exif\u0000\u0000",
+   "http://ns.adobe.com/xap/1.0/",
+   "Photoshop 3.0"
+  ],
+  "frames": 1,
+  "height": 48,
+  "kept": [
+   "ICC_PROFILE"
+  ],
+  "mime": "image/jpeg",
+  "width": 64
  },
  "vorbis.ogg": {
   "durationMs": 500,
