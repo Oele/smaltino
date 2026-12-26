@@ -745,8 +745,10 @@ final class LookTests: RoomTest {
                 XCTAssertTrue(act.waitForExistence(timeout: 30), "the way to set up recovery, over the settings' list")
                 XCTAssertLessThan(act.frame.height, 24, "drawn as high as its words")
                 act.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: act.frame.width / 2, dy: -10)).tap()
-                XCTAssertTrue(element("settings-page-security").waitForExistence(timeout: 15), "touched above its words, it opens the security")
-                backToTheSettings()
+                let close = app.buttons["security-close"]
+                XCTAssertTrue(close.waitForExistence(timeout: 15), "touched above its words, it opens the security's sheet")
+                close.tap()
+                XCTAssertTrue(close.waitForNonExistence(timeout: 15), "the security's sheet, gone")
                 settle()
             }
             openSettings("notifications")
