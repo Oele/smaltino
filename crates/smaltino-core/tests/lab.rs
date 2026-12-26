@@ -19,11 +19,11 @@ use matrix_sdk::{
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
     ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
-    Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
-    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings, RoomSummary,
-    SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status,
-    StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle,
-    TimelineItem, Verification, Woken, announcement_for, pictures_for,
+    Member, Membership, Mention, NotTaken, Notifying, PackUse, Person, Presence, Privacy,
+    RecoveryStatus, Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings,
+    RoomSummary, SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing,
+    Status, StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange,
+    TimelineHandle, TimelineItem, Verification, Woken, announcement_for, pictures_for,
 };
 use tokio::sync::watch;
 
@@ -10548,27 +10548,15 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
             &room,
             "",
             "wave hello.png",
-            "image/png",
             PICTURE.to_vec(),
-            Some(2),
-            Some(2),
             PackUse::Sticker,
         )
         .await
         .unwrap();
     assert_eq!(name, "wave_hello_png");
     assert!(matches!(
-        abel.add_to_pack(
-            &room,
-            "",
-            " … ",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Both,
-        )
-        .await,
+        abel.add_to_pack(&room, "", " … ", PICTURE.to_vec(), PackUse::Both,)
+            .await,
         Err(smaltino_core::Error::StickerNeedsAName)
     ));
     let packs = room_packs(&bente, &room).await;
@@ -10577,7 +10565,7 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
     let sticker = packs[0].images[0].clone();
     assert_eq!(sticker.name, "wave_hello_png");
     assert_eq!(sticker.mime.as_deref(), Some("image/png"));
-    assert_eq!((sticker.width, sticker.height), (Some(2), Some(2)));
+    assert_eq!((sticker.width, sticker.height), (Some(64), Some(48)));
     assert!(sticker.url.starts_with("mxc://"));
 
     // Sent, it is a picture in the conversation, for both.
@@ -10715,15 +10703,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
             .await
             .map(|_| ()),
         guest
-            .fill_pack(
-                &room,
-                &key,
-                "ash",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-            )
+            .fill_pack(&room, &key, "ash", PICTURE.to_vec())
             .await
             .map(|_| ()),
         guest.delete_pack(&room, &key).await,
@@ -10737,15 +10717,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // Two pictures in the first: emoji, as the pack is for emoji. Files of one name both stay.
     for called in ["celadon", "celadon_2"] {
         let name = keeper
-            .fill_pack(
-                &room,
-                &key,
-                "celadon",
-                "image/png",
-                PICTURE.to_vec(),
-                Some(2),
-                Some(2),
-            )
+            .fill_pack(&room, &key, "celadon", PICTURE.to_vec())
             .await
             .unwrap();
         assert_eq!(name, called);
@@ -10771,7 +10743,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         .unwrap();
     assert!(matches!(
         keeper.upload_pack_picture(&room, b"<svg/>".to_vec()).await,
-        Err(Error::BadEmojiZip)
+        Err(Error::PictureRefused(_, NotTaken::Kind))
     ));
     let changed = PackDetails {
         name: "Glazes, all of them".to_owned(),
@@ -10820,16 +10792,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         keeper.delete_pack(&room, &key).await,
         keeper.change_pack(&room, &key, glazes).await,
         keeper
-            .add_to_pack(
-                &room,
-                &key,
-                "late",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, &key, "late", PICTURE.to_vec(), PackUse::Both)
             .await
             .map(|_| ()),
     ];
@@ -10858,16 +10821,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // The first pack, deleted, is made again by the next picture for it.
     for name in ["first", "again"] {
         keeper
-            .add_to_pack(
-                &room,
-                "",
-                name,
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, "", name, PICTURE.to_vec(), PackUse::Both)
             .await
             .unwrap();
         let seen = guest.room_packs(&room).await.unwrap().packs;
@@ -10907,16 +10861,7 @@ async fn packs_behind_a_link_are_looked_at_first_and_added_in_a_room_that_was_jo
     })
     .await;
     keeper
-        .add_to_pack(
-            &room,
-            "",
-            "celadon",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Both,
-        )
+        .add_to_pack(&room, "", "celadon", PICTURE.to_vec(), PackUse::Both)
         .await
         .unwrap();
     let home = finder
@@ -11399,16 +11344,7 @@ async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy:
 
     // The single upload before confirmation belongs to the existing pack.
     owner
-        .add_to_pack(
-            room,
-            "",
-            "blue_cup",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Emoji,
-        )
+        .add_to_pack(room, "", "blue_cup", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     assert!(matches!(
@@ -11491,16 +11427,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     ivo.join_room(&room).await.unwrap();
     wait_until_known(&hilde, &ivo).await;
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "blobcat",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Emoji,
-        )
+        .add_to_pack(&room, "", "blobcat", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     // An emoji only: not among the stickers.
@@ -11522,16 +11449,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     // stickers alike; only who may change the room may change them. A room that holds
     // none lists none.
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "wave",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Sticker,
-        )
+        .add_to_pack(&room, "", "wave", PICTURE.to_vec(), PackUse::Sticker)
         .await
         .unwrap();
     let held = ivo.room_packs(&room).await.unwrap().packs;
@@ -15081,18 +14999,15 @@ async fn ones_own_pack_of_stickers_goes_everywhere() {
     assert!(own.room_id.is_none() && own.may_change && own.everywhere);
     assert_eq!((own.name.as_str(), own.images.len()), ("My stickers", 0));
 
-    let url = lot
-        .upload_for_pack("image/png", PICTURE.to_vec())
-        .await
-        .unwrap();
-    assert!(url.starts_with("mxc://"));
+    let wave = lot.upload_for_pack("wave", PICTURE.to_vec()).await.unwrap();
+    assert!(wave.url.starts_with("mxc://"));
     let wave = smaltino_core::PackImage {
+        url: wave.url,
         name: "wave".to_owned(),
-        url,
         body: "A hand waving".to_owned(),
         mime: Some("image/png".to_owned()),
-        width: Some(2),
-        height: Some(2),
+        width: Some(64),
+        height: Some(48),
         size: Some(PICTURE.len() as u64),
     };
     lot.put_in_own_pack(vec![wave.clone()], Some("Drawn by Lot"), PackUse::Both)

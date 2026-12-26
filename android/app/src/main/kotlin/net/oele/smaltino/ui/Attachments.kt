@@ -119,6 +119,7 @@ import kotlinx.coroutines.withContext
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EmojiFile
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Thumbnail
@@ -202,22 +203,12 @@ fun givenByAnotherApp(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_
  */
 @Throws(IOException::class)
 suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
-    val resolver = context.contentResolver
-    val named = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
-            if (row.moveToFirst()) row.getString(0) else null
-        }
-    }.getOrNull()
-    var name = named ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-    var mime = resolver.getType(uri)
-        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-        ?: "application/octet-stream"
+    var (name, mime) = nameAndKind(context, uri)
     // A photo whose orientation note says it is to be turned goes upright, as it was taken:
     // that note is read by browsers, not by every app, nor by the sizes and the small
     // version made here. (Turned, it is a new picture: its other notes, such as where it
     // was taken, do not go with it.)
-    var bytes = (resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("nothing to read at $uri"))
-        .let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
+    var bytes = allOf(context, uri).let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
     if (Sending.smaller && mime.startsWith("image/")) {
         madeSmaller(bytes, mime)?.let { (smaller, made) ->
             if (made == "image/jpeg" && !name.lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") }) {
@@ -299,6 +290,43 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
     }
     Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null)
 }
+
+/**
+ * Reads a picture chosen for a pack, for the core, which makes a large one smaller and refuses
+ * what not every app can show: as it is, without its private metadata ([MediaMetadata]). Only a
+ * photo larger than one goes in a message, and a HEIC one, which the core cannot read, is made
+ * a JPEG of that size first. As on the web and iOS.
+ */
+@Throws(IOException::class)
+suspend fun readForPack(context: Context, uri: Uri): EmojiFile = withContext(Dispatchers.IO) {
+    val (name, mime) = nameAndKind(context, uri)
+    val read = allOf(context, uri)
+    val large = mime == "image/jpeg" && BitmapFactory.Options().let { bounds ->
+        bounds.inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(read, 0, read.size, bounds)
+        maxOf(bounds.outWidth, bounds.outHeight) > SENT_SIDE
+    }
+    val photo = if (large || mime == "image/heic" || mime == "image/heif") madeSmaller(read, mime)?.first else null
+    EmojiFile(name, MediaMetadata.withoutMetadata(photo ?: read))
+}
+
+/** What a file that was picked is called, and its kind. */
+private fun nameAndKind(context: Context, uri: Uri): Pair<String, String> {
+    val resolver = context.contentResolver
+    val named = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+            if (row.moveToFirst()) row.getString(0) else null
+        }
+    }.getOrNull()
+    val name = named ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    val mime = resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
+    return name to mime
+}
+
+private fun allOf(context: Context, uri: Uri): ByteArray =
+    context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("nothing to read at $uri")
 
 /**
  * How a video's picture may be coded that many browsers and devices cannot play: Firefox and
@@ -429,8 +457,9 @@ private fun madeSmaller(bytes: ByteArray, mime: String): Pair<ByteArray, String>
     while (longer / (sample * 2) >= SENT_SIDE) sample *= 2
     val read = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: return null
-    // (A JPEG was put upright already; a HEIC photo says how to turn it in the same way.)
-    val upright = turnOf(bytes)?.takeIf { mime != "image/jpeg" }?.let { turn ->
+    // (A HEIC photo says how to turn it as a JPEG does. For a message a JPEG was put upright
+    // already, and says nothing any more.)
+    val upright = turnOf(bytes)?.let { turn ->
         Bitmap.createBitmap(read, 0, 0, read.width, read.height, turn, true)
     } ?: read
     val (made, _, _) = shrunk(upright, SENT_SIDE, quality = 88, png = !photo)

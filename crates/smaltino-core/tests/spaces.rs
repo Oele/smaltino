@@ -1024,11 +1024,8 @@ async fn the_packs_of_a_rooms_spaces_are_offered_in_it() {
             .unwrap();
         assert!(put.status().is_success(), "{kind}: {}", put.status());
     };
-    let picture = ada
-        .app
-        .upload_for_pack("image/png", PICTURE.to_vec())
-        .await
-        .unwrap();
+    let picture = ada.app.upload_for_pack("bowl", PICTURE.to_vec()).await;
+    let picture = picture.unwrap().url;
     let pack = |name: &str| json!({ "images": { name: { "url": picture } } });
     put(&shelf, "m.room.image_pack", "", pack("bowl")).await;
     put(&kiln, "m.room.image_pack", "clay", pack("flame")).await;

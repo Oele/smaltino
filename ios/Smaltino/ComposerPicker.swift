@@ -352,6 +352,8 @@ struct StickerBody: View {
                 try await what()
                 packs = try await session.client.imagePacks(roomId: roomId)
             } catch {
+                // (What was done before it went wrong shows as well.)
+                if let now = try? await session.client.imagePacks(roomId: roomId) { packs = now }
                 problem = said(error)
             }
             busy = false
@@ -363,30 +365,24 @@ struct StickerBody: View {
         change {
             var own: [PackImage] = []
             var taken = Set(pack.images.map(\.name))
-            for item in items {
-                guard let read = await readPicked(item)?.attachment else { throw PickerProblem(t("That picture could not be read.")) }
-                guard read.mime.hasPrefix("image/") else { throw PickerProblem(t("{name} is not a picture.", ["name": read.filename])) }
-                // Named after the file, without what follows its last dot; the library names
-                // two photos chosen in one second alike, and a pack has each name once.
-                let stem = (read.filename as NSString).deletingPathExtension
-                var name = stem.isEmpty ? read.filename : stem
+            try await putPictures(items) { picture in
+                // Two photos chosen in one second are named alike, and a pack has each name once.
+                var name = picture.name
                 var number = 2
                 while taken.contains(name) {
-                    name = "\(stem)_\(number)"
+                    name = "\(picture.name)_\(number)"
                     number += 1
                 }
-                taken.insert(name)
                 if pack.roomId != nil {
-                    _ = try await session.client.addToPack(roomId: roomId, key: pack.key, name: name, mime: read.mime, bytes: read.bytes,
-                                                           width: read.width, height: read.height, usage: .both)
+                    _ = try await session.client.addToPack(roomId: roomId, key: pack.key, name: name, bytes: picture.bytes, usage: .both)
                 } else {
                     // One's own pack is changed as a whole: the pictures first, then all at once.
-                    let url = try await session.client.uploadForPack(mime: read.mime, bytes: read.bytes)
-                    own.append(PackImage(name: name, url: url, body: name, mime: read.mime, width: read.width, height: read.height,
-                                         size: UInt64(read.bytes.count)))
+                    own.append(try await session.client.uploadForPack(name: name, bytes: picture.bytes))
                 }
+                taken.insert(name)
+            } atEnd: {
+                if !own.isEmpty { try await session.client.putInOwnPack(images: own, attribution: nil, usage: .both) }
             }
-            if !own.isEmpty { try await session.client.putInOwnPack(images: own, attribution: nil, usage: .both) }
         }
     }
 
@@ -401,15 +397,14 @@ struct StickerBody: View {
                   let all = listed["images"] as? [[String: Any]] else {
                 throw PickerProblem(t("A file could not be read."))
             }
-            let size = (listed["size"] as? Int).map { UInt32($0) }
             var images: [PackImage] = []
             for (n, image) in all.enumerated() {
                 guard let file = image["file"] as? String, let name = image["name"] as? String,
                       let bytes = try? Data(contentsOf: folder.appending(path: file)) else { continue }
                 bundling = "\(n + 1) of \(all.count)"
-                let url = try await session.client.uploadForPack(mime: "image/png", bytes: bytes)
-                images.append(PackImage(name: name, url: url, body: image["body"] as? String ?? name, mime: "image/png",
-                                        width: size, height: size, size: UInt64(bytes.count)))
+                var added = try await session.client.uploadForPack(name: name, bytes: bytes)
+                added.body = image["body"] as? String ?? name
+                images.append(added)
             }
             try await session.client.putInOwnPack(images: images, attribution: listed["attribution"] as? String, usage: .both)
         }

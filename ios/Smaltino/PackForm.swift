@@ -23,7 +23,7 @@ struct PackForm: View {
     @State private var usage: PackUse
     /// The picture it has, or one chosen now, which goes up when it is saved.
     @State private var kept: String?
-    @State private var picture: Attachment?
+    @State private var picture: EmojiFile?
     @State private var choosing = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var busy = false
@@ -56,7 +56,7 @@ struct PackForm: View {
                 Section {
                     HStack(spacing: Space.m) {
                         if picture == nil, let kept { PackFace(session: session, url: kept) }
-                        Button(picture?.filename ?? t("Picture (optional)")) { choosing = true }
+                        Button(picture?.name ?? t("Picture (optional)")) { choosing = true }
                             .accessibilityHint(packPictureNotice)
                             .accessibilityIdentifier("pack-picture-pick")
                     }
@@ -129,12 +129,8 @@ struct PackForm: View {
             chosen = []
             problem = nil
             Task {
-                guard let read = await readPicked(item)?.attachment else {
+                guard let read = await readForPack(item) else {
                     problem = t("That picture could not be read.")
-                    return
-                }
-                guard read.mime.hasPrefix("image/") else {
-                    problem = t("{name} is not a picture.", ["name": read.filename])
                     return
                 }
                 picture = read

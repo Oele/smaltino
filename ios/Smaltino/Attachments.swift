@@ -253,6 +253,25 @@ func readPicked(_ item: PhotosPickerItem) async -> Picked? {
     return await attachment(named: "IMG_\(stamp).\(type?.preferredFilenameExtension ?? "jpg")", data: data, type: type)
 }
 
+/// Reads a picture chosen from the library for a pack, for the core, which makes a large one
+/// smaller and refuses what not every app can show: as it is, without its private metadata
+/// (MediaMetadata). Only a photo larger than one goes in a message, and one of the camera's own
+/// kinds that the core cannot read (HEIC, raw), is made a JPEG of that size first. As on Android
+/// and the web.
+func readForPack(_ item: PhotosPickerItem) async -> EmojiFile? {
+    guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+    let source = CGImageSourceCreateWithData(data as CFData, nil)
+    let kind = source.flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+    var photo: Data?
+    if let source, let kind {
+        let (w, h) = pixels(source)
+        if [.heic, .heif].contains(kind) || kind.conforms(to: .rawImage) || (kind == .jpeg && max(w, h) > sentSide) {
+            photo = resized(data, side: sentSide, png: false, quality: 0.88)?.data
+        }
+    }
+    return EmojiFile(name: pictureName(kind?.preferredFilenameExtension ?? "jpg"), bytes: MediaMetadata.withoutMetadata(photo ?? data))
+}
+
 /// Reads a photo or a video chosen in the panel behind the plus (AttachPanel.swift), as one
 /// chosen in iOS's picker is read: as it looks now (edited, where it was), named after when it
 /// was chosen; fetched from iCloud where it is only there.
@@ -297,8 +316,8 @@ func readPicked(_ url: URL) async -> Picked? {
     return await attachment(named: url.lastPathComponent, data: data, type: UTType(filenameExtension: url.pathExtension))
 }
 
-/// A name for a picture that came without one (pasted in, or handed over by the keyboard),
-/// after when it came.
+/// A name for a picture that came without one (pasted in, handed over by the keyboard, or
+/// chosen from the library for a pack), after when it came.
 func pictureName(_ ext: String) -> String { "IMG_\(stampFormat.string(from: .now)).\(ext)" }
 
 /// Picking the same sticker again gives it another place in the row, removable on its own.

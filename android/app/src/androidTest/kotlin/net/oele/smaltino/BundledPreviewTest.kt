@@ -235,8 +235,8 @@ class BundledPreviewTest : AppTest() {
         register("una$run", "una-secret-1")
         val una = peer("una$run", "una-secret-1")
         val token = JSONObject(una.session()).getString("access_token")
-        val picture = runBlocking { una.uploadForPack("image/png", cobalt()) }
-        val other = runBlocking { una.uploadForPack("image/png", ochre()) }
+        val picture = runBlocking { una.uploadForPack("picture", cobalt()).url }
+        val other = runBlocking { una.uploadForPack("picture", ochre()).url }
         // Tom's account shows no pictures by themselves: the one sent along waits too.
         runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
         signInAnotherDevice("tom$run", "tom-secret-1")
@@ -417,7 +417,7 @@ class BundledPreviewTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         val token = JSONObject(sem.session()).getString("access_token")
-        val picture = runBlocking { sem.uploadForPack("image/png", cobalt()) }
+        val picture = runBlocking { sem.uploadForPack("picture", cobalt()).url }
         answer("$pages(/|%2[Ff])first", JSONObject().put("og:title", "The first page").put("og:image", picture))
         answer("$pages(/|%2[Ff])second", JSONObject().put("og:title", "The second page"))
         val broken = fail("$pages(/|%2[Ff])broken")

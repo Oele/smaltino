@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasTestTag
 import android.os.ParcelFileDescriptor
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
@@ -721,6 +722,12 @@ abstract class AppTest {
         }
         return userId
     }
+
+    /** A 32 × 24 GIF alternating solid red and blue every 200 ms, forever. */
+    protected fun turningGif() = Base64.decode(
+        "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==",
+        Base64.DEFAULT,
+    )
 
     /** Sends `body` to `path` on the lab server, over a plain socket, and returns the answer's body. */
     protected fun post(path: String, body: Any): String = send("POST", path, body, null)

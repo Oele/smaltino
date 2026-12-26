@@ -1,7 +1,12 @@
 package net.oele.smaltino
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipData
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.util.Base64
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -21,8 +26,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLEncoder
@@ -143,7 +152,7 @@ class PacksTest : AppTest() {
         val said = "the kiln is cooling"
         var url = ""
         openPicker("ownroom$run", "Kiln", "tab-Emoji") {
-            url = runBlocking { mine.uploadForPack("image/png", picture(Color.rgb(184, 92, 56))) }
+            url = runBlocking { mine.uploadForPack("picture", picture(Color.rgb(184, 92, 56))).url }
             val old = JSONObject().put("images", JSONObject().put("cup", JSONObject().put("url", url)))
             send("PUT", "/_matrix/client/v3/${kept("im.ponies.user_emotes")}", old, tokenOf(mine))
             val kiln = runBlocking {
@@ -202,7 +211,7 @@ class PacksTest : AppTest() {
         register("kit$run", "kit-secret-1")
         val kit = peer("kit$run", "kit-secret-1")
         val me = "@packspace$run:${kit.userId().substringAfter(':')}"
-        val url = runBlocking { kit.uploadForPack("image/png", picture(Color.rgb(184, 92, 56))) }
+        val url = runBlocking { kit.uploadForPack("picture", picture(Color.rgb(184, 92, 56))).url }
         openPicker("packspace$run", "Shelf", "tab-Emoji") {
             val (kiln, shelf) = runBlocking {
                 val kiln = kit.createSpace("Kiln", listOf(me))
@@ -314,7 +323,7 @@ class PacksTest : AppTest() {
             fun own() = runBlocking { mine.emoticonPacks(room) }.filter { it.roomId == null }.flatMap { it.images }.map { it.name to it.url }
             openPicker("leave$run", "Kiln", "tab-Emoji") {
                 room = runBlocking {
-                    val url = mine.uploadForPack("image/png", picture(Color.RED))
+                    val url = mine.uploadForPack("picture", picture(Color.RED)).url
                     mine.putInOwnPack(listOf(PackImage("wheel", url, "wheel", "image/png", 32u, 32u, null)), null, PackUse.BOTH)
                     mine.createRoom("Kiln", emptyList(), false, null)
                 }
@@ -356,7 +365,7 @@ class PacksTest : AppTest() {
     fun anEmojiIsTakenOutOfItsPack() {
         var room = ""
         openPicker("take$run", "Kiln", "tab-Emoji") {
-            val url = runBlocking { mine.uploadForPack("image/png", picture(Color.RED)) }
+            val url = runBlocking { mine.uploadForPack("picture", picture(Color.RED)).url }
             room = runBlocking { mine.createRoom("Kiln", emptyList(), false, null) }
             val images = JSONObject()
                 .put("cup", JSONObject().put("url", url).put("usage", JSONArray().put("emoticon")))
@@ -377,6 +386,56 @@ class PacksTest : AppTest() {
         waitUntil("the cup gone") { gone(cup) }
         waitFor("the other still there", hasTestTag("own-emoji") and hasContentDescription(":wheel:"))
         assertEquals(listOf("wheel"), named())
+    }
+
+    /**
+     * Of pictures chosen at once for one's own pack, a photo goes in smaller and a GIF that moves
+     * as it is; an SVG, which not every app shows, is refused by name, and does not keep the
+     * photo after it out.
+     */
+    @Test
+    fun aPhotoGoesIntoAPackSmallerAndAnSvgDoesNotGoIn() {
+        val turning = turningGif()
+        var room = ""
+        val drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\"/></svg>"
+        fun photo(width: Int, height: Int): ByteArray = ByteArrayOutputStream().also {
+            val field = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(60, 160, 90)) }
+            field.compress(Bitmap.CompressFormat.JPEG, 90, it)
+        }.toByteArray()
+        openPicker("manypics$run", "Kiln", "tab-Stickers") {
+            room = runBlocking { mine.createRoom("Kiln", emptyList(), false, null) }
+        }
+        waitUntil("both packs to add to") { app.onAllNodes(hasTestTag("sticker-add")).fetchSemanticsNodes().size == 2 }
+        Intents.init()
+        try {
+            val picked = listOf(
+                "turning.gif" to turning,
+                "drawing.svg" to drawing.toByteArray(),
+                "field.jpg" to photo(3000, 2000),
+                "tile.jpg" to photo(900, 1200),
+            ).map { (name, bytes) -> Uri.fromFile(File(instrumentation.targetContext.cacheDir, name).apply { writeBytes(bytes) }) }
+            val chosen = ClipData.newRawUri("pictures", picked.first())
+            for (one in picked.drop(1)) chosen.addItem(ClipData.Item(one))
+            intending(hasAction(Intent.ACTION_GET_CONTENT))
+                .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply { clipData = chosen }))
+            app.onAllNodes(hasTestTag("sticker-add"))[0].performScrollTo().performClick()
+            val refused = t("{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.", "name" to "drawing")
+            waitFor("what did not go in", hasText("${t("Pictures added: {n} of {all}.", "n" to 3, "all" to 4)} $refused"))
+        } finally {
+            Intents.release()
+        }
+        for (name in listOf("turning", "field", "tile")) waitFor(name, hasTestTag("sticker") and hasContentDescription(name))
+        shot("pack-pictures-refused")
+        val held = runBlocking { mine.imagePacks(room) }.first { it.roomId == null }.images.associateBy { it.name }
+        assertEquals(setOf("turning", "field", "tile"), held.keys)
+        assertEquals("the photo", listOf("image/jpeg", 512u, 341u), held.getValue("field").let { listOf(it.mime, it.width, it.height) })
+        assertEquals("the one standing up", listOf("image/jpeg", 384u, 512u), held.getValue("tile").let { listOf(it.mime, it.width, it.height) })
+        assertEquals("the one that moves", listOf("image/gif", 32u, 24u), held.getValue("turning").let { listOf(it.mime, it.width, it.height) })
+        for (image in held.values) {
+            val there = runBlocking { mine.media(JSONObject().put("url", image.url).toString(), false) }
+            assertEquals("the size said of ${image.name}", image.size, there.size.toULong())
+            if (image.name == "turning") assertTrue("moving as it did", turning.contentEquals(there))
+        }
     }
 
     /** A sticker pack of Signal's, by its link: seen first, and then with me in every room, its author named. */

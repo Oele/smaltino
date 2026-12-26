@@ -121,21 +121,17 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
             }
         }
     }
-    // One change at a time: the list is asked again after each.
-    fun change(key: String, what: suspend () -> Unit) {
+    // One change at a time: the list is asked again after each. What it resolves to is said at
+    // the end of it.
+    fun change(key: String, what: suspend () -> String?) {
         if (changing != null) return
         changing = key
         problem = null
         scope.launch {
             val failed = try {
                 what()
-                null
             } catch (e: ClientException) {
                 errorWords(e)
-            } catch (e: IllegalArgumentException) {
-                e.message
-            } catch (_: java.io.IOException) {
-                t("That picture could not be read.")
             }
             backOnMain {
                 problem = failed
@@ -151,13 +147,7 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         addingTo = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         change(key) {
-            for (uri in uris) {
-                val read = readPicked(context, uri)
-                require(read.mime.startsWith("image/")) { t("{name} is not a picture.", "name" to read.filename) }
-                // Named after the file, without what follows its last dot.
-                val name = read.filename.substringBeforeLast('.').ifEmpty { read.filename }
-                client.fillPack(roomId, key, name, read.mime, read.bytes, read.width, read.height)
-            }
+            putPictures(context, uris) { client.fillPack(roomId, key, it.name, it.bytes) }
         }
     }
     var making by remember { mutableStateOf(false) }
@@ -215,7 +205,10 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
                                 Modifier.testTag("pack-everywhere"),
                                 leading = Leading.Icon(Drawing.Sticker),
                                 trailing = Trailing.Switch(pack.everywhere) { on ->
-                                    change(pack.key) { client.setPackEverywhere(roomId, pack.key, on) }
+                                    change(pack.key) {
+                                        client.setPackEverywhere(roomId, pack.key, on)
+                                        null
+                                    }
                                 },
                             )
                         }
@@ -298,7 +291,10 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
                 DangerTextButton(
                     onClick = {
                         deleting = null
-                        change(pack.key) { client.deletePack(roomId, pack.key) }
+                        change(pack.key) {
+                            client.deletePack(roomId, pack.key)
+                            null
+                        }
                     },
                     modifier = Modifier.testTag("pack-delete-sure"),
                 ) { Text(t("Delete")) }
