@@ -87,7 +87,7 @@ class SignInTest : AppTest() {
             signIn("https$run", "https-secret-1")
             waitFor("an empty room list", hasText(t("No conversations yet.")))
         } finally {
-            allowPlainHttp(BuildConfig.DEBUG)
+            allowPlainHttp(BuildConfig.TESTED)
         }
     }
 

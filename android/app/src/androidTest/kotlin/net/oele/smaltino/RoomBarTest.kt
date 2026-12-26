@@ -53,6 +53,17 @@ class RoomBarTest : AppTest() {
     private fun shown(matcher: SemanticsMatcher, unmerged: Boolean = false): Boolean =
         app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty()
 
+    /**
+     * The app started again shows the conversation, or the list, and the conversation is opened
+     * from there. (Not by its name in its own bar, which may be there a moment before the box
+     * for a message is: that opens its info.)
+     */
+    private fun openAgain(name: SemanticsMatcher) {
+        val row = name and hasClickAction() and !hasTestTag("room-title")
+        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(row) }
+        if (!shown(hasTestTag("composer"))) app.onAllNodes(row).onFirst().performClick()
+    }
+
     private fun path(part: String): String = URLEncoder.encode(part, "UTF-8").replace("+", "%20")
 
     /**
@@ -110,8 +121,7 @@ class RoomBarTest : AppTest() {
         waitFor("the video button", hasTestTag("video-call"))
         fontScale(2f)
         startAgain()
-        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(name and hasClickAction()) }
-        if (!shown(hasTestTag("composer"))) app.onAllNodes(name and hasClickAction()).onFirst().performClick()
+        openAgain(name)
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("More", hasTestTag("room-more"))
         for (tag in listOf("voice-call", "video-call", "call-start")) {
@@ -171,8 +181,7 @@ class RoomBarTest : AppTest() {
         // list, and the room opened from there).
         fontScale(2f)
         startAgain()
-        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(hasText(name) and hasClickAction()) }
-        if (!shown(hasTestTag("composer"))) app.onAllNodes(hasText(name) and hasClickAction()).onFirst().performClick()
+        openAgain(hasText(name))
         waitFor("the conversation, at twice the size", hasTestTag("composer"))
         waitFor("More in the bar", hasTestTag("room-more"))
         waitFor("the room's name in the bar", hasTestTag("room-title") and hasText(name, substring = true))
