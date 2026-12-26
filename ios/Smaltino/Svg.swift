@@ -80,23 +80,21 @@ enum Svg {
     }
 
     /// A drawing as a picture `side` pixels on its longer side, larger or smaller than it says
-    /// it is; nil where it cannot be drawn (no drawing, too large, or one WebKit does not draw,
-    /// or not in time). Nothing it holds runs and nothing it names elsewhere is fetched
+    /// it is; `.not` where it cannot be drawn (no drawing, too large, or one WebKit does not
+    /// draw, or not in time). Nothing it holds runs and nothing it names elsewhere is fetched
     /// (SvgPainter.swift).
-    static func picture(_ data: Data, side: Int) async -> UIImage? {
+    static func picture(_ data: Data, side: Int) async -> SvgPainter.Outcome {
         // (Its page is made off the main thread: a drawing may be megabytes.)
-        guard let made = await Task.detached(priority: .userInitiated, operation: { sized(data, side: side) }).value,
-              let drawn = await SvgPainter.shared.draw(made.page, width: made.width, height: made.height) else { return nil }
-        return UIImage(cgImage: drawn)
+        guard let made = await Task.detached(priority: .userInitiated, operation: { sized(data, side: side) }).value else { return .not }
+        return await SvgPainter.shared.draw(made.page, width: made.width, height: made.height)
     }
 
     /// A drawing as a PNG `side` pixels on its longer side, to go with it as its small version;
     /// nil where it cannot be drawn.
     static func png(_ data: Data, side: Int) async -> (bytes: Data, width: Int, height: Int)? {
-        guard let drawn = await picture(data, side: side),
-              let bytes = await Task.detached(priority: .userInitiated, operation: { drawn.pngData() }).value,
-              let image = drawn.cgImage else { return nil }
-        return (bytes, image.width, image.height)
+        guard case let .drawn(drawn) = await picture(data, side: side),
+              let bytes = await Task.detached(priority: .userInitiated, operation: { UIImage(cgImage: drawn).pngData() }).value else { return nil }
+        return (bytes, drawn.width, drawn.height)
     }
 
     /// The page a drawing is drawn in (SvgPainter.swift), `side` pixels on its longer side, and

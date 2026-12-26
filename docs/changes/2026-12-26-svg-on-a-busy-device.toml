@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "An SVG picture is no longer shown as a file when your device was busy as the first one came in."
+nl = "Een SVG-afbeelding staat er niet meer als bestand als je apparaat druk was toen de eerste binnenkwam."
+es = "Una imagen SVG ya no aparece como archivo si tu dispositivo estaba ocupado al llegar la primera."
