@@ -84,7 +84,7 @@ class SpoilerWrittenTest : AppTest() {
         app.onNodeWithTag("attach-formatting").performClick()
         waitFor("the bar", hasTestTag("format-bar"))
         val bar = app.onNodeWithTag("format-spoiler")
-        // A space at the end of what is selected stays outside: with one inside, marks hide nothing.
+        // A space at the end of what is selected stays outside: it is none of the hidden words.
         write("the red pot survives", 4, 12)
         bar.performScrollTo().performClick()
         waitUntil("hidden") { typed() == "the ||red pot|| survives" }

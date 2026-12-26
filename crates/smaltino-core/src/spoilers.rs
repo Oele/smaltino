@@ -4,15 +4,14 @@
 //!
 //! The marks are looked for in what Markdown makes of the message, with where in it each part
 //! was typed: so not in code, in the address of a link or among the cells of a table, and
-//! never behind a `\`. Whether one opens or closes goes by what stands before and after it, by
-//! Markdown's own rule for `**` ([`roles`]): with a space on both sides (`a || b`) it does
-//! neither. Nor does it between two letters or digits of ASCII, where it is what programs have
-//! for "or" (`true||false`). On a line of its own it hides whole lines, with what is in them: a
-//! list, a block of code, a table. Marks that are not in pairs stay as they were typed, and a
-//! pair does not reach over an empty line, unless both stand on lines of their own. Where
-//! marks can be read in two ways, it is the one that hides more: words that were meant to be
-//! hidden are not to be told. `||reason|words||` is no way to say why something is hidden:
-//! whoever hides `yes|no` would show the first of the two to everyone.
+//! never behind a `\`. They are read once, from the first to the last ([`pairs`]): one with
+//! something right after it opens, and so does one at either end of a line; the next closes it,
+//! whatever stands beside that and however many lines are between. What programs have for "or"
+//! (`a || b`, `true||false`) hides nothing by itself, nor does a mark that is left alone. Where
+//! it can be read in two ways, more is hidden: words that were meant to be hidden are not to be
+//! told, and whoever wrote them sees what became of the message. Something hidden in what is
+//! hidden has no meaning of its own. `||reason|words||` is no way to say why something is
+//! hidden: whoever hides `yes|no` would show the first of the two to everyone.
 //!
 //! The message's plain text, which apps without formatting show, and many a notification, has
 //! [`STANDS_IN`] in the place of what is hidden. (The specification proposes a link to a file
@@ -26,7 +25,10 @@ use pulldown_cmark::{
     CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html::push_html,
 };
 
-use crate::one_line::{AMONG_WORDS, name_of};
+use crate::{
+    one_line::{AMONG_WORDS, name_of},
+    quotes::Fence,
+};
 
 /// What the plain text has in the place of something hidden: as the specification has it,
 /// without its link.
@@ -50,12 +52,8 @@ pub(crate) struct Hiding {
     pub(crate) parts: Vec<Range<usize>>,
     /// What else leaves the plain text: the addresses that hidden links refer to.
     pub(crate) cuts: Vec<Range<usize>>,
-    /// The marks that hide those parts, those in one another too, and the tags that do.
+    /// The marks and the tags that hide those parts.
     pub(crate) marks: Vec<Range<usize>>,
-    /// Whether what is hidden cannot be told from what was typed: an element typed as HTML
-    /// that ends elsewhere than in its own paragraph, or nowhere, hides what an app makes of it.
-    /// Its one part is the whole message then, so that the plain text says nothing of it.
-    pub(crate) open_ended: bool,
 }
 
 /// `text`, typed as Markdown, with what stands between marks hidden, or all of it (`all`,
@@ -64,32 +62,30 @@ pub(crate) fn hiding(text: &str, all: bool) -> Option<Hiding> {
     if !all && !text.contains(MARK) && !names_the_element(text) {
         return None;
     }
-    let (ended, added) = crate::quotes::ended_where(text);
-    let typed = Typed::of(&added);
+    let (apart, typed) = set_apart(text);
+    let text: &str = &apart;
     // The lines that hold a mark and nothing else are read as an empty heading (`##`), which is
     // as long, and stands by itself wherever a mark on its own line does: in a quote or a
     // list, right under words or a table. Where it is none (in code), the line is no mark.
-    let alone = lines_with_a_mark(&ended);
-    let headed = with_headings(&ended, &alone);
+    let alone = lines_with_a_mark(text);
+    let headed = with_headings(text, &alone);
     let first = Read::of(&headed);
-    let marks = marks(&headed, &first.events, &alone, &empty_lines(&ended, &added));
+    let lines = first.events.iter();
+    let mut lines: Vec<usize> = lines
+        .filter(|(event, at)| matches!(event, Event::Start(_)) && is_heading_at(event, at, &alone))
+        .map(|(_, at)| at.start)
+        .collect();
+    let marks = marks(&headed, runs(&headed, &first.events), &lines);
     let pairs = pairs(&marks);
-    let lines: Vec<usize> = {
-        let mut lines: Vec<usize> = pairs
-            .iter()
-            .flat_map(|(opens, closes)| [*opens, *closes])
-            .filter(|n| marks[*n].alone)
-            .map(|n| marks[n].run.start)
-            .collect();
-        lines.sort_unstable();
-        lines
-    };
+    if pairs.is_empty() {
+        lines.clear();
+    }
     // The others are what was typed after all.
     let again;
     let Read { events, refers } = if lines.len() == alone.len() {
         first
     } else {
-        again = with_headings(&ended, &lines);
+        again = with_headings(text, &lines);
         Read::of(&again)
     };
     let (events, refers) = without_headings(events, refers, &lines);
@@ -97,6 +93,13 @@ pub(crate) fn hiding(text: &str, all: bool) -> Option<Hiding> {
     let mut cuts = Vec::new();
     let mut found = Vec::new();
     for (opens, closes) in pairs {
+        // (Marks that were read as one in another go with them.)
+        let within = marks[opens + 1..closes].iter();
+        cuts.extend(
+            within
+                .filter(|mark| !mark.stands.is_or())
+                .map(Mark::closing),
+        );
         let (opens, closes) = (marks[opens].opening(), marks[closes].closing());
         found.push(Part {
             at: opens.start..closes.end,
@@ -106,41 +109,44 @@ pub(crate) fn hiding(text: &str, all: bool) -> Option<Hiding> {
     }
     found.extend(tags.hiding(&events, &mut cuts));
     cuts.sort_by_key(|cut| cut.start);
-    if all {
+    // (An element that ends elsewhere than in its own paragraph, or nowhere, hides what each app
+    // makes of it.)
+    if all || tags.open_ended(&events) {
         found.push(Part {
-            at: 0..ended.len(),
+            at: 0..text.len(),
             opens: OPENS.to_owned(),
         });
     }
     let parts = with_whole_links(&events, outermost(found));
-    let open_ended = tags.open_ended(&events);
-    if parts.is_empty() && !open_ended {
+    if parts.is_empty() {
         return None;
     }
-    let addresses = told_nowhere(&ended, &events, &refers, &parts);
-    let html = written(&hidden(&ended, events, &tags, &cuts, &parts));
-    let all_typed = |places: Vec<Range<usize>>| places.into_iter().map(|at| typed.range(&at));
+    let addresses = told_nowhere(text, &events, &refers, &parts);
+    let html = written(&hidden(text, events, &tags, &cuts, &parts));
+    let all_typed = |places: Vec<Range<usize>>| {
+        let places = places.into_iter();
+        places.map(|at| typed.range(&at)).collect()
+    };
     Some(Hiding {
         html,
-        parts: if open_ended {
-            std::iter::once(0..text.len()).collect()
-        } else {
-            all_typed(parts.into_iter().map(|part| part.at).collect()).collect()
-        },
-        cuts: all_typed(addresses).collect(),
-        marks: all_typed(cuts).collect(),
-        open_ended,
+        parts: all_typed(parts.into_iter().map(|part| part.at).collect()),
+        cuts: all_typed(addresses),
+        marks: all_typed(cuts),
     })
 }
 
 /// The HTML that is made of `text` with nothing hidden: what its marks hide is there as any
-/// other words.
-pub(crate) fn uncovered(text: &str) -> String {
+/// other words. Where they hide nothing it is read as it goes, or as if they did (`apart`).
+pub(crate) fn uncovered(text: &str, apart: bool) -> String {
     let html = if let Some(hiding) = hiding(text, false) {
         hiding.html
     } else {
-        let (ended, _) = crate::quotes::ended_where(text);
-        let events = Read::of(&ended).events.into_iter();
+        let read = if apart {
+            set_apart(text).0
+        } else {
+            crate::quotes::ended(text)
+        };
+        let events = Read::of(&read).events.into_iter();
         written(&events.map(|(event, _)| event).collect::<Vec<_>>())
     };
     html.replace(OPENS, "").replace(CLOSES, "")
@@ -148,11 +154,10 @@ pub(crate) fn uncovered(text: &str) -> String {
 
 /// Where in `text` each thing is that stands by itself: a paragraph, a list, a table and so on.
 pub(crate) fn blocks(text: &str) -> Vec<Range<usize>> {
-    let (ended, added) = crate::quotes::ended_where(text);
-    let typed = Typed::of(&added);
+    let (apart, typed) = set_apart(text);
     let mut deep = 0_usize;
     let mut all = Vec::new();
-    for (event, at) in Read::of(&ended).events {
+    for (event, at) in Read::of(&apart).events {
         match event {
             Event::Start(_) => {
                 if deep == 0 {
@@ -176,36 +181,146 @@ pub(crate) fn in_sight(text: &str) -> Cow<'_, str> {
     Cow::Owned(replaced(text, &hiding.parts, &hiding.cuts))
 }
 
-/// From the places in a message whose quotes were ended to those in what was typed.
-struct Typed {
-    /// Of each piece that was put in: where it ends, and how much was put in up to there.
-    added: Vec<(Range<usize>, usize)>,
+/// `text` with new lines put in where Markdown needs one to read it as it is meant, and from
+/// the places in that to those in what was typed.
+fn set_apart(text: &str) -> (Cow<'_, str>, Typed) {
+    let (ended, quotes) = crate::quotes::ended_where(text);
+    let (apart, lines) = lines_apart(&ended);
+    let typed = Typed([Added::of(&lines), Added::of(&quotes)]);
+    (apart.map_or(ended, Cow::Owned), typed)
 }
 
+/// `text` with a new line between a mark and a block of code that begins or ends on the same
+/// line, and with an empty one between a table and a line right under it that is not one of its
+/// rows: one that begins with a mark, or not with a bar where the first of them does. (With
+/// where that is; `None` where there is nothing of it.)
+fn lines_apart(text: &str) -> (Option<String>, Vec<Range<usize>>) {
+    let mut out = String::new();
+    let mut added = Vec::new();
+    let (mut done, mut at) = (0, 0);
+    let mut code: Option<Fence> = None;
+    let mut never_ends = false;
+    // In a table: whether its first line begins with a bar.
+    let mut table: Option<bool> = None;
+    let mut before = "";
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let (kind, mut said) = line.split_at(block_marks(line));
+        let mut put_in = |place: usize, new: &str| {
+            out.push_str(&text[done..place]);
+            added.push(out.len()..out.len() + new.len());
+            out.push_str(new);
+            done = place;
+        };
+        // (In the same quote, and under the same thing in a list.)
+        let quote = |c: char| if c == '>' { '>' } else { ' ' };
+        let next_line: String = std::iter::once('\n')
+            .chain(kind.chars().map(quote))
+            .collect();
+        if let Some(fence) = &code {
+            if let Some(end) = end_of(fence, said).filter(|end| *end < said.len()) {
+                put_in(start + kind.len() + end, &next_line);
+                said = &said[..end];
+            }
+        } else {
+            if let Some(bars) = table
+                && !said.trim().is_empty()
+                && (said.starts_with(MARK) || (bars && !said.starts_with('|')))
+            {
+                put_in(start, &format!("{}\n", kind.replace(|c| c != '>', "")));
+                table = None;
+            }
+            if let Some(first) = said.strip_prefix(MARK).filter(|_| !never_ends)
+                && let Some(fence) = Fence::opened_by(first)
+            {
+                let mut lines = text[at..].lines();
+                if lines.any(|line| end_of(&fence, &line[block_marks(line)..]).is_some()) {
+                    put_in(start + kind.len() + MARK.len(), &next_line);
+                    said = first;
+                } else {
+                    never_ends = true;
+                }
+            }
+        }
+        crate::quotes::follow_code(&mut code, said);
+        if said.trim().is_empty() || code.is_some() {
+            table = None;
+        } else if before.contains('|')
+            && said.contains('|')
+            && said.contains('-')
+            && said.trim().chars().all(|c| "|-: \t".contains(c))
+        {
+            table = Some(before.starts_with('|'));
+        }
+        before = said;
+    }
+    if added.is_empty() {
+        return (None, added);
+    }
+    out.push_str(&text[done..]);
+    (Some(out), added)
+}
+
+/// How much of what a line says ends this block of code, if it does: all of it, or what stands
+/// before a mark.
+fn end_of(fence: &Fence, said: &str) -> Option<usize> {
+    let end = said.find(MARK).unwrap_or(said.len());
+    fence.closed_by(&said[..end]).then_some(end)
+}
+
+/// How much of the beginning of a line says what kind of a line it is: `> `, `- `, `1. `, `# `.
+pub(crate) fn block_marks(line: &str) -> usize {
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '>']);
+        let mark = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        let after = if mark.len() < rest.len() {
+            mark.strip_prefix(['.', ')'])
+        } else if rest.starts_with('#') {
+            Some(rest.trim_start_matches('#'))
+        } else {
+            rest.strip_prefix(['-', '+', '*'])
+        };
+        match after {
+            Some(after) if after.is_empty() || after.starts_with([' ', '\t']) => rest = after,
+            _ => return line.len() - rest.len(),
+        }
+    }
+}
+
+/// From the places in a message with something put in to those in what was typed: once for each
+/// time something was, the last first.
+struct Typed([Added; 2]);
+
 impl Typed {
+    fn range(&self, at: &Range<usize>) -> Range<usize> {
+        let place = |at: usize| self.0.iter().fold(at, |at, added| added.without(at));
+        place(at.start)..place(at.end)
+    }
+}
+
+/// Of each piece that was put in: where it ends, and how much was put in up to there.
+struct Added(Vec<(Range<usize>, usize)>);
+
+impl Added {
     fn of(added: &[Range<usize>]) -> Self {
         let mut sum = 0;
         let added = added.iter().map(|piece| {
             sum += piece.len();
             (piece.clone(), sum)
         });
-        Self {
-            added: added.collect(),
-        }
+        Self(added.collect())
     }
 
-    fn place(&self, at: usize) -> usize {
-        let before = self.added.partition_point(|(piece, _)| piece.end <= at);
-        let whole = before.checked_sub(1).map_or(0, |n| self.added[n].1);
+    fn without(&self, at: usize) -> usize {
+        let before = self.0.partition_point(|(piece, _)| piece.end <= at);
+        let whole = before.checked_sub(1).map_or(0, |n| self.0[n].1);
         let within = self
-            .added
+            .0
             .get(before)
             .map_or(0, |(piece, _)| at.saturating_sub(piece.start));
         at - whole - within
-    }
-
-    fn range(&self, at: &Range<usize>) -> Range<usize> {
-        self.place(at.start)..self.place(at.end)
     }
 }
 
@@ -312,10 +427,7 @@ fn lines_with_a_mark(text: &str) -> Vec<usize> {
     let mut at = 0;
     for line in text.split_inclusive('\n') {
         if let Some(before) = line.trim_end().strip_suffix(MARK)
-            && (before.is_empty() || before.ends_with([' ', '\t', '>']))
-            && before.chars().all(|c| {
-                c.is_ascii_digit() || matches!(c, ' ' | '\t' | '>' | '-' | '+' | '*' | '.' | ')')
-            })
+            && block_marks(before) == before.len()
         {
             all.push(at + before.len());
         }
@@ -397,49 +509,64 @@ fn is_words(event: &Event, last: bool) -> bool {
     }
 }
 
-/// Where the empty lines of `text` begin, those of a quote (`>`) too, but not those that were
-/// put in (`added`): a quote ends where its `>` does without one.
-fn empty_lines(text: &str, added: &[Range<usize>]) -> Vec<usize> {
-    let mut all = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        if line.chars().all(|c| c.is_whitespace() || c == '>')
-            && added
-                .binary_search_by_key(&at, |piece| piece.start)
-                .is_err()
-        {
-            all.push(at);
-        }
-        at += line.len();
-    }
-    all
-}
-
-/// A row of `|` that may hide something.
-#[derive(Debug)]
+/// A mark that may hide something.
 struct Mark {
+    /// The row of `|` it is in. (Of three in a row one is of the words.)
     run: Range<usize>,
-    /// Whether it stands on a line of its own, where it opens or closes.
-    alone: bool,
-    /// What it does by Markdown's rule for `**`, and what it could do: open where there is
-    /// something right after it, close where there is before it.
-    does: Roles,
-    could: Roles,
-    /// How many empty lines are before it.
-    paragraph: usize,
-    /// Whether something was said since the mark before it.
-    said: bool,
+    stands: Stands,
+    /// Whether it opens where nothing is open.
+    opens: bool,
+    /// Whether it stands at the beginning of its line, or at the end of it.
+    first: bool,
+    last: bool,
+    /// How many of the stretches before it, from mark to mark, say something.
+    said: usize,
 }
 
-/// Whether a mark opens, and whether it closes.
-#[derive(Clone, Copy, Debug)]
-struct Roles {
-    opens: bool,
-    closes: bool,
+/// What stands on both sides of a mark, as far as that says what it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    /// After a space or an opening bracket, right before something.
+    Begins,
+    /// Right after something, before a space, a closing bracket or a stop.
+    Ends,
+    /// Among spaces, or between two letters or digits of ASCII: as programs have it for "or".
+    Apart,
+    Between,
+    /// Right after something and right before something else, or at the end of a line.
+    Either,
+}
+
+impl Stands {
+    fn between(before: &str, after: &str) -> Self {
+        let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let is_in = |signs: &str, c: Option<char>| c.is_some_and(|c| signs.contains(c));
+        // (A quote, or a mark for bold words, can be on either side of them: what is beyond it
+        // says which. Another mark there is after words.)
+        let sides = ['"', '\'', '*', '_', '~'];
+        let outer = before.trim_end_matches(sides).chars().next_back();
+        let inner = after.trim_start_matches(sides).chars().next();
+        let begins = space(outer) || is_in("([{<«“‘「『《〈【〔（［｛", outer);
+        let ends = space(inner) || is_in(")]}>»”’」』》〉】〕）］｝.,;:!?…、。，！？|", inner);
+        let (before, after) = (before.chars().next_back(), after.chars().next());
+        match (space(before), space(after)) {
+            (true, true) => Self::Apart,
+            (false, _) if ends => Self::Ends,
+            _ if begins && !ends => Self::Begins,
+            _ if is_word(before) && is_word(after) => Self::Between,
+            _ => Self::Either,
+        }
+    }
+
+    /// Whether it may be what programs have for "or".
+    fn is_or(self) -> bool {
+        matches!(self, Self::Apart | Self::Between)
+    }
 }
 
 impl Mark {
-    /// Its own two of the row. (The third in a row is of the words.)
+    /// Its own two of the row.
     fn opening(&self) -> Range<usize> {
         self.run.start..self.run.start + MARK.len()
     }
@@ -449,270 +576,116 @@ impl Mark {
     }
 }
 
-/// Whether a row of marks between these two characters opens, and whether it closes: by
-/// Markdown's rule for `**`. After a space, a bracket or a quote, right before a word it opens,
-/// and the other way around it closes; between two words, or two brackets, it can do both. So
-/// it can between a bracket and a word of a script that has no spaces between its words
-/// (`犯人は||「ヤス」||です`), for which that rule tells nothing. Where it can do both, a bracket
-/// says which: words are in it, not beside it.
-fn roles(before: Option<char>, after: Option<char>) -> Roles {
-    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
-    let sign = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !c.is_alphanumeric());
-    let any = |c: Option<char>| space(c) || sign(c) || c.is_some_and(is_of_no_spaces);
-    let opens = !space(after) && (!sign(after) || any(before));
-    let closes = !space(before) && (!sign(before) || any(after));
-    if opens && closes {
-        let is_one = |of: &str| {
-            [before, after]
-                .into_iter()
-                .flatten()
-                .any(|c| of.contains(c))
-        };
-        match (
-            is_one("([{<«“‘「『《〈【〔（［｛"),
-            is_one(")]}>»”’」』》〉】〕）］｝"),
-        ) {
-            (true, false) => {
-                return Roles {
-                    opens,
-                    closes: false,
-                };
-            }
-            (false, true) => {
-                return Roles {
-                    opens: false,
-                    closes,
-                };
-            }
-            _ => {}
-        }
-    }
-    Roles { opens, closes }
-}
-
-/// Whether a letter is of a script whose words have no spaces between them, or are written
-/// right before others: those of Asia to the east of India.
-fn is_of_no_spaces(c: char) -> bool {
-    c.is_alphanumeric() && c >= '\u{e00}' && !('\u{1e00}'..'\u{2000}').contains(&c)
-}
-
-/// The marks of the message, in order: those on lines of their own (`alone`, as far as Markdown
-/// reads them so), and those among its words.
-fn marks(text: &str, events: &[Placed], alone: &[usize], empty_lines: &[usize]) -> Vec<Mark> {
-    let either = Roles {
-        opens: true,
-        closes: true,
-    };
-    let lines = events
-        .iter()
-        .filter(|(event, at)| matches!(event, Event::Start(_)) && is_heading_at(event, at, alone))
-        .map(|(_, at)| Mark {
-            run: at.start..at.start + MARK.len(),
-            alone: true,
-            does: either,
-            could: either,
-            paragraph: 0,
-            said: false,
-        });
-    let mut all: Vec<Mark> = lines.collect();
-    let mut address = Address::default();
-    // Whether something may be open, which is where what is hidden can end.
-    let mut open = false;
-    for (run, since) in runs(text, events) {
-        let before = text[..run.start].chars().next_back();
-        let after = text[run.end..].chars().next();
-        let does = roles(before, after);
-        let could = Roles {
-            opens: after.is_some_and(|c| !c.is_whitespace()),
-            closes: before.is_some_and(|c| !c.is_whitespace()),
-        };
-        // An address that is no link to Markdown is made one by the app that shows it.
-        let in_address = address.before(text, run.start, since);
-        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-        let mut mark = |run: Range<usize>, first: bool, last: bool| {
-            let here = |roles: Roles| Roles {
-                opens: roles.opens && last && !in_address,
-                closes: roles.closes && first,
-            };
-            let mark = Mark {
-                run,
-                alone: false,
-                does: here(does),
-                could: here(could),
-                paragraph: 0,
-                said: false,
-            };
-            if mark.does.closes && open {
-                (address, open) = (Address::from(mark.run.end), false);
-            }
-            open |= mark.does.opens;
-            all.push(mark);
-        };
-        match run.len() {
-            2 | 3 if is_word(before) && is_word(after) => {}
-            // Three of them: one is of the words.
-            2 | 3 => mark(run, true, true),
-            // Four: the end of one thing and the beginning of the next, or two in one another.
+/// The marks of the message, in order: of the `rows` of `|` among its words, and those on `lines`
+/// of their own.
+fn marks(text: &str, rows: Vec<Range<usize>>, lines: &[usize]) -> Vec<Mark> {
+    let mut all: Vec<Range<usize>> = lines.iter().map(|at| *at..at + MARK.len()).collect();
+    for row in rows {
+        match row.len() {
+            2 | 3 => all.push(row),
+            // Four: the end of one thing and the beginning of the next.
             4 => {
-                let (one, other) = (run.start..run.start + 2, run.start + 2..run.end);
-                let both = does.opens && does.closes;
-                mark(one, true, !both);
-                mark(other, !both, true);
+                let half = row.start + MARK.len();
+                all.extend([row.start..half, half..row.end]);
             }
             _ => {}
         }
     }
-    all.sort_by_key(|mark| mark.run.start);
-    let mut end = 0;
-    for mark in &mut all {
-        mark.paragraph = empty_lines.partition_point(|line| *line < mark.run.start);
-        mark.said = text[end..mark.run.start].contains(|c: char| !c.is_whitespace() && c != '>');
-        end = mark.run.end;
+    all.sort_by_key(|run| run.start);
+    let mut marks: Vec<Mark> = Vec::with_capacity(all.len());
+    for run in all {
+        let (end, said) = marks
+            .last()
+            .map_or((0, 0), |mark| (mark.run.end, mark.said));
+        let since = &text[end..run.start];
+        let says = since.contains(|c: char| !c.is_whitespace() && c != '>');
+        let line = since.rfind('\n').map(|at| end + at + 1);
+        let line = line.or(marks.is_empty().then_some(0));
+        let first = line.is_some_and(|at| at + block_marks(&text[at..run.start]) == run.start);
+        let below = text[run.end..].trim_start_matches([' ', '\t', '\r']);
+        let last = below.is_empty() || below.starts_with('\n');
+        let mut stands = Stands::between(&text[..run.start], &text[run.end..]);
+        // At either end of a line it can open and close, with a space beside it too.
+        if (first && stands == Stands::Ends) || ((first || last) && stands == Stands::Apart) {
+            stands = Stands::Either;
+        }
+        marks.push(Mark {
+            stands,
+            opens: match stands {
+                Stands::Ends if last => !below.is_empty(),
+                Stands::Ends => !text[run.end..].starts_with(char::is_whitespace),
+                _ => stands != Stands::Apart,
+            },
+            first,
+            last,
+            said: said + usize::from(says),
+            run,
+        });
     }
-    all
+    marks
 }
 
-/// Whether an address that is no link to Markdown is being written, followed through the
-/// message from its start to its end.
-#[derive(Default)]
-struct Address {
-    /// Where the word begins that is being written, and how far it was looked at.
-    word: usize,
-    seen: usize,
-    is_one: bool,
-}
-
-impl Address {
-    /// Nothing was written yet at `at`.
-    fn from(at: usize) -> Self {
-        Self {
-            word: at,
-            seen: at,
-            is_one: false,
-        }
-    }
-
-    /// Whether the word that ends at `at` is an address, where `since` is where there have been
-    /// only words.
-    fn before(&mut self, text: &str, at: usize, since: usize) -> bool {
-        if since > self.word {
-            *self = Self::from(since.min(at));
-        }
-        if let Some((space, c)) = text[self.seen..at]
-            .char_indices()
-            .rev()
-            .find(|(_, c)| c.is_whitespace())
-        {
-            *self = Self::from(self.seen + space + c.len_utf8());
-        }
-        // (The beginning of it may have been looked at already.)
-        let from = text
-            .floor_char_boundary(self.seen.saturating_sub(2))
-            .max(self.word);
-        self.is_one |= text[from..at].contains("://") || text[self.word..].starts_with("www.");
-        self.seen = at;
-        self.is_one
-    }
-}
-
-/// Which of `marks` hide what stands between them: each that opens with the one that closes it.
+/// Which of `marks` hide what stands between them: each that opens, with the one that closes
+/// it. That is the next one, whatever it stands beside, unless
+/// - nothing was said between them;
+/// - both stand between letters (`true||false, false||true`). One there also gives way to the
+///   next that begins something, if that can be closed (`a||b, ||c||`);
+/// - the one that is open ends a line, and one further on begins a line and can only close:
+///   marks among the words of the lines between them are of what is hidden then;
+/// - it begins a line and what is on it, and others follow: as where each of some paragraphs has
+///   a mark before it, and only the last one after it too.
+///
+/// The one that closes may be what programs have for "or" in what was to be hidden
+/// (`||a || b||`). So every other one closes it too then, until one that can only have ended
+/// something, or one right after the "or" that begins something (`||a || and ||b||`). And one that only ends something with nothing open, or the last one if it is
+/// left open, says that an odd one was read before it (`||a ||b|| c||`): all is hidden up to it
+/// then, from the last that can only have begun something, or from the first.
 fn pairs(marks: &[Mark]) -> Vec<(usize, usize)> {
-    let all: Vec<usize> = (0..marks.len()).collect();
-    let mut found = best_pairs(marks, &all, false);
-    // What is left, by what it could be: a word in quotes that is hidden right before another
-    // word (`||"so"||ne`) ends in a mark that by the rule can only open. None in a hidden part.
-    let mut within = found.clone();
-    within.sort_unstable();
-    let mut end = None;
-    let mut within = within.into_iter().peekable();
-    let left: Vec<usize> = all
-        .into_iter()
-        .filter(|n| {
-            while let Some((_, closes)) = within.next_if(|(opens, _)| opens <= n) {
-                end = end.max(Some(closes));
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut may_be_or = false;
+    let ends_lines = |mark: &Mark| mark.first && mark.stands == Stands::Either;
+    let last_lines = marks.iter().rposition(ends_lines);
+    let left_over = |n: usize, found: &mut Vec<(usize, usize)>| {
+        while let Some((opens, _)) = found.pop() {
+            if marks[opens].stands == Stands::Begins || found.is_empty() {
+                found.push((opens, n));
+                break;
             }
-            end.is_none_or(|end| *n > end)
-        })
-        .collect();
-    found.extend(best_pairs(marks, &left, true));
-    found
-}
-
-/// The pairs among those of `marks` that are in `of`. A mark on a line of its own that is open
-/// can be closed by the next such line, or by one at the end of words before that: which
-/// leaves the fewest marks alone, and hides the most if that is the same.
-fn best_pairs(marks: &[Mark], of: &[usize], by_what_could_be: bool) -> Vec<(usize, usize)> {
-    let to_the_line = pairs_of(marks, of, by_what_could_be, true);
-    let at_once = pairs_of(marks, of, by_what_could_be, false);
-    if at_once.len() > to_the_line.len() {
-        at_once
-    } else {
-        to_the_line
+        }
+    };
+    for (n, mark) in marks.iter().enumerate() {
+        let follow = n + 1 < marks.len();
+        if let Some(opens) = open {
+            let between = marks[opens].stands == Stands::Between;
+            let begins = mark.stands == Stands::Begins && follow;
+            let goes_on = mark.said == marks[opens].said
+                || (between && mark.stands == Stands::Between)
+                || (marks[opens].last && !ends_lines(mark) && last_lines > Some(n))
+                || (!marks[opens].last && mark.first && begins);
+            if between && begins {
+                open = Some(n);
+            } else if !goes_on {
+                found.push((opens, n));
+                open = None;
+                may_be_or = mark.stands.is_or();
+            }
+        } else if may_be_or
+            && let Some((_, closes)) = found.last_mut()
+            && (mark.stands != Stands::Begins || !marks[*closes].stands.is_or())
+        {
+            *closes = n;
+            may_be_or = mark.stands != Stands::Ends;
+        } else if mark.stands == Stands::Ends && !found.is_empty() {
+            left_over(n, &mut found);
+        } else if mark.opens {
+            open = Some(n);
+        }
     }
-}
-
-fn pairs_of(
-    marks: &[Mark],
-    of: &[usize],
-    could_be: bool,
-    to_the_line: bool,
-) -> Vec<(usize, usize)> {
-    let last_line = of.iter().copied().rfind(|n| marks[*n].alone);
-    let mut found = Vec::new();
-    // The line that is open, and whether there is something in it; and the marks among words
-    // that are, all in this paragraph.
-    let mut line: Option<(usize, bool)> = None;
-    let mut open: Vec<usize> = Vec::new();
-    let mut paragraph = 0;
-    for &n in of {
-        let mark = &marks[n];
-        if mark.paragraph != paragraph {
-            open.clear();
-            paragraph = mark.paragraph;
-        }
-        if let Some((_, said)) = &mut line {
-            *said |= mark.said;
-        }
-        if mark.alone {
-            match line {
-                Some((opens, true)) => {
-                    found.push((opens, n));
-                    line = None;
-                    open.clear();
-                }
-                // (Nothing between them: the lines that follow are what is hidden.)
-                Some(_) => {}
-                None => match open.first() {
-                    Some(opens) => {
-                        found.push((*opens, n));
-                        open.clear();
-                    }
-                    None => line = Some((n, false)),
-                },
-            }
-            continue;
-        }
-        if let Some((_, said)) = &mut line {
-            *said = true;
-        }
-        let roles = if could_be { mark.could } else { mark.does };
-        if roles.closes {
-            if let Some(opens) = open.pop() {
-                found.push((opens, n));
-                continue;
-            }
-            if let Some((opens, _)) = line
-                && marks[opens].paragraph == mark.paragraph
-                && !(to_the_line && last_line > Some(n))
-            {
-                found.push((opens, n));
-                line = None;
-                continue;
-            }
-        }
-        if roles.opens {
-            open.push(n);
-        }
+    if let Some(n) = open
+        && (marks[n].stands == Stands::Either || may_be_or)
+    {
+        left_over(n, &mut found);
     }
     found
 }
@@ -759,16 +732,11 @@ fn names_the_element(text: &str) -> bool {
 
 /// The rows of `|` in the words of the message, in order: not in code, in a picture's name, in
 /// a table or in an address written as a link (`<https://…>`), and none that has a `\` before it.
-/// With each, since where there have been only words before it.
-fn runs(text: &str, events: &[Placed]) -> Vec<(Range<usize>, usize)> {
-    let mut all: Vec<(Range<usize>, usize)> = Vec::new();
-    let mut since = 0;
+fn runs(text: &str, events: &[Placed]) -> Vec<Range<usize>> {
+    let mut all: Vec<Range<usize>> = Vec::new();
     let mut passed_over = 0_usize;
     let mut words_end = 0;
     for (event, at) in events {
-        if matches!(event, Event::End(_) | Event::Code(_) | Event::InlineHtml(_)) {
-            since = at.end;
-        }
         match event {
             Event::Start(tag) if is_passed_over(tag) => passed_over += 1,
             Event::End(TagEnd::CodeBlock | TagEnd::Image | TagEnd::Table) => {
@@ -787,8 +755,8 @@ fn runs(text: &str, events: &[Placed]) -> Vec<(Range<usize>, usize)> {
                         continue;
                     }
                     match all.last_mut() {
-                        Some((run, _)) if run.end == place => run.end += 1,
-                        _ => all.push((place..place + 1, since)),
+                        Some(run) if run.end == place => run.end += 1,
+                        _ => all.push(place..place + 1),
                     }
                 }
                 words_end = at.end;
@@ -1050,7 +1018,7 @@ pub(crate) mod made;
 
 #[cfg(test)]
 mod tests {
-    use super::{hiding, in_sight, made::takes_in_proportion, replaced};
+    use super::{CLOSES, OPENS, hiding, in_sight, made::takes_in_proportion, replaced};
 
     fn sent(text: &str) -> Option<(String, String)> {
         let hiding = hiding(text, false)?;
@@ -1063,9 +1031,17 @@ mod tests {
             .replace("</span>", "]")
     }
 
+    /// Each of these is typed so, has this plain text and this HTML (written [`short`]).
+    fn each_goes_as(all: &[(&str, &str, &str)]) {
+        for (text, plain, html) in all {
+            let (body, formatted) = sent(text).unwrap_or_default();
+            assert_eq!((&*body, &*short(&formatted)), (*plain, *html), "{text}");
+        }
+    }
+
     #[test]
     fn what_stands_between_marks_is_hidden() {
-        for (text, plain, html) in [
+        each_goes_as(&[
             ("||the cat||", "[Spoiler]", "[the cat]"),
             ("it was ||Fin||.", "it was [Spoiler].", "it was [Fin]."),
             (
@@ -1114,19 +1090,63 @@ mod tests {
             ("||yes|no||", "[Spoiler]", "[yes|no]"),
             ("|||x| = 1||", "[Spoiler]", "[|x| = 1]"),
             ("||1 = |x|||", "[Spoiler]", "[1 = |x|]"),
-            // One in another is hidden with it.
+            // With a space inside them: the next mark closes it, and at the beginning of a line
+            // it opens so too.
+            ("||the cat || and", "[Spoiler] and", "[the cat ] and"),
+            ("|| the cat ||", "[Spoiler]", "[ the cat ]"),
+            ("||the cat ||and", "[Spoiler]and", "[the cat ]and"),
+            (
+                "(||the cat ||) 犯人は||ヤス||です",
+                "([Spoiler]) 犯人は[Spoiler]です",
+                "([the cat ]) 犯人は[ヤス]です",
+            ),
+            (
+                "||the cat ||and ||the dog||",
+                "[Spoiler]and [Spoiler]",
+                "[the cat ]and [the dog]",
+            ),
+            // One before each line, or each paragraph.
+            (
+                "||a\n||b\n||c|| d",
+                "[Spoiler] d",
+                "[a<br />\nb<br />\nc] d",
+            ),
+            ("||a\nb\n||c", "[Spoiler]c", "[a<br />\nb<br />\n]c"),
+        ]);
+    }
+
+    /// Of more marks than there are pairs those in what is hidden go with it: one in another, and
+    /// what programs have for "or".
+    #[test]
+    fn marks_that_are_too_many_are_hidden_too() {
+        each_goes_as(&[
             ("||a ||b|| c||", "[Spoiler]", "[a b c]"),
-            // Of more marks than there are pairs, those that are nearest to each other.
-            ("a ||b then ||c||", "a ||b then [Spoiler]", "a ||b then [c]"),
-            // What stands before and after a mark says whether it opens or closes: next to a
-            // bracket or a quote it is to the side of the words.
-            ("x||y (||the cat||)", "x||y ([Spoiler])", "x||y ([the cat])"),
+            ("a ||b then ||c||", "a [Spoiler]", "a [b then c]"),
             ("||it was \"||Fin||\"||", "[Spoiler]", "[it was \"Fin\"]"),
             ("||(||Fin||)||", "[Spoiler]", "[(Fin)]"),
             (
-                "||so (||「ヤス」||) it was||",
-                "[Spoiler]",
-                "[so (「ヤス」) it was]",
+                "犯人は||so (||「ヤス」||) it was||です ||a||",
+                "犯人は[Spoiler]",
+                "犯人は[so (「ヤス」) it wasです a]",
+            ),
+            (
+                "||a || b||, c || d",
+                "[Spoiler], c || d",
+                "[a || b], c || d",
+            ),
+            ("||a||b then c||d||", "[Spoiler]", "[a||b then c||d]"),
+            ("||a|| b||", "[Spoiler]", "[a b]"),
+            (
+                "犯人は||a || ヤス||です",
+                "犯人は[Spoiler]です",
+                "犯人は[a || ヤス]です",
+            ),
+            // One between letters gives way to one that begins something, if that is closed.
+            ("x||y (||the cat||)", "x||y ([Spoiler])", "x||y ([the cat])"),
+            (
+                "it is||the cat ||and so on",
+                "it is[Spoiler]and so on",
+                "it is[the cat ]and so on",
             ),
             (
                 "(||Fin||, ||Ann||)",
@@ -1134,7 +1154,8 @@ mod tests {
                 "([Fin], [Ann])",
             ),
             ("||a ||b||||", "[Spoiler]", "[a b]"),
-            // Those that could only be the other one, where they would be left over by that.
+            ("so||||a|| b", "so[Spoiler] b", "so[a] b"),
+            // Next to a bracket.
             ("||(foo)||bar", "[Spoiler]bar", "[(foo)]bar"),
             ("foo||(bar)||", "foo[Spoiler]", "foo[(bar)]"),
             ("||「ヤス」||です", "[Spoiler]です", "[「ヤス」]です"),
@@ -1143,20 +1164,109 @@ mod tests {
                 "犯人は[Spoiler]です、[Spoiler]です",
                 "犯人は[「ヤス」]です、[<a href=\"https://example.org\">a</a>]です",
             ),
+            (
+                "https://example.org:||b||",
+                "https://example.org:[Spoiler]",
+                "https://example.org:[b]",
+            ),
+            (
+                "(https://example.org)||b||",
+                "(https://example.org)[Spoiler]",
+                "(https://example.org)[b]",
+            ),
+            // Code that is not said to be code.
+            (
+                "foo()||bar()||baz()",
+                "foo()[Spoiler]baz()",
+                "foo()[bar()]baz()",
+            ),
             // Between letters or digits it is "or".
             (
                 "if a||b then ||c||d||",
                 "if a||b then [Spoiler]",
                 "if a||b then [c||d]",
             ),
-        ] {
-            let (body, formatted) = sent(text).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!(
-                (body.as_str(), short(&formatted).as_str()),
-                (plain, html),
-                "{text}"
-            );
-        }
+        ]);
+    }
+
+    /// Whatever stands beside the marks and however much is between them: what is meant to be
+    /// hidden is.
+    #[test]
+    fn marks_hide_over_empty_lines_and_right_beside_words() {
+        each_goes_as(&[
+            // Over an empty line.
+            (
+                "||Jon dies.\n\nThen he comes back.||",
+                "[Spoiler]",
+                "<p>[Jon dies.]</p>\n<p>[Then he comes back.]</p>\n",
+            ),
+            (
+                "The ending: ||Jon dies.\n\nHe returns.||",
+                "The ending: [Spoiler]",
+                "<p>The ending: [Jon dies.]</p>\n<p>[He returns.]</p>\n",
+            ),
+            (
+                "||Title:\n\n1. one\n2. two\n||",
+                "[Spoiler]",
+                "<p>[Title:]</p>\n<ol>\n<li>[one]</li>\n<li>[two]</li>\n</ol>\n",
+            ),
+            (
+                "||\nJon dies.\n\nback||",
+                "[Spoiler]",
+                "<p>[Jon dies.]</p>\n<p>[back]</p>\n",
+            ),
+            (
+                "||Jon dies.\n\nback\n||",
+                "[Spoiler]",
+                "<p>[Jon dies.]</p>\n<p>[back]</p>\n",
+            ),
+            (
+                "> a ||b\n>\n> c|| d",
+                "> a [Spoiler] d",
+                "<blockquote>\n<p>a [b]</p>\n<p>[c] d</p>\n</blockquote>\n",
+            ),
+            // Right against a letter or a digit.
+            (
+                "It was ||Snape||s fault",
+                "It was [Spoiler]s fault",
+                "It was [Snape]s fault",
+            ),
+            (
+                "||Voldemort||en de rest",
+                "[Spoiler]en de rest",
+                "[Voldemort]en de rest",
+            ),
+            (
+                "||the butler did it||and nobody saw",
+                "[Spoiler]and nobody saw",
+                "[the butler did it]and nobody saw",
+            ),
+            (
+                "he said||the butler did it||",
+                "he said[Spoiler]",
+                "he said[the butler did it]",
+            ),
+            ("S01E02||Fin||", "S01E02[Spoiler]", "S01E02[Fin]"),
+            ("||42||km", "[Spoiler]km", "[42]km"),
+            ("||Ann||Bob", "[Spoiler]Bob", "[Ann]Bob"),
+            (
+                "||Ann||, ||Bob||s dog",
+                "[Spoiler], [Spoiler]s dog",
+                "[Ann], [Bob]s dog",
+            ),
+            // Around lines, with words on the line of one of the two.
+            (
+                "Kijk: ||\nsecret\n||",
+                "Kijk: [Spoiler]",
+                "Kijk: <br />\n[secret]",
+            ),
+            (
+                "||\nsecret\n|| nice right?",
+                "[Spoiler] nice right?",
+                "[secret<br />\n] nice right?",
+            ),
+            ("||\nsecret\n||.", "[Spoiler].", "[secret<br />\n]."),
+        ]);
     }
 
     #[test]
@@ -1167,12 +1277,10 @@ mod tests {
             "|| ||",
             "a || b",
             "a || b || c",
-            "|| a ||",
-            "||a ||",
-            "|| a||",
+            "a || b ||",
             "||a",
             "a||",
-            "x ||= y ||",
+            "a|| b||",
             "|a| and |b|",
             "|||||a|||||",
             // In code, and in a block of it.
@@ -1188,26 +1296,20 @@ mod tests {
             // In an address, a link to Markdown or not.
             "[a](https://example.org/||b||)",
             "<https://example.org/||b||>",
-            "https://example.org/||b||c",
-            "www.example.org/a||b||",
             "![||a||](https://example.org/b.png)",
             // In a table, whose lines it has.
             "| a || b |\n|---|---|---|\n| ||c|| | d | e |",
-            "a||b||c\n---|---|---|---|---\n||d||",
+            "a||b||c\n---|---|---|---|---\nd||e||f",
             // Lines of marks with nothing between.
             "||\n\n||",
+            // Against a block of code that never ends.
+            "||```\na\n\nb",
             "",
             // What programs have for "or".
             "true||false, or false||true",
             "grep a||echo b; grep c||echo d",
             "if (a||b||c) return",
             "5||6 7||8",
-            // Over an empty line, in a quote too.
-            "a ||b\n\nc|| d",
-            "a ||b\n \t\nc|| d",
-            "> a ||b\n>\n> c|| d",
-            "||a\n\nb\n||",
-            "||\na\n\nb||",
         ] {
             assert_eq!(sent(text), None, "{text}");
         }
@@ -1217,7 +1319,7 @@ mod tests {
     /// another: all that was asked for is hidden.
     #[test]
     fn nothing_between_the_marks_is_shown() {
-        for (text, plain, html) in [
+        each_goes_as(&[
             ("a ||b\nc|| d", "a [Spoiler] d", "a [b<br />\nc] d"),
             (
                 "- ||b\n- c||\n- d",
@@ -1269,20 +1371,13 @@ mod tests {
                 "[Spoiler]",
                 "[a &lt;/span&gt; &lt;div&gt;b&lt;/div&gt;]",
             ),
-        ] {
-            let (body, formatted) = sent(text).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!(
-                (body.as_str(), short(&formatted).as_str()),
-                (plain, html),
-                "{text}"
-            );
-        }
+        ]);
     }
 
     /// On lines of their own the marks hide what stands between them, whatever that is.
     #[test]
     fn marks_on_lines_of_their_own_hide_the_lines_between() {
-        for (text, plain, html) in [
+        each_goes_as(&[
             ("||\na\nb\n||", "[Spoiler]", "[a<br />\nb]"),
             (
                 "see:\n||\n- a\n- b\n||\nand c",
@@ -1347,18 +1442,60 @@ mod tests {
                 "<p>[a b c]</p>\n<p>[d]</p>\n",
             ),
             (
+                "||\n犯人は||ヤス||です\n||",
+                "[Spoiler]",
+                "[犯人はヤスです]",
+            ),
+            (
+                "see: ||\n犯人は||ヤス||です\n|| and\n\n||\na\n||",
+                "see: [Spoiler] and\n\n[Spoiler]",
+                "<p>see: <br />\n[犯人はヤスです<br />\n] and</p>\n<p>[a]</p>\n",
+            ),
+            (
                 "||\na\n||\nb\n||\nc\n||",
                 "[Spoiler]\nb\n[Spoiler]",
                 "<p>[a]</p>\n<p>b</p>\n<p>[c]</p>\n",
             ),
-        ] {
-            let (body, formatted) = sent(text).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!(
-                (body.as_str(), short(&formatted).as_str()),
-                (plain, html),
-                "{text}"
-            );
-        }
+        ]);
+    }
+
+    /// Where Markdown would read a mark as code, or as a row of the table above it.
+    #[test]
+    fn marks_beside_code_and_under_a_table_hide_too() {
+        each_goes_as(&[
+            // Against a block of code, on the same line.
+            (
+                "||```\nsecret\n```||",
+                "[Spoiler]",
+                "<pre><code>[secret\n]</code></pre>\n",
+            ),
+            (
+                "> ||so:\n> ```sh\n> a || b\n> ```|| c",
+                "> [Spoiler] c",
+                "<blockquote>\n<p>[so:]</p>\n<pre><code class=\"language-sh\">[a || b\n]</code></pre>\n<p> c</p>\n</blockquote>\n",
+            ),
+            (
+                "||a||\n||```\nb\n\n||c||",
+                "[Spoiler]\n[Spoiler]",
+                "<p>[a]<br />\n[```<br />\nb]</p>\n<p>[c]</p>\n",
+            ),
+            // Right under a table, of which it is no row.
+            (
+                "| a |\n|---|\n| b |\n||secret||",
+                "| a |\n|---|\n| b |\n[Spoiler]",
+                "<table><thead><tr><th>a</th></tr></thead><tbody>\n<tr><td>b</td></tr>\n</tbody></table>\n<p>[secret]</p>\n",
+            ),
+            (
+                "> | a | b | c |\n> |---|---|---|\n> see ||the cat||\n> and",
+                "> | a | b | c |\n> |---|---|---|\n> see [Spoiler]\n> and",
+                "<blockquote>\n<table><thead><tr><th>a</th><th>b</th><th>c</th></tr></thead><tbody>\n</tbody></table>\n<p>see [the cat]<br />\nand</p>\n</blockquote>\n",
+            ),
+            (
+                "||\n| a |\n|---|\n| b |\n|| c",
+                "[Spoiler] c",
+                "<table><thead><tr><th>[a]</th></tr></thead><tbody>\n<tr><td>[b]</td></tr>\n</tbody></table>\n<p> c</p>\n",
+            ),
+        ]);
     }
 
     /// Who types the element itself hides the same, with a reason if they like.
@@ -1384,19 +1521,27 @@ mod tests {
         assert_eq!(sent("`<span data-mx-spoiler>` hides it"), None);
     }
 
-    /// Where such an element ends elsewhere, or nowhere, each app makes of it what it can: the
-    /// plain text tells nothing at all then.
+    /// Where such an element ends elsewhere, or nowhere, each app would make of it what it can:
+    /// all of the message is hidden then.
     #[test]
-    fn an_element_with_no_end_of_its_own_leaves_nothing_in_the_plain_text() {
+    fn an_element_with_no_end_of_its_own_hides_all() {
         for text in [
             "a <span data-mx-spoiler>never closed",
             "a <SPAN DATA-MX-SPOILER>b\n\nc</SPAN>",
             "<span data-mx-spoiler>\nlines\n</span>",
             "a ||b|| <span\ndata-mx-spoiler='why'>c",
+            "The ending<span data-mx-spoiler>Jon dies.\n\nHe returns.</span>",
         ] {
             let (plain, html) = sent(text).unwrap();
             assert_eq!(plain, "[Spoiler]", "{text}");
-            assert!(html.to_lowercase().contains("data-mx-spoiler"), "{text}");
+            // (Between the elements that hide it only a paragraph begins or ends.)
+            for piece in html.split(OPENS) {
+                let shown = piece.rsplit_once(CLOSES).map_or(piece, |(_, shown)| shown);
+                assert!(
+                    ["", "<p>", "</p>\n<p>", "</p>\n"].contains(&shown),
+                    "{html}"
+                );
+            }
         }
     }
 
@@ -1482,6 +1627,11 @@ mod tests {
             "- ||\n",
             "|| <span data-mx-spoiler>",
             "||[a] ",
+            "||```\n",
+            "||```\na\n```||\n",
+            "| a |\n|---|\n||b||\n",
+            "\"\"\"||",
+            "||a||b || c ",
             "https://a||",
         ] {
             let text = |length: usize| format!("[a]: b\n\n{}", one.repeat(length / one.len()));

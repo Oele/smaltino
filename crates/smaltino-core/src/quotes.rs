@@ -88,7 +88,7 @@ pub(crate) struct Fence {
 }
 
 impl Fence {
-    fn opened_by(line: &str) -> Option<Self> {
+    pub(crate) fn opened_by(line: &str) -> Option<Self> {
         let line = line.trim();
         let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
         let after = line.trim_start_matches(mark);
@@ -97,7 +97,7 @@ impl Fence {
         (long >= 3 && !(mark == '`' && after.contains('`'))).then_some(Self { mark, long })
     }
 
-    fn closed_by(&self, line: &str) -> bool {
+    pub(crate) fn closed_by(&self, line: &str) -> bool {
         let line = line.trim();
         line.len() >= self.long && line.chars().all(|c| c == self.mark)
     }
