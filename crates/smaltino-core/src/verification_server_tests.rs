@@ -379,6 +379,22 @@ async fn a_request_on_screen_is_not_stalled_by_somebody_else_under_its_id() {
     shows(&verifier, "called off by Ada", called_off).await;
 }
 
+/// However many comparisons somebody has end here, what ended with others is remembered; and of
+/// theirs the latest.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_ended_with_one_is_not_forgotten_for_what_ends_with_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let ben = Ben::new(dir.path()).await;
+    let (verifier, _ended) = ben.verifier().await;
+    verifier.mark_over(user(ADA), "$first");
+    for n in 0..100 {
+        verifier.mark_over(user(EVE), &format!("stray{n}"));
+    }
+    assert!(verifier.is_over(user(ADA), "$first"));
+    assert!(verifier.is_over(user(EVE), "stray99"));
+    assert!(!verifier.is_over(user(EVE), "$first"));
+}
+
 /// The stores close as this looks whether a request waits, so that it cannot be told. It is
 /// looked at again, and not lost.
 #[tokio::test(flavor = "multi_thread")]
