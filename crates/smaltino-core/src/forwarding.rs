@@ -524,6 +524,7 @@ impl TimelineHandle {
         for id in ids {
             what.push(self.passed_on(id).await?);
         }
+        #[allow(clippy::arc_with_non_send_sync)] // (in the browser, on its one thread)
         let forwarding = Arc::new(Forwarding {
             what,
             client: self.timeline().room().client(),
@@ -571,6 +572,7 @@ impl Forwarding {
         queued
     }
 
+    #[allow(clippy::arc_with_non_send_sync)]
     async fn try_queue_in(
         &self,
         room: &Room,
@@ -583,12 +585,11 @@ impl Forwarding {
             held = &mut fetching => Some(held),
             () = sleep(AT_HAND) => None,
         };
-        let (held, mut place) = match at_hand {
-            Some(held) => (held?, Some(place)),
-            None => {
-                drop(place);
-                (fetching.await?, None)
-            }
+        let (held, mut place) = if let Some(held) = at_hand {
+            (held?, Some(place))
+        } else {
+            drop(place);
+            (fetching.await?, None)
         };
 
         // One after another, where that is too much at once. And several files in one message go
