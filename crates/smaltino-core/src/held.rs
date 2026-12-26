@@ -16,14 +16,20 @@
 //!   whoever sends and from where. What verifies them again goes, as it goes by messages in that
 //!   same room; so does leaving a call and declining one. The send queue keeps what is refused, in
 //!   its place, and the messages behind it.
+//!   And what goes encrypted straight to devices leaves out those of whoever has the other
+//!   identity: the media key of a call, which vermiculatum hands to every device in it. So a call
+//!   that is going on goes on, and whoever comes into it with the new identity hears and sees
+//!   nothing of this device until it is settled; vermiculatum tries again, once a
+//!   minute at least.
 //! - **Here, at the calls that send**, which are refused before anything is queued
 //!   ([`Error::IdentityChanged`]): the box keeps its words, and whoever sent from elsewhere (an
 //!   answer in a notification, Siri, a message shared or forwarded) is told why. And for what is
-//!   no message of the room: a call, which is not joined, and a place that is shared as it changes.
+//!   no message of the room: a call, which is not joined ([`Error::CallNotBegun`]), and a place
+//!   that is shared as it changes.
 //!
 //! What waited in the queue, and the latest place, goes out once it is settled ([`Held`]),
-//! wherever that was done. Deleting a message, saying what is read, and the room's own state (its
-//! name, who is in it) go on as before.
+//! wherever that was done. Deleting a message, taking back a reaction (which is a deletion too),
+//! saying what is read, and the room's own state (its name, who is in it) go on as before.
 
 use std::{
     collections::HashMap,
@@ -64,6 +70,15 @@ pub(crate) async fn refuse_where_held(room: &Room) -> Result<()> {
 pub(crate) async fn ask_and_refuse_where_held(room: &Room) -> Result<()> {
     room.ask_for_the_keys_of_verified_members().await?;
     refuse_where_held(room).await
+}
+
+/// The same refusal, of a call that is not begun: it has words of its own
+/// ([`Error::CallNotBegun`]), as nothing ended and it is no message that was not sent.
+pub(crate) fn not_begun(refused: Error) -> Error {
+    match refused {
+        Error::IdentityChanged(name) => Error::CallNotBegun(name),
+        other => other,
+    }
 }
 
 /// Whether the SDK refused to send for somebody's changed identity.

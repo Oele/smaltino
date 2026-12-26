@@ -2552,7 +2552,8 @@ test("nothing is sent to someone verified whose identity changed, until that is 
   await his.locator(".text").first().hover();
   await his.getByRole("button", { name: "React", exact: true }).click();
   await his.getByRole("button", { name: "React with 👍" }).click();
-  await expect(messages(o).getByRole("button", { name: "👍, 1" })).toBeVisible();
+  await messages(o).getByRole("button", { name: "👍, 1" }).click();
+  await expect(his.getByRole("button", { name: "👍, 2" })).toHaveAttribute("aria-pressed", "true");
   await say(i, "a first pot");
   await expect(messages(o).getByText("a first pot")).toBeVisible();
   await composer(i).fill("half a thought");
@@ -2575,10 +2576,15 @@ test("nothing is sent to someone verified whose identity changed, until that is 
   await themedShots(i, "identity-held-narrow");
   await i.setViewportSize({ width: 1280, height: 800 });
 
-  // A reaction taken away again: refused, with the reason; it stays as it was.
+  // One's own reaction is taken away, which is a deletion; given again, it is refused, with the
+  // reason.
+  await his.getByRole("button", { name: "👍, 2" }).click();
+  await expect(his.getByRole("button", { name: "👍, 1" })).toHaveAttribute("aria-pressed", "false");
+  await expect(messages(o).getByRole("button", { name: "👍, 1" })).toBeVisible();
+  await expect(i.locator(".toast")).toHaveCount(0);
   await his.getByRole("button", { name: "👍, 1" }).click();
   await expect(i.locator(".toast")).toContainText(until);
-  await expect(his.getByRole("button", { name: "👍, 1" })).toHaveAttribute("aria-pressed", "true");
+  await expect(his.getByRole("button", { name: "👍, 1" })).toHaveAttribute("aria-pressed", "false");
   // Neither do a message's own ways of sending something stand at it.
   const own = messages(i).getByRole("listitem").filter({ has: i.locator(".text", { hasText: "a first pot" }) });
   await own.locator(".text").first().hover();
@@ -2588,8 +2594,16 @@ test("nothing is sent to someone verified whose identity changed, until that is 
   // A call is not begun, and says why.
   await i.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const call = i.locator(".call-bar");
-  await expect(call).toContainText(`The call ended: ${why} ${until}`);
+  await expect(call.locator(".call-told")).toHaveText(
+    `The call was not started, because ${otto.name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.`,
+  );
   await designShot(i, "identity-held-call");
+  // (All of it, also on a device's width.)
+  await i.setViewportSize({ width: 360, height: 740 });
+  await expect(call).toBeVisible();
+  expect(await call.locator(".call-told").evaluate((e) => Math.max(e.scrollHeight - e.clientHeight, e.scrollWidth - e.clientWidth)), "words cut off").toBeLessThanOrEqual(1);
+  await designShot(i, "identity-held-call-narrow");
+  await i.setViewportSize({ width: 1280, height: 800 });
   await call.getByRole("button", { name: "Close" }).click();
   await expect(call).toHaveCount(0);
 

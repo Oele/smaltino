@@ -282,6 +282,7 @@ private fun memberName(state: CallState, people: List<Person>, userId: String) =
  * their names; none while they are not known yet (see [CallScreen]).
  */
 private fun standing(state: CallState, people: List<Person>?, ownId: String): String {
+    if (state.over && state.notBegun) return state.problem.orEmpty()
     if (state.over) return state.problem?.let { t("The call ended: {problem}", "problem" to it) } ?: t("You left the call.")
     return when (state.status) {
         null, CallStatus.JOINING -> t("Joining the call…")

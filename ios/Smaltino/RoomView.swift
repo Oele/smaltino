@@ -2009,13 +2009,16 @@ private struct ConversationRows: View {
                          before: index > 0 ? items[index - 1].message : nil,
                          act: act,
                          // (Suspended, or where only some members react: who gave which can
-                         // still be looked at; giving is said not to work.)
+                         // still be looked at; giving is said not to work. One's own is taken
+                         // back also where somebody's changed identity holds back what is sent:
+                         // that is a deletion.)
                          react: { message, key in
+                             let own = message.reactions.contains { $0.key == key && $0.own }
                              if suspended {
                                  conversation.tell(suspendedWords())
-                             } else if conversation.posting.heldBack {
+                             } else if conversation.posting.heldBack && !own {
                                  conversation.tell(t("Until you verify them again or withdraw the verification, nothing is sent here."))
-                             } else if !conversation.posting.mayReact {
+                             } else if !conversation.posting.mayReact && !conversation.posting.heldBack {
                                  conversation.tell(t("Only some members can react in this conversation."))
                              } else {
                                  Task { await conversation.react(message, key) }

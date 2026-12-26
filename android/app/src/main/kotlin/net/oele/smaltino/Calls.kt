@@ -110,6 +110,8 @@ data class CallState(
     val heard: Set<String> = emptySet(),
     /** Why it is not going as it should, if it is not: said to the user as it is. */
     val problem: String? = null,
+    /** It was not begun at all, somebody's changed identity being in the way: [problem] is all there is to say of it. */
+    val notBegun: Boolean = false,
     /**
      * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
      * device may not use (on plain HTTP elsewhere). Each with the core's words for who and
@@ -453,6 +455,8 @@ internal class CallSession(
                 // microphone allowed, one is in the call all the same, to listen.)
                 if (cameraInput.wanted) scope.launch { publishCamera(own) }
                 if (microphone.wanted) publishMicrophone(own)
+            } catch (e: ClientException.CallNotBegun) {
+                finish(e.message, notBegun = true)
             } catch (e: ClientException) {
                 finish(e.message)
             } catch (e: Exception) {
@@ -1056,14 +1060,16 @@ internal class CallSession(
         Handler(Looper.getMainLooper()).postDelayed({ for (room in rooms) room.release() }, RELEASE_AFTER_MS)
     }
 
-    private fun finish(problem: String?) {
+    private fun finish(problem: String?, notBegun: Boolean = false) {
         if (ended) return
         ended = true
         hangUp()
         told.close()
         // Asked to leave, it ends without a word, unless it was left for a reason; what broke
         // it off otherwise is said.
-        change { copy(status = CallStatus.LEFT, over = true, problem = if (leaving) reason else problem ?: reason) }
+        change {
+            copy(status = CallStatus.LEFT, over = true, problem = if (leaving) reason else problem ?: reason, notBegun = notBegun && !leaving)
+        }
         joined?.close()
         scope.cancel()
     }

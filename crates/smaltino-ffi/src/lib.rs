@@ -254,6 +254,10 @@ pub enum ClientError {
     /// A picture that cannot go into a pack, or with a message: the others chosen with it can.
     #[error("{0}")]
     PictureRefused(String),
+    /// A call was not begun, as the identity of somebody verified in the room has changed: the
+    /// whole sentence for the app to show, and not as what a call ended with.
+    #[error("{0}")]
+    CallNotBegun(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -265,6 +269,7 @@ impl From<smaltino_core::Error> for ClientError {
             smaltino_core::Error::MemberCallNotSecure(_) => return Self::MemberNotSecure(message),
             smaltino_core::Error::PackTooLarge => return Self::PackTooLarge(message),
             smaltino_core::Error::PictureRefused(..) => return Self::PictureRefused(message),
+            smaltino_core::Error::CallNotBegun(_) => return Self::CallNotBegun(message),
             _ => {}
         }
         // A refused certificate comes with one word for a reason. What Android itself

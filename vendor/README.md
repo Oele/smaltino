@@ -2356,8 +2356,9 @@ When it can go: when a release of matrix-sdk lets the caller say what kind of me
 
 ## matrix-sdk 0.21.0 + nothing is sent to someone verified whose identity changed
 
-Ours, added on 2026-12-26, in `src/room/futures.rs`, `src/room/mod.rs` and
-`src/send_queue/mod.rs` of `matrix-sdk/` (each says so at its top): `SendRawMessageLikeEvent`,
+Ours, added on 2026-12-26, in `src/room/futures.rs`, `src/room/mod.rs`,
+`src/send_queue/mod.rs` and `src/encryption/mod.rs` of `matrix-sdk/` (each says so at its top):
+`SendRawMessageLikeEvent`,
 which every message, reaction, edit, poll, place and custom event goes through, is refused in an
 encrypted room where somebody the user had verified has another identity since
 (`Room::refuse_for_changed_identities`), until the user has verified them again or withdrawn the
@@ -2367,6 +2368,15 @@ that passes: the request keeps its place and the room's queue stops, until the c
 again (`crates/smaltino-core/src/held.rs`). What waited there for thirty seconds or more has the
 keys of the verified members asked for first, and a file is refused before it is sent up. About a
 hundred and fifty lines, in `matrix-sdk.patch`.
+
+What goes encrypted straight to devices, which is how a call hands out the key to one's sound and
+picture (`Encryption::encrypt_and_send_raw_to_device`, called by Vermiculatum with every strategy
+of the SDK's that lets a call go on), leaves out the devices of such a person: they come back among
+those it did not reach, as a device does with which no session could be made, and the others get it.
+Vermiculatum tries those again by itself, a minute apart at most, so that they have it soon after
+it is settled. Without this a device of the new identity that joined a call going on was handed the
+key: the SDK's strategies either give it to everybody, or give it to nobody in the call while one
+such person is in it, or leave out everybody who was never verified.
 
 What goes out all the same: what verifies them again (`m.key.verification.*` and its request, which
 are messages in that very room), what says who is in a call and that a ring is declined
@@ -2382,8 +2392,10 @@ changed also those whose identity is the one that was verified, where the user h
 their own; and (5) the send queue gives such a request up for good.
 
 `crates/smaltino-core/tests/held_back.rs` fails without the change:
-`what_waited_without_a_connection_waits_on_and_goes_when_verified_again` for the queue alone, the
-core refusing the rest before it gets here.
+`what_waited_without_a_connection_waits_on_and_goes_when_verified_again` for the queue, the
+core refusing the rest before it gets here, and for what goes to devices
+`what_goes_to_devices_leaves_out_whoever_changed` and `a_call_going_on_gives_a_new_identity_no_key`.
 
 When it can go: when the SDK has a strategy that refuses only for a changed identity, for all that
-goes to the room, lets verification through, and has the send queue wait for it.
+goes to the room, lets verification through, and has the send queue wait for it; and one that
+leaves such a person out of what goes to devices.

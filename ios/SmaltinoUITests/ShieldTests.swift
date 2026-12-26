@@ -115,12 +115,14 @@ final class ShieldTests: RoomTest {
         let watching = jan.client.subscribeRooms(listener: atJan)
         let myId = "@\(me):\(jan.client.userId().split(separator: ":", maxSplits: 1)[1])"
 
+        app.launchArguments += ["--no-microphone"]
         signIn(lab, me, "ida-secret-1")
         XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
         let room = "Kiln \(run)"
         let roomId = try await jan.client.createRoom(name: room, invite: [myId], encrypted: true, space: nil)
         joinAndSpeak(room, "is the kiln free")
-        let timeline = try await jan.client.openTimeline(roomId: roomId, listener: ShieldsUnheard())
+        let heard = ShieldsHeard()
+        let timeline = try await jan.client.openTimeline(roomId: roomId, listener: heard)
 
         // The two verify each other, asked from Jan's page among the room's people.
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
@@ -161,6 +163,15 @@ final class ShieldTests: RoomTest {
         XCTAssertEqual(shields.count, 0, "no shield on a message from someone verified")
         XCTAssertFalse(element("identity-notice").exists, "nothing told while nothing changed")
 
+        // A reaction of both of them, given by a touch on Jan's.
+        try await eventually("Jan's message with the server") { heard.id(of: "free until four") != nil }
+        try await timeline.toggleReaction(id: heard.id(of: "free until four")!, key: "👍")
+        let chip = element("reaction")
+        XCTAssertTrue(chip.waitForExistence(timeout: 60), "Jan's reaction")
+        XCTAssertEqual(chip.label, "👍 1")
+        chip.tap()
+        try await eventually("the reaction of both") { chip.label == "👍 2" }
+
         // Jan starts over with a new identity, while something is being written.
         element("composer").tap()
         element("composer").typeText("half a thought")
@@ -175,6 +186,26 @@ final class ShieldTests: RoomTest {
         XCTAssertEqual(app.buttons["identity-settle"].label, "Withdraw verification")
         XCTAssertEqual(app.buttons["identity-verify"].label, "Verify again")
         shot("identity-notice-verified")
+
+        // One's own reaction is taken back, which is a deletion; given again, it is refused, with
+        // the reason.
+        chip.tap()
+        try await eventually("Jan's alone") { chip.label == "👍 1" && !chip.isSelected }
+        XCTAssertFalse(element("toast").exists, "nothing refused")
+        chip.tap()
+        XCTAssertTrue(element("toast").waitForExistence(timeout: 30), "why it is not given again")
+        XCTAssertTrue(chip.label == "👍 1" && !chip.isSelected, "and it is not")
+        // A call is not begun, which is what is said of it, and not that one ended.
+        element("call-start").tap()
+        let told = element("call-told")
+        try await eventually("that the call was not started", seconds: 60) {
+            told.exists && told.label == "The call was not started, because jan\(run)'s identity has changed since you verified them. "
+                + "Verify them again or withdraw the verification first."
+        }
+        shot("identity-notice-call")
+        element("call-close").tap()
+        XCTAssertTrue(told.waitForNonExistence(timeout: 30), "the word of the call put away")
+        XCTAssertTrue(notice.exists, "the notice still")
 
         // Withdrawn: the notice goes, the box is back with what was in it, and Jan is someone to
         // verify again.
@@ -202,6 +233,25 @@ private final class ShieldsRooms: RoomListListener, @unchecked Sendable {
     private var latest: [RoomSummary] = []
     var rooms: [RoomSummary] { lock.withLock { latest } }
     func onUpdate(list: RoomList) { lock.withLock { latest = list.rooms } }
+}
+
+/// What a peer in these tests has of a conversation that it has open.
+private final class ShieldsHeard: TimelineListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [TimelineItem] = []
+
+    func onUpdate(items: [TimelineItem]) { lock.withLock { self.items = items } }
+
+    /// The item of the message with these words, once it is with the server.
+    func id(of words: String) -> String? {
+        for item in lock.withLock({ items }) {
+            if case let .event(id, _, _, _, _, _, _, _, .text(text, _), _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _) = item,
+               text == words {
+                return id
+            }
+        }
+        return nil
+    }
 }
 
 /// A conversation a peer in these tests has open without reading it.

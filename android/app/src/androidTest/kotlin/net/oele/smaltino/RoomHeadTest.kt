@@ -355,6 +355,7 @@ class RoomHeadTest : AppTest() {
      */
     @Test
     fun theOtherPersonIsVerifiedFromAConversationOfTwo() {
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
         val ida = register("ida$run", "ida-secret-1")
         register("jan$run", "jan-secret-1")
         val jan = peer("jan$run", "jan-secret-1")
@@ -429,6 +430,18 @@ class RoomHeadTest : AppTest() {
         waitFor("a check beside his name in the bar", hasTestTag("room-title") and hasContentDescription(t("Verified")))
         shot("verified-in-the-bar")
 
+        // A reaction of both of them, given by a touch on his.
+        runBlocking { looking.sendText("the glaze has come") }
+        waitFor("his message", hasText("the glaze has come"))
+        fun his() = atJan.get().filterIsInstance<TimelineItem.Event>().firstOrNull { (it.body as? EventBody.Text)?.text == "the glaze has come" }
+        waitUntil("it with the server") { his()?.actionable == true }
+        runBlocking { looking.toggleReaction(his()!!.id, "👍") }
+        fun chip(count: Int) = hasTestTag("reaction") and hasText("👍 $count")
+        waitFor("his reaction", chip(1))
+        app.onNode(chip(1)).performClick()
+        waitFor("the reaction of both", chip(2))
+        waitUntil("the reaction of both at jan") { his()?.reactions?.singleOrNull()?.count?.toInt() == 2 }
+
         // He starts over with a new identity: what is said of that takes the place of the box, with
         // what was being written kept behind it, offers to verify him again, and goes with it.
         app.onNodeWithTag("composer").performTextReplacement("half a thought")
@@ -441,6 +454,26 @@ class RoomHeadTest : AppTest() {
         waitFor("the way to withdraw it", hasText(t("Withdraw verification")))
         waitUntil("no check any more") { app.onAllNodes(hasTestTag("room-title") and hasContentDescription(t("Verified"))).fetchSemanticsNodes().isEmpty() }
         shot("identity-notice-verified")
+        // One's own reaction is taken back, which is a deletion; given again, it is refused, with
+        // the reason.
+        app.onNode(chip(2)).performClick()
+        waitFor("his alone", chip(1))
+        waitUntil("his alone at jan") { his()?.reactions?.singleOrNull()?.count?.toInt() == 1 }
+        assertTrue("nothing refused", app.onAllNodesWithTag("toast").fetchSemanticsNodes().isEmpty())
+        app.onNode(chip(1)).performClick()
+        waitFor("why it is not given again", hasAnyAncestor(hasTestTag("toast")) and
+            hasText(t("Until you verify them again or withdraw the verification, nothing is sent here.")))
+        app.onNode(chip(1)).assertExists()
+        // A call is not begun, which is what is said of it, and not that one ended.
+        app.onNodeWithTag("voice-call").performClick()
+        waitFor("that the call was not started", hasTestTag("call-told") and hasText(t(
+            "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.",
+            "name" to "jan$run",
+        )))
+        shot("identity-notice-call")
+        app.onNodeWithContentDescription(t("Close")).performClick()
+        waitUntil("the word of the call gone") { app.onAllNodesWithTag("call-told").fetchSemanticsNodes().isEmpty() }
+        waitFor("the notice still", hasTestTag("identity-notice"))
         // Said in the info too, whose row asks to verify him again, and on the page about him.
         openInfo("the conversation")
         waitFor("the changed identity, under the name", hasTestTag("mark-lost") and hasText(t("Identity changed")))

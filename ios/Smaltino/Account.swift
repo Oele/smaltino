@@ -1083,7 +1083,7 @@ extension ClientError {
     var said: String {
         switch self {
         case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message), .MemberNotSecure(let message), .PackTooLarge(let message),
-             .PictureRefused(let message):
+             .PictureRefused(let message), .CallNotBegun(let message):
             return message
         case .NoConnection(let message):
             NSLog("smaltino: the server was not reached: %@", message)
