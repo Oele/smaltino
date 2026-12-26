@@ -448,7 +448,9 @@ class ActionsLookTest : AppTest() {
         if (checking) {
             row("a file", hasTestTag("room-file"), 72)
             words("a file", "glaze.png", 88f)
-            row("the way to its message", hasContentDescription(t("Show in conversation")), 48)
+            row("the way to its message", hasContentDescription(t("Show in conversation")), 40)
+            val touched = app.onAllNodes(hasContentDescription(t("Show in conversation"))).onFirst().fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("the way to its message is touched ${touched.height / dp} dp high", touched.height > 47 * dp)
         }
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("threads-row"))

@@ -319,31 +319,37 @@ internal fun PackDrawing(drawing: Drawable, description: String?, modifier: Modi
     }
 }
 
-/** A picture that moves, playing for as long as it is on screen. */
+/**
+ * A picture that moves, playing for as long as it is on screen. Its description is one of the
+ * button or row it stands in, as a still picture's is: a view by itself is read apart from
+ * those, which would leave a button with only a moving picture in it without a name.
+ */
 @Composable
 fun Moving(drawing: Drawable, description: String?, modifier: Modifier = Modifier) {
-    AndroidView(
-        factory = { context ->
-            ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                // Named once, by the modifier below: not again by the view inside.
-                importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-        },
-        update = { view ->
-            view.contentDescription = description
-            if (view.drawable !== drawing) {
+    Box(if (description == null) modifier else modifier.semantics { contentDescription = description }, propagateMinConstraints = true) {
+        AndroidView(
+            factory = { context ->
+                ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    // Named once, by the box around it: not again by the view inside.
+                    importantForAccessibility = ImageView.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+            },
+            update = { view ->
+                view.contentDescription = description
+                if (view.drawable !== drawing) {
+                    (view.drawable as? Animatable)?.stop()
+                    view.setImageDrawable(drawing)
+                    (drawing as? Animatable)?.start()
+                }
+            },
+            onRelease = { view ->
                 (view.drawable as? Animatable)?.stop()
-                view.setImageDrawable(drawing)
-                (drawing as? Animatable)?.start()
-            }
-        },
-        onRelease = { view ->
-            (view.drawable as? Animatable)?.stop()
-            view.setImageDrawable(null)
-        },
-        modifier = if (description == null) modifier else modifier.semantics { contentDescription = description },
-    )
+                view.setImageDrawable(null)
+            },
+            modifier = Modifier.clearAndSetSemantics {},
+        )
+    }
 }
 
 /**

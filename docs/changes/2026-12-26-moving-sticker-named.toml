@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "TalkBack says the name of a moving sticker."
+nl = "TalkBack zegt de naam van een bewegende sticker."
+es = "TalkBack dice el nombre de un sticker animado."
