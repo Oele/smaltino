@@ -772,13 +772,13 @@ test("a forwarded file is a file of its own in each conversation", async ({ brow
   await openRow(theirs, `Vault ${run}`);
   await signIn(page, ann);
   await openRow(page, `Kiln ${run}`);
-  const forward = async (name: string, ...to: string[]) => {
-    await messages(page).getByRole("button", { name: `Show picture: ${name}` }).click();
-    await action(page, "Forward").click();
+  const send = async (...to: string[]) => {
     for (const room of to) await chooser(page).getByRole("checkbox", { name: `${room} ${run}` }).check();
     await chooser(page).getByRole("button", { name: /^Forward to/ }).click();
   };
-  await forward("the blue one", "Shed", "Vault");
+  await messages(page).getByRole("button", { name: "Show picture: the blue one" }).click();
+  await action(page, "Forward").click();
+  await send("Shed", "Vault");
   const summary = page.getByRole("dialog", { name: "Sent to 2 conversations" });
   await expect(summary).toBeVisible();
   await shot(page, "forwarded-files");
@@ -803,23 +803,34 @@ test("a forwarded file is a file of its own in each conversation", async ({ brow
   });
   await page.context().route((at) => at.pathname.includes(mediaId(gone)), (route) =>
     route.fulfill({ status: 404, json: { errcode: "M_NOT_FOUND", error: "Not found" } }));
-  await sendRaw(token, kiln, { msgtype: "m.image", body: "slow.png", url: slow, info: { mimetype: "image/png", w: 64, h: 48 } });
-  await sendRaw(token, kiln, { msgtype: "m.image", body: "gone.png", url: gone, info: { mimetype: "image/png", w: 64, h: 48 } });
-  await forward("slow.png", "Shed");
+  // (Not seen here before, so from its message: there is nothing to look at.)
+  const forward = async (url: string, body: string) => {
+    const event = await sendRaw(token, kiln, { msgtype: "m.file", body, url, info: { mimetype: "image/png", size: PICTURE.length } });
+    const message = messages(page).locator(`li[data-event-id="${event}"]`);
+    await message.getByText(body).hover();
+    await message.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+    await send("Shed");
+  };
+  await forward(slow, "slow.png");
   await expect(page.locator(".toast")).toHaveText(`Forwarding to Shed ${run}…`);
   await shot(page, "forwarding");
-  expect(await pictures(token, shed)).toHaveLength(1);
+  const files = async () => (await rawEvents(token, shed)).filter((event) => event.content.msgtype === "m.file").map((event) => event.content);
+  expect(await files()).toEqual([]);
+  // (It is nowhere but in this page yet: closing that would ask first.)
+  const asksFirst = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await asksFirst()).toBe(true);
   answer();
   await expect(page.locator(".toast")).toHaveText(`Forwarded to Shed ${run}.`);
-  const came = await pictures(token, shed);
-  expect(came.map((content) => content.body)).toEqual(["slow.png", "the *blue* one"]);
-  await haveTheirOwn(token, came, slow);
+  expect(await files()).toEqual([expect.objectContaining({ body: "slow.png", info: { mimetype: "image/png", size: PICTURE.length } })]);
+  await haveTheirOwn(token, await files(), slow);
+  expect(await asksFirst()).toBe(false);
 
-  await forward("gone.png", "Shed");
+  await forward(gone, "gone.png");
   const failed = page.getByRole("dialog", { name: "Not sent" });
   await expect(failed).toContainText("Not sent: the file could not be fetched.");
   await shot(page, "forward-failed");
-  expect(await pictures(token, shed)).toHaveLength(2);
+  expect(await files()).toHaveLength(1);
 });
 
 // Several files sent as one message (MSC4274) are among the room's files each by itself, in their
