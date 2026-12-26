@@ -8,8 +8,8 @@
 # --track    the track to put it on: internal (the default), alpha, beta, production, or a
 #            track of one's own
 # --status   draft (the default: it waits in Play Console until it is rolled out there) or
-#            completed (out to the track at once). Play takes drafts only from an app it has
-#            not reviewed yet.
+#            completed (out to the track at once; the internal track takes it from an app that
+#            Play has not reviewed yet, too)
 # --dry-run  builds and checks the bundle as for an upload, and says what would be sent and
 #            where; nothing leaves the machine, and no service account is needed
 #

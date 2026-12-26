@@ -3,8 +3,8 @@
 first came in, worked out from a small Git history made here for the test (merges, a rename,
 an entry written after its change shipped, one not committed); the version.json that
 scripts/publish-android.sh writes from them; the rules scripts/check-i18n.py holds them to;
-and TestFlight's What to Test (scripts/testflight-what-to-test.py, its words only: nothing is
-sent). Needs no network and no server. `scripts/test-changes.py`; scripts/check.sh runs it.
+and TestFlight's What to Test and a Play release's notes (scripts/testflight-what-to-test.py and
+scripts/play-upload.py, their words only: nothing is sent). Needs no network and no server. `scripts/test-changes.py`; scripts/check.sh runs it.
 """
 
 import importlib.util
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,7 @@ import changes  # noqa: E402
 
 i18n = load("check_i18n", "check-i18n.py")
 testflight = load("testflight_what_to_test", "testflight-what-to-test.py")
+play = load("play_upload", "play-upload.py")
 
 
 def entry(en: str, platforms=None, build=None) -> str:
@@ -251,6 +253,32 @@ class WhatToTest(unittest.TestCase):
         said = testflight.compose(long, 2000, 1000)
         self.assertLessEqual(len(said["en-US"]), testflight.LONGEST)
         self.assertEqual(len(said["nl-NL"].splitlines()), 60)
+
+
+class PlayNotes(unittest.TestCase):
+    small = {"en": "Small.", "nl": "Klein.", "es": "Poco."}
+
+    @staticmethod
+    def placed(first: int, words: str | None = None, platforms=("android", "ios", "web")):
+        return types.SimpleNamespace(first=first, platforms=platforms, words={k: words or f"{k} {first}." for k in ("en", "nl", "es")})
+
+    def told(self, placed, code, previous):
+        return {n["language"]: n["text"] for n in play.notes(placed, code, previous, self.small)}
+
+    def test_what_is_new_for_android_since_the_version_there(self):
+        placed = [self.placed(2003), self.placed(2002), self.placed(2001, platforms=("ios",)), self.placed(2000), self.placed(1999)]
+        self.assertEqual(self.told(placed, 2002, 1999), {"en-US": "• en 2002.\n• en 2000.", "nl-NL": "• nl 2002.\n• nl 2000.", "es-ES": "• es 2002.\n• es 2000."})
+
+    def test_nothing_new(self):
+        self.assertEqual(self.told([self.placed(1999)], 2002, 1999), {"en-US": "Small.", "nl-NL": "Klein.", "es-ES": "Poco."})
+
+    def test_no_more_than_play_takes_and_how_many_more(self):
+        said = self.told([self.placed(2100 - n, "x" * 150 + ".") for n in range(40)], 2100, 1000)
+        for text in said.values():
+            self.assertLessEqual(len(text), play.LONGEST)
+        self.assertEqual(said["en-US"].splitlines()[-1], "And 37 more.")
+        self.assertEqual(said["nl-NL"].splitlines()[-1], "En nog 37 andere.")
+        self.assertEqual(len(said["en-US"].splitlines()), 4)
 
 
 if __name__ == "__main__":
