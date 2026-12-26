@@ -1470,6 +1470,7 @@ dialog.settings > .dialog-body > header > h2 { font-size: min(1.5rem, 9vw); }
 }
 /* (What asks for something is whole here, where one comes to do it.) */
 .settings-list .banner-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
+.settings-list .banner-actions { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
 dialog.settings.beside { width: min(92vw, 60rem); height: min(88vh, 48rem); overflow: hidden; }
 dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; min-height: 0; height: 100%; padding-bottom: 0; }
 .settings-panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 20rem minmax(0, 1fr); column-gap: var(--space-xl); }

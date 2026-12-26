@@ -569,6 +569,8 @@ for (const [code, locale] of [
     await expect(a.getByRole("navigation", { name: L("Rooms") })).toBeVisible();
     const settings = await openSettings(a);
     await expect(settings.locator("[data-testid^='settings-'] .list-row-headline")).toHaveText([tia.name, ...SETTINGS_PAGES.slice(1).map((page) => L(SUBJECTS[page]))]);
+    // (With what asks for something over it: recovery that is not set up.)
+    await expect(settings.locator(".security-advice")).toBeVisible();
     const cut: string[] = [];
     let measured = 0;
     for (const size of ["100%", "125%", "150%", "200%"]) {
