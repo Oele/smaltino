@@ -169,7 +169,7 @@ struct Device {
     /// service's address and its secret.
     #[serde(default)]
     data: DeviceData,
-    /// How the homeserver's rules want it announced: with a sound, where `sound` is said.
+    /// How the homeserver's rules want it announced (`Device::sounds`).
     #[serde(default)]
     tweaks: Value,
 }
@@ -191,6 +191,23 @@ struct DeviceData {
 const ACCOUNT_TAG_AT_MOST: usize = 64;
 
 impl Device {
+    /// Whether it is to be heard: where the rules said a `sound`. The specification has the
+    /// tweaks by name (`{"sound": "default"}`); a homeserver may also send them as its rules
+    /// hold them, a list of actions (`[{"set_tweak": "sound", "value": "default"}]`: Lattice
+    /// did in November 2026), and then an iPhone got every notification in silence.
+    fn sounds(&self) -> bool {
+        let sound = match &self.tweaks {
+            Value::Array(actions) => actions
+                .iter()
+                .find(|action| action["set_tweak"] == "sound")
+                .map(|action| &action["value"]),
+            tweaks => tweaks.get("sound"),
+        };
+        sound
+            .and_then(Value::as_str)
+            .is_some_and(|sound| !sound.is_empty())
+    }
+
     /// The tag of the account the pusher is for, where it was made with one that can be
     /// passed on.
     fn account(&self) -> Option<&str> {
@@ -393,10 +410,7 @@ impl Gateway {
             // which room, for the app to open, and to rewrite the notification with.
             aps.insert("alert".into(), json!({ "loc-key": "New message" }));
             aps.insert("mutable-content".into(), json!(1));
-            if device.tweaks["sound"]
-                .as_str()
-                .is_some_and(|sound| !sound.is_empty())
-            {
+            if device.sounds() {
                 aps.insert("sound".into(), json!("default"));
             }
             told.insert("event_id".into(), json!(event));

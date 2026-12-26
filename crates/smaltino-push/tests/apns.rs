@@ -326,6 +326,33 @@ async fn no_sound_where_the_rules_say_none_and_no_hurry_where_low_is_said() {
     assert_eq!(apple.taken[0].priority, "5");
 }
 
+/// The tweaks as a homeserver's rules hold them, a list of actions, rather than by name: a
+/// notification that is to be heard is, and one that is not is not.
+#[tokio::test]
+async fn a_sound_said_in_a_list_of_actions_is_heard_too() {
+    let (gateway, apple) = started().await;
+    for (tweaks, sound) in [
+        (
+            json!([{ "set_tweak": "highlight" }, { "set_tweak": "sound", "value": "default" }]),
+            Some("default"),
+        ),
+        (json!([{ "set_tweak": "highlight" }]), None),
+        (json!([]), None),
+        (json!(null), None),
+    ] {
+        let mut phone = device("a1b2c3");
+        phone["tweaks"] = tweaks.clone();
+        let (status, _) = notify(
+            &gateway,
+            json!({ "event_id": "$event", "room_id": "!room:example.org", "devices": [phone] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tweaks}");
+        let taken = apple.lock().unwrap().taken.pop().expect("a notification");
+        assert_eq!(taken.payload["aps"]["sound"].as_str(), sound, "{tweaks}");
+    }
+}
+
 #[tokio::test]
 async fn how_much_is_unread_alone_changes_the_number_and_announces_nothing() {
     let (gateway, apple) = started().await;

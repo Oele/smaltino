@@ -43,6 +43,7 @@ import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.Espresso.onView
 import android.widget.ImageView
+import android.widget.VideoView
 import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
@@ -63,6 +64,7 @@ import android.provider.MediaStore
 import android.text.format.DateFormat
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputContentInfo
+import android.view.inspector.WindowInspector
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.onRoot
@@ -1887,6 +1889,17 @@ class FilesTest : AppTest() {
         waitFor("the video, shown", hasContentDescription(t("Play video: {name}", "name" to "second.mp4") + ", 0:01"))
         shot("video")
         touchUntil("the video playing", hasContentDescription(t("Play video: {name}", "name" to "second.mp4") + ", 0:01"), hasContentDescription(t("{name}, playing", "name" to "second.mp4")))
+        // As large as fits, though it is 64 by 48 pixels: the controls are as wide as the
+        // player, and in one that small there was no room for the slider.
+        val stage = app.onNodeWithTag("video-stage").fetchSemanticsNode().boundsInRoot
+        val fit = minOf(stage.width / 64f, stage.height / 48f)
+        waitUntil("the video as large as fits in $stage") {
+            app.runOnUiThread {
+                val player = WindowInspector.getGlobalWindowViews().asSequence()
+                    .flatMap { it.allViews }.filterIsInstance<VideoView>().single()
+                abs(player.width - 64 * fit) < 2f && abs(player.height - 48 * fit) < 2f
+            }
+        }
         // Its details say how it is coded, as Android reads it.
         app.onNode(hasContentDescription(t("Details"))).performClick()
         waitFor("how the video is coded", hasText(t("Video coding")))

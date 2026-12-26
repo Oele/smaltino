@@ -175,12 +175,9 @@ pub struct App {
     /// `security.rs`.
     pub(crate) identity_reset:
         std::sync::Mutex<Option<std::sync::Arc<crate::security::WaitingReset>>>,
-    /// Held while such a reset is being finished (`security.rs`): a new recovery key waits
-    /// for it.
-    pub(crate) identity_reset_finishing: tokio::sync::Mutex<()>,
-    /// Whether the server took a reset of the identity, but a request after that failed, so
-    /// that the old backup and recovery may still be there (`security.rs`).
-    pub(crate) identity_reset_unfinished: std::sync::atomic::AtomicBool,
+    /// What is left of one that the server took, but that failed after that
+    /// (`reset_left.rs`).
+    pub(crate) identity_reset_left: Arc<crate::reset_left::ResetLeft>,
     /// What asks other services than the homeserver, once something is wanted of one
     /// (`outside.rs`).
     pub(crate) outside: std::sync::OnceLock<crate::outside::Outside>,
@@ -708,6 +705,7 @@ impl App {
         let (ignored, ignored_task) = Ignored::watch(&client).await;
         let presence = crate::privacy::watch(&client, &sync).await;
         let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
+        let identity_reset_left = crate::reset_left::ResetLeft::load(&client).await;
         let own_lists = Arc::new(crate::own_lists::OwnLists::default());
         own_lists.follow(&client);
         let account_data_seen = crate::sources::note_account_data(&client);
@@ -747,8 +745,7 @@ impl App {
             ways_in: std::sync::Mutex::default(),
             space_walks: std::sync::Mutex::default(),
             identity_reset: std::sync::Mutex::default(),
-            identity_reset_finishing: tokio::sync::Mutex::new(()),
-            identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
+            identity_reset_left,
             outside: std::sync::OnceLock::new(),
             pictures_looked_at: std::sync::Mutex::default(),
             notification_settings: tokio::sync::OnceCell::new(),

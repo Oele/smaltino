@@ -1,0 +1,4 @@
+en = "Fixed: after a new identity that was cut off halfway, no new recovery key could be made once the app had been closed."
+nl = "Verholpen: na een nieuwe identiteit die halverwege was afgebroken, kon je na het sluiten van de app geen nieuwe herstelsleutel meer maken."
+es = "Corregido: tras crear una identidad que quedó a medias, no se podía crear otra clave de recuperación después de cerrar la aplicación."
+platforms = ["web", "android", "ios"]

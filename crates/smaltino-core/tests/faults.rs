@@ -2538,6 +2538,83 @@ async fn an_identity_reset_left_unfinished_is_finished_by_the_new_recovery_key()
     );
 }
 
+impl StartedOver {
+    /// The new device's app, ended and started again from its stores.
+    #[allow(clippy::used_underscore_binding)] // (Its subscription is only kept.)
+    async fn start_again(&mut self) {
+        self.new.stop_sync().await;
+        let again = App::restore(self.new.session().clone(), None)
+            .await
+            .unwrap();
+        let (security_sub, new_security) = security(&again);
+        self._new_security_sub = security_sub;
+        self.new_security = new_security;
+        self.new = again;
+        self.new.start_sync().await;
+    }
+}
+
+/// As above, and the app is ended before the user tries again: the next start finishes what
+/// was left by itself, and a new recovery key can be made. (Before, the app had forgotten it:
+/// a new recovery key was refused from then on, since the old backup was still there.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_reset_left_unfinished_is_finished_at_the_next_start() {
+    let deletion = json!({
+        "method": "DELETE", "path": "/room_keys/version/", "action": "fail", "times": 2,
+    });
+    let Some(mut reset) = started_over_with("tess", deletion).await else {
+        return;
+    };
+    assert!(reset.confirmed.is_err(), "{:?}", reset.confirmed);
+    reset.start_again().await;
+    reset.only_the_new_identity_is_left().await;
+    reset.a_new_recovery_key_works().await;
+}
+
+/// What is given up then is the recovery and the backup of before the reset, and nothing that
+/// another device of the account has made since.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_identity_reset_leaves_a_newer_recovery_alone() {
+    let deletion = json!({
+        "method": "DELETE", "path": "/room_keys/version/", "action": "fail", "times": 2,
+    });
+    let Some(mut reset) = started_over_with("wies", deletion).await else {
+        return;
+    };
+    assert!(reset.confirmed.is_err(), "{:?}", reset.confirmed);
+    let default_key = format!(
+        "{}/_matrix/client/v3/user/{}/account_data/m.secret_storage.default_key",
+        reset.lab,
+        reset.new.user_id()
+    );
+    let http = reqwest::Client::new();
+    let made = http
+        .put(&default_key)
+        .bearer_auth(token(&reset.old))
+        .json(&json!({ "key": "made_elsewhere" }))
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(made.status().is_success());
+    reset.start_again().await;
+    wait_for(&mut reset.new_security, "a backup of its own", |s| {
+        s.as_ref().filter(|s| s.backing_up).map(|_| ())
+    })
+    .await;
+    let now = backup_version(&reset.lab, &token(&reset.new)).await;
+    assert_ne!(now, Some(reset.old_backup.clone()), "the old backup");
+    let kept: serde_json::Value = http
+        .get(&default_key)
+        .bearer_auth(token(&reset.old))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response");
+    assert_eq!(kept, json!({ "key": "made_elsewhere" }));
+}
+
 /// Where the new identity itself does not reach the server, nothing has changed: the reset
 /// still waits (with sync at rest, as it does while it waits), and given up, sync goes on
 /// and the old backup and recovery are there as before.

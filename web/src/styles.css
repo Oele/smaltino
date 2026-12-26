@@ -1175,6 +1175,9 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    drawings of the rows above stand, as the room's menu in the list has them (its header 8 px
    under the line, as there). */
 .room-info-rows > .section-header { padding-top: var(--space-s); }
+/* A room's ID is one long word: broken where the line ends, not only after its "!" (Firefox left
+   that on a line by itself). */
+.room-id { word-break: break-all; }
 .room-info-choices { display: grid; }
 /* The room's threads: each a row of three lines (ListRow.tsx). */
 .room-threads { list-style: none; padding: 0; display: grid; }

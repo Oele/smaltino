@@ -479,7 +479,7 @@ export function RoomInfoPanel({
               ID, which a click copies, as Element's advanced settings have it. */}
           <div className="room-info-rows">
             <SectionHeader title={t("Advanced")} level={4} />
-            <ListRow title={t("Copy")} headline={t("Room ID")} supporting={room.id} leading={{ icon: "hash" }} onClick={() => copy(room.id, t("Room ID copied."))} />
+            <ListRow title={t("Copy")} headline={t("Room ID")} supporting={<span className="room-id">{room.id}</span>} leading={{ icon: "hash" }} onClick={() => copy(room.id, t("Room ID copied."))} />
           </div>
           {requestsOpen && mayLetIn && <JoinRequestsDialog client={client} roomId={room.id} requests={requests} keptWhenEmpty onClose={() => setRequestsOpen(false)} />}
           {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}

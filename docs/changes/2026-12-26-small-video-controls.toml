@@ -1,0 +1,4 @@
+en = "A small video is shown as large as fits, so that its controls have room for the slider."
+nl = "Een klein filmpje wordt zo groot mogelijk getoond, zodat de schuifbalk van de bediening erbij past."
+es = "Un vídeo pequeño se muestra tan grande como cabe, de modo que sus controles tienen sitio para la barra."
+platforms = ["android"]
