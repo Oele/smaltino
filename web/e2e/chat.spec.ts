@@ -20112,7 +20112,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
 // them: on a page a row of one line, 56 px, its drawing of 24 at 16 px from the list's edge
 // (in line with the panel's words) and its words 16 after it; a page behind it marked by a
 // chevron, the people's with how many are banned before it; a file a row of two lines with its
-// thumbnail, the way to its message under the words; a thread a row of three lines with the
+// thumbnail, the way to its message at its end; a thread a row of three lines with the
 // picture of who began it. In a menu the same rows at 48 px, every word in line, where those
 // without a drawing keep its room and the one that holds is ticked or chosen there. What cannot
 // be undone, takes someone out or tells on them (leave, remove, ban, delete, and every
