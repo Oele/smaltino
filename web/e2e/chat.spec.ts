@@ -176,6 +176,13 @@ async function continueWithoutConfirming(page: Page) {
   await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
 }
 
+/** Past the step where nothing can confirm the device: no recovery key, and no other device left. */
+async function continueWithNothingToConfirm(page: Page) {
+  await expect(page.getByText("This account has no recovery key, and no other device that can confirm this one.")).toBeVisible();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+}
+
 async function signInWithoutConfirming(page: Page, user: User) {
   await signInToConfirm(page, user);
   await continueWithoutConfirming(page);
@@ -2473,7 +2480,8 @@ test("where no recovery key and no other device is left, the step says so and st
   const first = await openPage(browser);
   await signIn(first, user);
   await signOut(first);
-  await openSignInForm(first);
+  // (The app loads the page again by itself, signed out.)
+  await expect(first.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
   await submitSignIn(first, user);
   await expect(first.getByRole("heading", { name: "Verify this device" })).toBeVisible();
   const alone = first.getByText("This account has no recovery key, and no other device that can confirm this one.");
@@ -15826,7 +15834,9 @@ test("a session whose device was deleted while the page was closed leads to the 
   await expect.poll(() => localDatabases(page).then((names) => names.filter((name) => name.includes(saved.store)))).toEqual([]);
 
   // A new sign-in is a new device, and the old token is not heard of again.
-  await signInWithoutConfirming(page, user);
+  await openSignInForm(page);
+  await submitSignIn(page, user);
+  await continueWithNothingToConfirm(page);
   expect((await keptSession(page)).device_id).not.toBe(saved.device_id);
   await noMoreRequests(page, stale);
 });
@@ -16211,7 +16221,7 @@ test("a server out of reach, or answering 5xx and 429, signs nobody out", async 
  * Signs `user` in to a further account, from the account on screen: on the account's first
  * device, or on a further one, which is not confirmed.
  */
-async function addAccount(page: Page, user: User, device: "first" | "further" = "first") {
+async function addAccount(page: Page, user: User, device: "first" | "alone" = "first") {
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("tab", { name: "Profile" }).click();
   await page.getByRole("button", { name: "Add account" }).click();
@@ -16219,10 +16229,10 @@ async function addAccount(page: Page, user: User, device: "first" | "further" = 
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill(user.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  if (device === "further") {
+  if (device === "alone") {
     await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible();
     await expect(page.getByText(user.userId, { exact: true })).toBeVisible();
-    await continueWithoutConfirming(page);
+    await continueWithNothingToConfirm(page);
   }
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
 }
@@ -16301,7 +16311,7 @@ test("one account's session ending leaves the browser's other accounts as they a
 
   // Ben again, on a device that is new, and then a soft logout of his: his form, and Ann one
   // step away all the while.
-  await addAccount(page, ben, "further");
+  await addAccount(page, ben, "alone");
   const benAgain = await keptSession(page);
   await page.goto("about:blank");
   const refused = await signOutSoftly(page, benAgain.access_token);
