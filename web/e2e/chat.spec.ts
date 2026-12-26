@@ -14784,9 +14784,12 @@ test("the wheel and the button lead down to the latest, also past reactions left
   expect(await fromEnd()).toBeLessThan(2);
   expect(back(await places())).toEqual([]);
   await expect(messages(z).getByText(said(22))).toBeInViewport();
-  // The row is still open up there, and closes as ever.
+  // That click was one beside the row up there, which closed it. Opened again, its button closes it.
+  await expect(offered).toHaveCount(0);
   await tenth.scrollIntoViewIfNeeded();
   await tenth.locator(".text").first().hover();
+  await tenth.getByRole("button", { name: "React", exact: true }).click();
+  await expect(offered).toHaveCount(1);
   await tenth.getByRole("button", { name: "React", exact: true }).click();
   await expect(offered).toHaveCount(0);
   // The rest of what can be done with a message is a menu over the page ("More"), which
