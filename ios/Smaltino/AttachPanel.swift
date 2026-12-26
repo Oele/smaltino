@@ -9,7 +9,9 @@ import UIKit
 // (a ModalBottomSheet, ui/AttachPanel.kt) and the web (a sheet when narrow, a panel by the
 // plus when wide), which has no photos of the device to show.
 //
-// The photos are asked for when the panel first opens, never before: iOS's question, with
+// The photos are asked for where the user touches the tile in their place ("Show recent photos
+// here"), never before: the panel opens at once with all its ways, as most of them need none
+// (chosen on 26 December 2026; before, its first opening asked). iOS's question, with
 // the user's own photos only (limited access) allowed too. What is picked here is laid ready
 // as iOS's own picker's photos are (Attachments.swift), and nothing leaves the device unless
 // it is sent.
@@ -172,10 +174,10 @@ struct AttachPanel: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    /// The newest of them in a row that scrolls sideways. Where iOS keeps them from the app,
+    /// The newest of them in a row that scrolls sideways. Where they are not the app's to show,
     /// beside the camera's tile, a tile in their place that asks for them.
     @ViewBuilder private var strip: some View {
-        if photos.shows || photos.status == .notDetermined {
+        if photos.shows {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.xs) {
                     tiles(side: stripSide)
@@ -223,8 +225,8 @@ struct AttachPanel: View {
         }
     }
 
-    /// In the row's place where the photos are not the app's: a touch asks for them, or opens
-    /// the app's settings where iOS will not ask again.
+    /// In the row's place where the photos are not the app's: a touch has iOS ask for them, or
+    /// opens the app's settings where it will not ask again.
     private var allowTile: some View {
         let large = typeSize.isAccessibilitySize
         return Button {
@@ -555,11 +557,9 @@ final class RecentPhotos {
     /// Whether there are photos of the device's to show: all of them, or those chosen.
     var shows: Bool { status == .authorized || status == .limited }
 
-    /// Asks for the photos the first time; then fetches them, and follows what changes.
+    /// Fetches the photos where they are the app's to see, and follows what changes. (Asks for
+    /// nothing: `allow`.)
     func start() async {
-        if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined {
-            _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        }
         #if DEBUG && targetEnvironment(simulator)
         if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized { await TestPhotos.addIfAsked() }
         #endif
@@ -585,6 +585,7 @@ final class RecentPhotos {
     /// the settings, where photos are allowed.
     func allow() async {
         if status == .notDetermined {
+            _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
             await start()
         } else if let settings = URL(string: UIApplication.openSettingsURLString) {
             await UIApplication.shared.open(settings)

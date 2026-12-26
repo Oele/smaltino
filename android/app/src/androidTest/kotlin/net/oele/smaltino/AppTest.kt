@@ -219,17 +219,6 @@ abstract class AppTest {
         instrumentation.targetContext.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE).edit().remove("tab").remove("size").commit()
     }
 
-    /**
-     * The attach panel asks Android for the device's photos the first time it opens
-     * (AttachPanel.kt): Android's question over the app, which only AttachPanelTest answers.
-     * Said to be asked already, the panel offers the tile that asks instead, and the tests
-     * that go through it to its buttons meet no question.
-     */
-    @Before
-    fun photosAskedBefore() {
-        instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
-    }
-
     /** The sections of the list folded as they come (the invitations open, by the core's word), whatever a test before left. */
     @Before
     fun sectionsAsTheyCome() {
