@@ -513,7 +513,7 @@ class PictureFeedbackTest : AppTest() {
             JSONObject(send("PUT", "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/small-${sent++}-$run", content, token)).getString("event_id")
         fun picture(kind: String, name: String, width: Int, height: Int): JSONObject {
             val bytes = png(width, height)
-            return JSONObject().put(kind, "m.image").put("body", name).put("url", runBlocking { lea.uploadForPack("image/png", bytes) })
+            return JSONObject().put(kind, "m.image").put("body", name).put("url", runBlocking { lea.uploadForPack("picture", bytes).url })
                 .put("info", JSONObject().put("mimetype", "image/png").put("size", bytes.size).put("w", width).put("h", height))
         }
         val pot = say(picture("msgtype", "pot.png", 64, 48))
@@ -559,7 +559,7 @@ class PictureFeedbackTest : AppTest() {
             assertTrue("$name takes $place", place.height <= 361 * dp && place.width >= 47 * dp && place.height >= 47 * dp)
         }
 
-        val pdf = runBlocking { lea.uploadForPack("image/png", png(8, 8)) }
+        val pdf = runBlocking { lea.uploadForPack("picture", png(8, 8)).url }
         say(
             JSONObject().put("msgtype", "dm.filament.gallery").put("body", "the harbour, twice").put(
                 "itemtypes",
