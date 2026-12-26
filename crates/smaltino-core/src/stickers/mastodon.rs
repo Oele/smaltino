@@ -239,7 +239,7 @@ impl App {
             .fetch_kept(&url, PICTURE_AT_MOST, PICTURE_WITHIN)
             .await
             .map_err(|p| p.about(&server))?;
-        Ok(emoji_zip::one_picture(bytes)?.bytes)
+        Ok(emoji_zip::one_picture(&bytes)?.bytes)
     }
 
     /// Takes emoji of a server along: into a new pack of a room, called `title`, for those

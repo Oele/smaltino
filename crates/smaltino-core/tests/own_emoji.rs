@@ -1251,6 +1251,199 @@ async fn the_own_pack_holds_a_thousand() {
 /// What a user puts into a pack by hand, a room's or their own: a photo goes up made smaller, and
 /// the pack says of it what is there; one that moves goes up as it is, and is in the pack's ZIP;
 /// what not every app can show does not go up, and is said by its file's name.
+/// A GIF of two frames, 64 by 48, of about `length` bytes: with more in its last frame than is
+/// needed to draw that.
+fn moving_gif(length: usize) -> Vec<u8> {
+    let mut gif = Vec::new();
+    let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+    for colour in [[250, 0, 0, 255], [0, 0, 250, 255]] {
+        let shown = image::RgbaImage::from_pixel(64, 48, image::Rgba(colour));
+        encoder.encode_frame(image::Frame::new(shown)).unwrap();
+    }
+    drop(encoder);
+    assert!(gif.ends_with(&[0, 0x3B]));
+    let block = [&[255][..], &[7; 255]].concat();
+    let more = block.repeat((length - gif.len()) / block.len());
+    let at = gif.len() - 2;
+    gif.splice(at..at, more);
+    gif
+}
+
+/// A photo with a camera's notes: that it is to be turned a quarter to the right if `turn` is 6,
+/// and where it was taken, 52° 22' 12.3" north. And with a comment, and more after its end.
+fn photo_with_its_place(turn: u8) -> Vec<u8> {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(80, 60, |x, _| {
+        image::Rgb(if x < 40 { [250, 0, 0] } else { [0, 0, 250] })
+    })
+    .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+    .unwrap();
+    let jpeg = jpeg.into_inner();
+    let mut notes = b"Exif\0\0MM\0\x2A\0\0\0\x08\0\x02".to_vec();
+    notes.extend(b"\x01\x12\0\x03\0\0\0\x01\0");
+    notes.push(turn);
+    notes.extend(b"\0\0\x88\x25\0\x04\0\0\0\x01\0\0\0\x26\0\0\0\0");
+    // The place: north, and the three parts of how far, which stand after it.
+    notes.extend(b"\0\x02\0\x01\0\x02\0\0\0\x02N\0\0\0");
+    notes.extend(b"\0\x02\0\x05\0\0\0\x03\0\0\0\x44\0\0\0\0");
+    notes.extend(PLACE);
+    let part = |marker: u8, said: &[u8]| {
+        let length = u16::try_from(said.len() + 2).unwrap().to_be_bytes();
+        [&[0xFF, marker][..], &length, said].concat()
+    };
+    [
+        &jpeg[..2],
+        &part(0xE1, &notes),
+        &part(0xFE, PLACE),
+        &jpeg[2..],
+        PLACE,
+    ]
+    .concat()
+}
+
+/// 52, 22 and 12.3, as a camera writes them.
+const PLACE: &[u8] = b"\0\0\0\x34\0\0\0\x01\0\0\0\x16\0\0\0\x01\0\0\x04\xCE\0\0\0\x64";
+
+/// Nothing in a pack is encrypted: where a photo was taken does not go up with it, whichever way
+/// it is imported, nor into a ZIP of a pack that another app put it into.
+#[tokio::test(flavor = "multi_thread")]
+async fn where_a_photo_was_taken_does_not_go_up_with_an_import() {
+    let Some(lab) = lab_url() else { return };
+    let ada = one(&lab, "place", None, None).await;
+    let (app, room) = (&ada.app, &*ada.room);
+    let says = |bytes: &[u8]| {
+        let has = |what: &[u8]| bytes.windows(what.len()).any(|part| part == what);
+        has(PLACE) || has(b"Exif")
+    };
+    let photos = [
+        ("lying.jpg", photo_with_its_place(1)),
+        ("standing.jpg", photo_with_its_place(6)),
+    ];
+    assert!(photos.iter().all(|(_, photo)| says(photo)));
+
+    // Another app's pack, with the photos as they are.
+    let mut theirs = serde_json::Map::new();
+    for (name, photo) in &photos {
+        let sent = ada
+            .api
+            .http
+            .post(format!("{lab}/_matrix/media/v3/upload"))
+            .bearer_auth(&ada.api.token)
+            .header("content-type", "image/jpeg")
+            .body(photo.clone())
+            .send();
+        let sent: Value = sent.await.unwrap().json().await.unwrap();
+        let source = json!({ "url": sent["content_uri"] }).to_string();
+        let there = app.media(&source).await.unwrap();
+        assert!(says(&there), "{name}: as they put it there");
+        let name = name.trim_end_matches(".jpg");
+        theirs.insert(name.to_owned(), json!({ "url": sent["content_uri"] }));
+    }
+    let pack = json!({ "pack": { "display_name": "Theirs" }, "images": theirs });
+    let path = format!("rooms/{room}/state/{BEFORE}/theirs");
+    ada.api.send(Method::PUT, &path, &pack).await;
+    let mut zip = None;
+    for _ in 0..50 {
+        if let Ok(saved) = app.export_emoji_zip(Some(room), "theirs").await {
+            zip = Some(saved);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let zip = zip.expect("their pack is saved");
+    assert!(!says(&zip), "saved, of another app's pack");
+
+    // The same photos in a ZIP that somebody else made: stored as they are.
+    let zip = zip_of(&photos);
+    assert!(says(&zip));
+    let read = app.preview_emoji_zip(room, &zip).await.unwrap();
+    assert_eq!((read.images.len(), read.skipped), (2, 0));
+    let names: Vec<String> = read.images.into_iter().map(|image| image.name).collect();
+    let taken = app.import_emoji_zip(room, "From a ZIP", &zip, &names).await;
+    assert_eq!(taken.unwrap(), 2);
+    let files = || {
+        photos.iter().map(|(name, bytes)| smaltino_core::EmojiFile {
+            name: (*name).to_owned(),
+            bytes: bytes.clone(),
+        })
+    };
+    let read = app.preview_emoji_files(room, files().collect()).await;
+    let names: Vec<String> = read.unwrap().images.into_iter().map(|i| i.name).collect();
+    let taken = app
+        .import_emoji_files(room, "From files", files().collect(), &names)
+        .await;
+    assert_eq!(taken.unwrap(), 2);
+
+    let mut seen = 0;
+    for pack in packs(&ada.api.state(room).await, LASTING).values() {
+        for (name, image) in pack["images"].as_object().unwrap() {
+            let source = json!({ "url": image["url"] }).to_string();
+            let there = app.media(&source).await.unwrap();
+            assert!(!says(&there), "{name} of {}", pack["pack"]);
+            let shown = image::load_from_memory(&there).unwrap();
+            // (The one that is to be turned stands upright.)
+            let size = if name.starts_with("standing") {
+                (60, 80)
+            } else {
+                (80, 60)
+            };
+            assert_eq!((shown.width(), shown.height()), size, "{name}");
+            let info = &image["info"];
+            assert_eq!([&info["w"], &info["h"]], [size.0, size.1], "{name}");
+            assert_eq!(info["size"], there.len(), "{name}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 4);
+}
+
+/// A ZIP with these files in it as they are, not packed.
+fn zip_of(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let (mut zip, mut list) = (Vec::new(), Vec::new());
+    for (name, bytes) in files {
+        let check = !bytes.iter().fold(u32::MAX, |check, byte| {
+            (0..8).fold(check ^ u32::from(*byte), |check, _| {
+                (check >> 1) ^ if check & 1 == 1 { 0xEDB8_8320 } else { 0 }
+            })
+        });
+        let size = u32::try_from(bytes.len()).unwrap().to_le_bytes();
+        let named = u16::try_from(name.len()).unwrap().to_le_bytes();
+        let start = u32::try_from(zip.len()).unwrap().to_le_bytes();
+        let said = [
+            &[20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0x5A][..],
+            &check.to_le_bytes(),
+            &size,
+            &size,
+            &named,
+            &[0, 0],
+        ]
+        .concat();
+        zip.extend([&b"PK\x03\x04"[..], &said, name.as_bytes(), bytes].concat());
+        list.extend(
+            [
+                &b"PK\x01\x02\x14\0"[..],
+                &said,
+                &[0; 10],
+                &start,
+                name.as_bytes(),
+            ]
+            .concat(),
+        );
+    }
+    let count = u16::try_from(files.len()).unwrap().to_le_bytes();
+    let (from, length) = (zip.len(), list.len());
+    let word = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+    let end = [
+        &b"PK\x05\x06\0\0\0\0"[..],
+        &count,
+        &count,
+        &word(length),
+        &word(from),
+        &[0, 0],
+    ];
+    [zip, list, end.concat()].concat()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
     let Some(lab) = lab_url() else { return };
@@ -1263,9 +1456,8 @@ async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
     .unwrap();
     let photo = photo.into_inner();
     assert!(photo.len() > 1024 * 1024, "{}", photo.len());
-    // (Larger than an emoji of an import may be, and padded: the picture is a small one.)
-    let mut moving = include_bytes!("../../../tests/fixtures/metadata/comment.gif").to_vec();
-    moving.resize(1_500_000, 0);
+    // (Larger than an emoji of an import may be.)
+    let moving = moving_gif(1_500_000);
     let drawing = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
 
     let refused = |result: Result<String, Error>| match result {

@@ -47,6 +47,9 @@ mod linked;
 mod manage;
 mod mastodon;
 mod own;
+mod picture;
+#[cfg(test)]
+mod picture_samples;
 mod signal;
 mod spaces;
 pub use brought::{Bringing, Brought};
@@ -58,6 +61,7 @@ use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
 pub use manage::{HeldPacks, PackDetails};
 pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
 pub(crate) use own::hidden;
+use picture::Picture;
 pub use signal::{SignalPack, SignalSticker};
 
 /// How long the server is given for the packs that are asked of it where a message waits for
@@ -906,21 +910,21 @@ impl App {
     /// it unless they are told its file's name ([`Error::of_file`]). Not encrypted, as nothing in
     /// a pack is.
     pub async fn upload_for_pack(&self, name: &str, bytes: Vec<u8>) -> Result<PackImage> {
-        let picture = by_hand::for_pack(bytes)?;
-        let size = picture.bytes.len() as u64;
+        let picture = by_hand::for_pack(&bytes)?;
         Ok(PackImage {
             name: name.to_owned(),
-            url: self.put_up(picture.mime, picture.bytes).await?,
             body: name.to_owned(),
             mime: Some(picture.mime.to_owned()),
             width: Some(picture.width),
             height: Some(picture.height),
-            size: Some(size),
+            size: Some(picture.bytes.len() as u64),
+            url: self.put_up(picture).await?,
         })
     }
 
-    /// Uploads a picture as it is: resolves to its `mxc://` address.
-    async fn put_up(&self, mime: &str, bytes: Vec<u8>) -> Result<String> {
+    /// Uploads a picture for a pack: resolves to its `mxc://` address. (Of a file nothing else
+    /// than its picture is in a [`Picture`].)
+    async fn put_up(&self, Picture { mime, bytes, .. }: Picture) -> Result<String> {
         let parsed = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
         let uploaded = self.client.media().upload(&parsed, bytes, None).await?;
         Ok(uploaded.content_uri.to_string())
@@ -968,7 +972,7 @@ impl App {
         bytes: Vec<u8>,
         usage: PackUse,
     ) -> Result<String> {
-        let picture = by_hand::for_pack(bytes)?;
+        let picture = by_hand::for_pack(&bytes)?;
         self.put_in_pack(room_id, key, name, picture, usage).await
     }
 
@@ -977,7 +981,7 @@ impl App {
         room_id: &str,
         key: &str,
         name: &str,
-        picture: emoji_zip::Picture,
+        picture: Picture,
         usage: PackUse,
     ) -> Result<String> {
         let room = <&RoomId>::try_from(room_id)?.to_owned();
@@ -992,7 +996,7 @@ impl App {
             "mimetype": picture.mime, "size": picture.bytes.len(),
             "w": picture.width, "h": picture.height,
         });
-        let url = self.put_up(picture.mime, picture.bytes).await?;
+        let url = self.put_up(picture).await?;
         let whole = content.as_object_mut().ok_or(Error::NoSuchPack)?;
         let images = whole
             .entry("images")
