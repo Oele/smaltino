@@ -799,6 +799,52 @@ async fn kept_waiting(proxy: &Proxy, what: &str, method: &str, path: &str) {
         .await;
 }
 
+/// On a device that was signed in a moment ago the room of the own emoji can come by sync while
+/// the server is being asked for it: then too it is the room that is written to, and no second one
+/// is made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_comes_while_it_is_looked_for_is_not_missed() {
+    let Some(lab) = lab_url() else { return };
+    let ada = one(&lab, "meets", None, None).await;
+    let clay = vec![image("clay")];
+    let put = ada.app.put_in_own_pack(clay, None, PackUse::Both).await;
+    put.unwrap();
+    let own = ada.settled(&["clay"]).await;
+
+    let proxy = Proxy::start(&lab);
+    let coming = proxy
+        .add(&json!({"action": "hold", "path": "/sync", "response": ROOM_TYPE}))
+        .await;
+    let (tablet, _handle, _list) = syncing(&ada.store, proxy.url(), &ada.name, PASSWORD).await;
+    let own_id = <&matrix_sdk::ruma::RoomId>::try_from(own.as_str()).unwrap();
+    assert!(tablet.client().get_room(own_id).is_none());
+    let on_the_list = format!("/account_data/{EVERYWHERE}$");
+    let answer = proxy
+        .add(&json!({"action": "hold", "method": "GET", "path": on_the_list}))
+        .await;
+    let (put, ()) = tokio::join!(
+        tablet.put_in_own_pack(vec![image("wheel")], None, PackUse::Both),
+        async {
+            kept_waiting(&proxy, "the list of rooms", "GET", &on_the_list).await;
+            proxy.remove(coming).await;
+            let has_come = || {
+                let room = tablet.client().get_room(own_id);
+                room.is_some_and(|room| room.room_type().is_some())
+            };
+            for _ in 0..200 {
+                if has_come() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(has_come(), "sync does not bring the room");
+            proxy.remove(answer).await;
+        }
+    );
+    put.unwrap();
+    assert_eq!(ada.settled(&["clay", "wheel"]).await, own);
+}
+
 /// Two devices that write the same pack at the same moment: Matrix keeps what came last, and
 /// each had read what was there before the other's. Both changes stand, whichever came last,
 /// and also what was taken out.

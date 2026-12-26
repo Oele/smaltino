@@ -1138,7 +1138,8 @@ impl Own<'_> {
             .collect();
         listed.retain(|id| !rooms.contains(id));
         let judged = join_all(listed.iter().map(async |id| match self.0.get_room(id) {
-            Some(room) => Ok(room.state() != RoomState::Joined && hidden(&room)),
+            // (Sync can have brought it since the list above was made.)
+            Some(room) => Ok(hidden(&room)),
             None => self.is_for_own_emoji(id).await,
         }));
         for (id, judged) in listed.iter().zip(judged.await) {

@@ -9,7 +9,7 @@ diff -ruN a/src/client.rs b/src/client.rs
 +// Changed for smaltino to persist a restored membership under the state-store lock, to
 +// take over the user's own change of what rooms are direct before a sync brings it, and to
 +// keep nobody waiting for good who holds the OlmMachine while it is made anew. The new one
-+// takes over the requests to verify that wait.
++// takes over the requests to verify that wait, and those who listen to the old one.
 +// See vendor/README.md and vendor/matrix-sdk-base.patch.
  
  #[cfg(feature = "unstable-msc4536")]
@@ -46,7 +46,7 @@ diff -ruN a/src/client.rs b/src/client.rs
  };
  use tokio::sync::{Mutex, MutexGuard, broadcast};
  #[cfg(feature = "e2e-encryption")]
-@@ -460,7 +470,22 @@
+@@ -460,7 +470,24 @@
          #[cfg(feature = "unstable-msc4354")]
          let room_keys_stream = olm_machine.store().room_keys_received_stream();
  
@@ -64,13 +64,15 @@ diff -ruN a/src/client.rs b/src/client.rs
 +        // The requests to verify that wait are in memory alone.
 +        if let Some(previous) = current.as_ref() {
 +            olm_machine.take_over_verification_requests(previous);
++            // And who listens to it would hear nothing more.
++            olm_machine.take_over_news(previous);
 +        }
 +        *current = Some(olm_machine);
 +        drop(current);
  
          // Retry pending encrypted sticky events as this machine receives room
          // keys; the task bound to the previous machine, if any, is dropped.
-@@ -643,6 +668,41 @@
+@@ -643,6 +670,41 @@
          self.state_store.lock()
      }
  

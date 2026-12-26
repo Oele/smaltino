@@ -13,8 +13,8 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
-// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-// smaltino repository.
+// disabled. And on 2026-12-26: `Store::take_over_news`. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 //! Types and traits to implement the storage layer for the [`OlmMachine`]
 //!
@@ -1441,6 +1441,11 @@ impl Store {
                 x509_verifier.to_owned(),
             )
         })
+    }
+
+    /// (smaltino) See [`OlmMachine::take_over_news`].
+    pub(crate) fn take_over_news(&self, previous: &Self) {
+        self.inner.store.take_over_news(&previous.inner.store);
     }
 
     /// Returns a [`Stream`] of user identity and device updates
