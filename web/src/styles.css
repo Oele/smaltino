@@ -1461,9 +1461,12 @@ dialog.settings > .dialog-body { align-content: start; }
 dialog.settings:not(.beside) { container: settings / inline-size; }
 dialog.settings > .dialog-body > header > h2 { font-size: min(1.5rem, 9vw); }
 @container settings (max-width: 18rem) {
+  .settings > .dialog-body { padding-inline: var(--space-l); }
   .dialog-body > header:has(> .dialog-back) { flex-wrap: wrap; }
   .dialog-body > header > .dialog-back { margin-inline-end: auto; }
   .dialog-body > header:has(> .dialog-back) > h2 { order: 1; flex: 1 0 100%; }
+  /* (The subjects' names whole too: the room of the arrow at their end is theirs, and some of the dialog's edge.) */
+  .settings-list .list-row-chevron { display: none; }
 }
 /* (What asks for something is whole here, where one comes to do it.) */
 .settings-list .banner-text { display: block; -webkit-line-clamp: none; line-clamp: none; }

@@ -22522,12 +22522,16 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   expect((await style(keyword)).border, "a keyword: outlined").toBe(await colour(i, "var(--md-sys-color-outline-variant)"));
   const remove = keyword.getByRole("button", { name: "Remove kiln" });
   near((await box(remove.locator("svg.icon"))).width, 18, "a keyword's ×: 18");
-  // The language and how much is heard: choice chips of a radio group.
-  const english = shown.getByRole("radiogroup", { name: "Language" }).getByRole("radio", { name: "As the browser has it" });
-  await chip(i, english, true, "the language");
+  // Enter on the ×: the keyword is gone.
+  await remove.focus();
+  await i.keyboard.press("Enter");
+  await expect(shown.getByRole("list", { name: "Keywords" })).toHaveCount(0);
+  // How much is heard, and the language: choice chips of a radio group.
   await chip(i, shown.getByRole("radiogroup", { name: "Groups" }).getByRole("radio", { name: "Mentions and keywords" }), false, "how much is heard");
+  const languages = (await openSettings(i, "language")).getByRole("radiogroup", { name: "Language" });
+  await chip(i, languages.getByRole("radio", { name: "As the browser has it" }), true, "the language");
   // Segmented in the settings: the appearance, chosen with the keys, at once.
-  const appearance = shown.getByRole("radiogroup", { name: "Appearance" });
+  const appearance = (await openSettings(i, "appearance")).getByRole("radiogroup", { name: "Appearance" });
   await segmented(i, appearance, "System", "the appearance");
   await appearance.getByRole("radio", { name: "System" }).focus();
   await i.keyboard.press("ArrowRight");
@@ -22535,10 +22539,6 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   expect(await i.evaluate(() => document.documentElement.dataset.theme)).toBe("light");
   await i.keyboard.press("ArrowLeft");
   await expect(appearance.getByRole("radio", { name: "System" })).toBeChecked();
-  // Enter on the ×: the keyword is gone.
-  await remove.focus();
-  await i.keyboard.press("Enter");
-  await expect(shown.getByRole("list", { name: "Keywords" })).toHaveCount(0);
 
   // ── On a touch screen: a chip, a segment and a filter take a touch of 48 ─────────────────
   const t = await openPage(browser, undefined, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 } });

@@ -175,7 +175,7 @@ export function SettingsList({
       {GROUPS.map((pages) => (
         <section key={pages[0]} className="group rows">
           {pages.map((page) => (
-            <ListRow key={page} {...row(page)} density="one-line" headline={PAGE_NAMES[page]} supporting={now[page]} leading={{ icon: PAGE_ICONS[page] }} trailing="chevron" />
+            <ListRow key={page} {...row(page)} density="one-line" wrap headline={PAGE_NAMES[page]} supporting={now[page]} leading={{ icon: PAGE_ICONS[page] }} trailing="chevron" />
           ))}
         </section>
       ))}

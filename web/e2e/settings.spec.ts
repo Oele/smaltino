@@ -533,6 +533,8 @@ test("the settings' list says what is urgent and how each subject stands", async
     });
   });
   await a.reload();
+  // (Loaded again on that page, which stays.)
+  await expect(settingsPage(a, "notifications")).toBeVisible();
   await openSettings(a);
   await expect(row("notifications")).toHaveText("On, except 1 room", { timeout: 30_000 });
 
@@ -574,14 +576,26 @@ for (const [code, locale] of [
       for (const width of [320, 360, 393, 412, 480, 600, 1024, 1280]) {
         await a.setViewportSize({ width, height: 800 });
         // (Beside the list a page is open; on a narrower window the list stands alone.)
+        await expect(settings).toHaveClass(width >= 896 ? /beside/ : /^(?!.*beside)/);
         if (!(await settings.locator(".settings-list").isVisible())) await openSettings(a);
         const found = await settings.evaluate((dialog) => {
           const faults: string[] = [];
+          /** On how many lines a word of an element stands. */
+          const lines = (part: HTMLElement, word: string) => {
+            const text = part.firstChild!;
+            const at = document.createRange();
+            at.setStart(text, text.textContent!.indexOf(word));
+            at.setEnd(text, text.textContent!.indexOf(word) + word.length);
+            return new Set([...at.getClientRects()].map((line) => Math.round(line.top))).size;
+          };
           for (const row of dialog.querySelectorAll<HTMLElement>(".settings-list [data-testid^='settings-']")) {
             const name = row.dataset.testid;
             for (const part of row.querySelectorAll<HTMLElement>(".list-row-headline, .list-row-supporting")) {
               // (The account's address may be longer than a narrow list is wide.)
               if (name === "settings-account" && !document.documentElement.hasAttribute("data-large-text")) continue;
+              // (In large text on a narrow window no line holds the longest of them.)
+              const broken = name === "settings-account" || document.documentElement.hasAttribute("data-large-text") ? undefined : (part.textContent ?? "").split(/\s+/).find((word) => lines(part, word) > 1);
+              if (broken) faults.push(`${name}: "${broken}" broken over two lines`);
               if (part.scrollWidth > part.clientWidth + 1) faults.push(`${name}: "${part.textContent}" cut short (${part.scrollWidth} in ${part.clientWidth})`);
             }
             if (row.scrollWidth > row.clientWidth + 1) faults.push(`${name}: wider than its row`);
