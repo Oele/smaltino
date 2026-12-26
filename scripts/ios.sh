@@ -125,13 +125,19 @@ sync() {
     # The app's sources as they are here, removals too: Xcode builds whatever is in the
     # folders, and a file left behind there would still be compiled.
     rsync -ac --no-times --delete --exclude generated/ --exclude build/ --exclude xcuserdata/ ios/ "$mac:$copy/ios/"
-    # Reuse a local Cargo checkout of vermiculatum on the remote builder when available.
-    local mirror
+    # Reuse a local Cargo checkout of vermiculatum on the remote builder when one has the
+    # revision that is asked for: there can be several, one of them left from an older address,
+    # and a copy without the revision stood between the builder and GitHub, which has it.
+    local mirror revision had=
+    revision=$(sed -n 's/^source = "git+.*vermiculatum\.git?rev=[0-9a-f]*#\([0-9a-f]*\)"$/\1/p' Cargo.lock | head -1)
     for mirror in "$HOME"/.cargo/git/db/vermiculatum-*/; do
-        if [ -d "$mirror" ]; then
+        if [ -d "$mirror" ] && git -C "$mirror" cat-file -e "$revision^{commit}" 2>/dev/null; then
             rsync -a --delete "$mirror" "$mac:src/mirrors/vermiculatum.git/"
+            had=1
+            break
         fi
     done
+    [ -n "$had" ] || ssh -o BatchMode=yes "$mac" "rm -rf src/mirrors/vermiculatum.git"
 }
 
 build() {
