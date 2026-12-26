@@ -2051,6 +2051,9 @@ class ChatTest : AppTest() {
         shot("status")
         app.onNodeWithText("🌴 ${t("On holiday")}").performClick()
         app.onNodeWithTag("save-status").performClick()
+        // (The suggestions say the same words. And Ben is not to ask before the server has it:
+        // that there is none is not asked about again for ten minutes, unless sync says more.)
+        waitUntil("it at the server") { app.onAllNodes(hasTestTag("save-status")).fetchSemanticsNodes().isEmpty() }
         waitFor("it set", hasText("🌴 ${t("On holiday")}"))
         waitUntil("ann's status at ben") { runBlocking { ben.statusOf(ann) } == Status("🌴", t("On holiday")) }
         app.onNodeWithTag("clear-status").performScrollTo().performClick()
