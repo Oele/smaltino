@@ -260,13 +260,15 @@ final class SweepTests: RoomTest {
     /// itself too), and the one that cannot be drawn a file, offered to be saved or shared.
     private func seen(in room: String) {
         let kind = room.hasPrefix("Drawings") ? "encrypted" : "plain"
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS 'broken.svg'")).firstMatch
+        // (Said to be a picture like the others until it turns out that it cannot be drawn.)
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label BEGINSWITH 'Picture: broken.svg'")).firstMatch
         let there = file.waitForExistence(timeout: 30)
         // (For a failure: what the screen held.)
         keepTree("svg-\(kind)")
         XCTAssertTrue(there, "the drawing that cannot be drawn, in \(room)")
         XCTAssertTrue(file.label.contains("Picture: broken.svg"), "a file, said to be a picture: \(file.label)")
-        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND NOT (label CONTAINS '.svg')"))
+        // (A picture is "picture: NAME" to VoiceOver, a file "Picture: NAME (SIZE)".)
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label BEGINSWITH 'picture: '"))
         let two = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: pictures)
         XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 30), .completed, "the two drawings as pictures, in \(room)")
         XCTAssertFalse(element("media-not-come").exists, "no picture that did not come, in \(room)")
