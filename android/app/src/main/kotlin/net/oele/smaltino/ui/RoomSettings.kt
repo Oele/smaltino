@@ -205,7 +205,7 @@ fun RoomSettingsPage(
     }
     val now = asked ?: settings
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.l, vertical = Space.m),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).pageWide().padding(horizontal = Space.l, vertical = Space.m),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         problem?.let { ErrorText(it) }

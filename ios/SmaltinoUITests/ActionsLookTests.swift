@@ -160,7 +160,8 @@ final class ActionsLookTests: RoomTest {
             row(file, high: 72, "a file")
             picture(in: file, of: glaze, at: 16, "the file's thumbnail")
             words(in: file, past: 74, at: 88, "a file")
-            words(in: element("file-in-conversation"), past: 74, at: 88, "the way to its message, under its words")
+            let way = element("file-in-conversation")
+            XCTAssertTrue(way.exists && way.frame.midX > file.frame.midX && abs(way.frame.midY - file.frame.midY) <= 2, "the way to its message at its end: \(way.frame) in \(file.frame)")
         }
         back()
 

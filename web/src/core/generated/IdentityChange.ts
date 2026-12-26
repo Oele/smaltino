@@ -10,4 +10,9 @@ export type IdentityChange = { person: Person,
  * holds, which the user withdraws ([`App::withdraw_verification`]) or makes again;
  * otherwise they take note of it ([`App::accept_identity`]).
  */
-was_verified: boolean, };
+was_verified: boolean, 
+/**
+ * Whether theirs is the identity the user verified, and it is the user who has another one
+ * since: it did not vouch for them, so that they are to be verified again.
+ */
+own_is_new: boolean, };

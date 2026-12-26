@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "On a wide screen or with the device held sideways, panels from below open all the way, and pages of settings are no wider than reads well."
+nl = "Op een breed scherm of met het apparaat gekanteld gaan panelen van onder helemaal open, en instellingen zijn niet breder dan prettig leest."
+es = "En pantalla ancha o con el dispositivo en horizontal, los paneles se abren del todo y los ajustes no son más anchos de lo cómodo."

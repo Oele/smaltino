@@ -20269,7 +20269,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect.poll(tags).not.toContain("m.favourite");
 
   // Its files: a row of two lines with the thumbnail of 56 in line with the title, and the way
-  // to the message under its words, in line with them.
+  // to the message at its end.
   await panel.getByRole("button", { name: /^Files/ }).click();
   const files = a.getByRole("complementary", { name: "Files" });
   const file = filesIn(files.getByRole("list", { name: "Files" }));
@@ -20281,13 +20281,11 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   near(seen.at, edge, "its thumbnail, from the edge");
   near(seen.words, edge + 56 + 16, "its words");
   const showIt = file.getByRole("button", { name: "Show in conversation" });
-  const wordsAt = await showIt.evaluate((el) => {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    return range.getBoundingClientRect().x;
-  });
-  near(wordsAt, seen.words, "the way to its message, under its words");
-  expect((await box(showIt)).y).toBeGreaterThanOrEqual((await box(file.locator(".list-row"))).y + seen.height - 1);
+  // (Past the row, no higher than it.)
+  const [way, rowOf] = [await box(showIt), await box(file.locator(".list-row"))];
+  expect(way.x).toBeGreaterThanOrEqual(rowOf.x + rowOf.width - 1);
+  expect(way.y).toBeGreaterThanOrEqual(rowOf.y);
+  expect(way.y + way.height).toBeLessThanOrEqual(rowOf.y + rowOf.height + 1);
 
   // Its threads: a row of three lines with the picture of who began it.
   await files.getByRole("button", { name: "Back to the room info" }).click();

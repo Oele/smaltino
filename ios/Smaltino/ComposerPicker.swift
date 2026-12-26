@@ -22,6 +22,8 @@ struct ComposerPicker: View {
     let onlyEmoji: Bool
     /// An emoji was picked: it goes into what is being written, and the picker stays.
     let emoji: (String) -> Void
+    /// What stands before the cursor in it goes, a character at a time.
+    let erase: () -> Void
     /// A sticker or a GIF was chosen: the caller's to lay ready, and to put the picker away.
     let sticker: (PackImage) -> Void
     let gif: (Picked) -> Void
@@ -91,7 +93,7 @@ struct ComposerPicker: View {
                 switch shown {
                 case .emoji:
                     EmojiBody(home: EmojiHome(session: session, roomId: roomId), pick: emoji,
-                              pickOwn: { emoji(":\($0.name):") }, searching: searching)
+                              pickOwn: { emoji(":\($0.name):") }, erase: erase, searching: searching)
                 case .gifs:
                     GifBody(session: session, pick: gif, searching: searching)
                 case .stickers:

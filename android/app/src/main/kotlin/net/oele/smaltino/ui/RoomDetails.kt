@@ -46,7 +46,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -419,13 +418,10 @@ fun RoomDetailsScreen(
         // Once the people are there, those who come, go, or move to another group (a
         // search, a new member, a new role) do so in sight.
         val peopleSettled = filled(shown == "people" && details != null)
-        LazyColumn(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(inner).consumeWindowInsets(inner),
-            contentPadding = PaddingValues(bottom = Space.xl),
-        ) {
+        PageList(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(inner).consumeWindowInsets(inner)) {
             if (shown == "people") {
                 people(client, details, room.memberCount, sought, { sought = it }, t("Find someone in this room"), problem, peopleSettled) { looking = it }
-                return@LazyColumn
+                return@PageList
             }
             item {
                 Column(
@@ -1815,7 +1811,7 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
     }
     val shown = threads
     val settled = filled(!shown.isNullOrEmpty())
-    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(vertical = Space.s)) {
+    PageList(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), top = Space.s, bottom = Space.s) {
         problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { asked += 1 }) } }
         when {
             shown == null -> item { LoadingRows(RowShape.ThreeLine, LIST_WAITING, t("Loading threads…")) }
@@ -2114,7 +2110,7 @@ private fun RoomPolls(client: Client, room: RoomSummary, modifier: Modifier, onJ
     // Once the first polls are there, those from further back come in sight.
     val settled = filled(!shown.isNullOrEmpty())
     val (ended, ongoing) = shown.orEmpty().partition { it.ended }
-    LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl)) {
+    PageList(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), top = Space.xs) {
         problem?.let {
             item {
                 // (What could not be fetched at first is fetched again; further back, from where it was.)
@@ -2279,27 +2275,17 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: 
         MediaKind.FILE -> t("File")
     }
     val size = body.size?.let { ", ${fileSize(it.toLong())}" }.orEmpty()
-    Column(modifier.fillMaxWidth()) {
-        // A row of two lines with a small picture of it, as a list's rows are: what it is
-        // called, and what else is known of it.
-        ListRow(
-            body.filename,
-            Modifier.testTag("room-file"),
-            supporting = "$kind$size · $sender · ${dayLabel(context, file.timestamp.toLong())}",
-            leading = Leading.Thumbnail { FilePreview(client, body, hidden) },
-            onClickLabel = if (file.lookedAt) t("Look at it by itself") else t("Save"),
-            onClick = onOpen,
-        )
-        // The way to its message: under the row, in line with its words (as the rooms left
-        // have what can be done about them).
-        TextButton(
-            onClick = onJump,
-            contentPadding = PaddingValues(horizontal = 0.dp),
-            modifier = Modifier.padding(start = Space.l + Leading.Thumbnail.size + Space.l).heightIn(min = 40.dp),
-        ) {
-            Text(t("Show in conversation"))
-        }
-    }
+    // A row of two lines with a small picture of it, as a list's rows are: what it is called, and
+    // what else is known of it; at its end the way to its message.
+    ListRow(
+        body.filename,
+        modifier.testTag("room-file"),
+        supporting = "$kind$size · $sender · ${dayLabel(context, file.timestamp.toLong())}",
+        leading = Leading.Thumbnail { FilePreview(client, body, hidden) },
+        trailing = Trailing.Control { DrawnButton(Drawing.Chat, t("Show in conversation"), onClick = onJump) },
+        onClickLabel = if (file.lookedAt) t("Look at it by itself") else t("Save"),
+        onClick = onOpen,
+    )
 }
 
 /**

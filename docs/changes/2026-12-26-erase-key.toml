@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "The emoji panel has a key to erase what stands before the cursor."
+nl = "Het emojipaneel heeft een toets om te wissen wat vóór de cursor staat."
+es = "El panel de emojis tiene una tecla para borrar lo que hay antes del cursor."

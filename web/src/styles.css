@@ -1160,13 +1160,12 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 .dialog-actions.staying { position: sticky; bottom: 0; z-index: 1; margin: 0 calc(-1 * var(--space-xl)) calc(-1 * var(--space-xl)); padding: var(--space-m) var(--space-xl) var(--space-xl); border-top: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-high); }
 dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 /* The files sent into the room: rows of two lines with a small picture, or a drawing of what
-   it is on a ground of its own (ListRow.tsx); under the words, the way to its message. */
+   it is on a ground of its own (ListRow.tsx); at its end, the way to its message. */
 .room-files { list-style: none; padding: 0; display: grid; }
 .list-row-thumbnail > .room-file-thumb { display: grid; place-items: center; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); }
 .room-file-thumb > img { width: 100%; height: 100%; object-fit: cover; }
-.room-files .list-row-under { justify-items: start; }
-/* (Its words in line with the row's, its ground around them.) */
-.room-files .list-row-under > button.link { margin-inline-start: calc(-1 * var(--space-m)); }
+.room-file-row { display: flex; align-items: center; min-width: 0; padding-inline-end: var(--space-xs); }
+.room-file-row > .list-row { flex: 1; min-width: 0; }
 /* All of them, or the pictures and videos alone: those in squares, a new row of them under
    each month, and a row that is not full with its squares as large as the others. */
 .tabs.files-tabs { margin-bottom: 0; }
@@ -2080,11 +2079,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-hit::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; }
 /* What stands under a row of two lines, in line with its words: why someone asks to join,
    and the answers to it; under a compact row (`compact`), in line with its words too: what
-   can be done about a room left; under a row with a thumbnail (`thumbnail`): the way to a
-   file's message. */
+   can be done about a room left. */
 .list-row-under { display: grid; gap: var(--space-xs); padding: 0 var(--space-l) var(--space-s) calc(2 * var(--space-l) + var(--row-picture)); }
 .list-row-under.compact { --row-picture: 2.25rem; }
-.list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
 /* Keep the primary answers together. Where the four do not fit, report and ignore

@@ -99,10 +99,13 @@ fun AttachPanel(
 ) {
     val part = Built.photos.rememberPart(canAttach)
     val photos = canAttach && part.fills
-    val sheet = rememberModalBottomSheetState()
+    // (On a low window all of it at once, with the strip: there is no room for the grid.)
+    val low = lowWindow()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = low)
     // With photos the panel reaches to the top of the screen: it opens half way, the strip
     // and the buttons in sight, and drawn up the strip is a grid.
-    val grid = photos && sheet.targetValue == SheetValue.Expanded
+    val high = photos && !low
+    val grid = high && sheet.targetValue == SheetValue.Expanded
     // Allowed while it was open, it was as high as it needed: back to half way.
     LaunchedEffect(photos) {
         if (photos && sheet.currentValue == SheetValue.Expanded && sheet.hasPartiallyExpandedState) {
@@ -119,7 +122,7 @@ fun AttachPanel(
         modifier = Modifier.semantics { paneTitle = t("Attach") }.testTag("attach-panel"),
     ) {
         Column(
-            (if (photos) Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState()))
+            (if (high) Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState()))
                 .fillMaxWidth()
                 .padding(bottom = Space.l),
         ) {
@@ -169,13 +172,14 @@ fun AttachPanel(
                 Spacer(Modifier.height(Space.l))
             }
             RoundButtons(canAttach, formatting, onDismiss, onGallery, onCamera, onVideo, onFile, onPoll, onLocation, onFormatting)
-            if (photos && !grid) Spacer(Modifier.weight(1f))
+            if (high && !grid) Spacer(Modifier.weight(1f))
         }
     }
 }
 
 /**
- * The round buttons, four to a row, in the order of the spec; only Formatting when editing. At
+ * The round buttons, four to a row, in the order of the spec; only Formatting when editing. In
+ * one row where the panel is wide enough (a tablet, a device held sideways). At
  * an accessibility size of text (LargeText.kt) as many to a row as fit with their names whole,
  * and at least two, each then at most half of it: a quarter of the width broke their names
  * ("Formatt", "ing", "Galler", "y" at 2.0). As the web's panel has it.
@@ -230,7 +234,11 @@ internal fun ColumnScope.RoundButtons(
         }
     }
     if (!largeText) {
-        rows(PER_ROW)
+        // (All in one row where the panel is as wide as a sheet gets.)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val oneRow = all.size > PER_ROW && maxWidth >= ROUND_WIDE * all.size
+            Column { rows(if (oneRow) all.size else PER_ROW) }
+        }
         return
     }
     // At an accessibility size: as many to a row as the widest of their names, with the room
@@ -249,6 +257,9 @@ internal fun ColumnScope.RoundButtons(
 }
 
 private const val PER_ROW = 4
+
+/** What a round button with its name takes at least, where all of them stand in one row. */
+private val ROUND_WIDE = 88.dp
 
 /**
  * One round button: its drawing on a tonal circle, its name under it, the two one thing to

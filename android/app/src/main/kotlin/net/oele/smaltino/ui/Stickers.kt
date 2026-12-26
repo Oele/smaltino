@@ -133,6 +133,8 @@ fun Picker(
     onlyEmoji: Boolean,
     /** An emoji was picked: it goes into what is being written, and the picker stays. */
     onEmoji: (String) -> Unit,
+    /** What stands before the cursor in it goes, a character at a time: the keyboard is not there for that. */
+    onErase: () -> Unit,
     /** A sticker or a GIF was chosen: the caller's to lay ready and send. */
     onSticker: (PackImage) -> Unit,
     onGif: (Attachment) -> Unit,
@@ -279,7 +281,7 @@ fun Picker(
             }
             if (tab == PickerTab.EMOJI) {
                 Spacer(Modifier.height(Space.s))
-                EmojiBody(onEmoji, CustomEmoji(client, roomId, onAddingEmoji) { image -> onEmoji(":${image.name}:") })
+                EmojiBody(onEmoji, CustomEmoji(client, roomId, onAddingEmoji) { image -> onEmoji(":${image.name}:") }, onErase = onErase)
                 return@Column
             }
             if (tab == PickerTab.GIFS) {

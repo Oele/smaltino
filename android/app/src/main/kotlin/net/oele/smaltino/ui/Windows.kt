@@ -127,7 +127,17 @@ fun FullScreenDialog(
 }
 
 /**
- * Short sheets fit their contents. Taller ones open halfway, with Material's handle
+ * How a sheet comes up: halfway where it is higher than that, to be drawn up from there. All the
+ * way where the window is low, as half of it shows little more than the sheet's handle (a
+ * device held sideways), and where it is wide enough for two panes: a sheet leaves enough of
+ * those in sight beside it, and a mouse draws nothing up.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberSheetState(): SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = lowWindow() || wideWindow())
+
+/**
+ * Short sheets fit their contents. Taller ones open halfway ([rememberSheetState]), with Material's handle
  * to expand or collapse them. Keep the pane title on the moving content so its
  * accessibility bounds follow the sheet when dragged.
  *
@@ -147,7 +157,7 @@ fun FullScreenDialog(
 fun ModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberModalBottomSheetState(),
+    sheetState: SheetState = rememberSheetState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (appLocked()) return

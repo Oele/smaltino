@@ -372,11 +372,19 @@ fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String
  * which goes to it, and marks the group being looked at. A search in their names shows only
  * what it finds. Those picked most often are [user]'s account's (the account of [custom]'s
  * room, unless said otherwise), and what is picked counts for it. In a sheet ([inSheet]), each
- * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]).
+ * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]). Where it stands
+ * in the keyboard's place, a key beside the search takes away what is before the cursor
+ * ([onErase]), as the keyboard's does.
  */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), inSheet: Boolean = false) {
+fun ColumnScope.EmojiBody(
+    onPick: (String) -> Unit,
+    custom: CustomEmoji? = null,
+    user: String? = custom?.client?.userId(),
+    inSheet: Boolean = false,
+    onErase: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val groups by produceState<List<EmojiGroup>?>(null) { value = Emojis.groups(context) }
@@ -448,6 +456,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 modifier = Modifier.testTag("add-emoji"),
             )
         }
+        if (onErase != null) DrawnButton(Drawing.Backspace, t("Erase"), onClick = onErase, modifier = Modifier.testTag("erase"))
     }
     if (custom != null) {
         if (adding) {
