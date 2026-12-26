@@ -23801,7 +23801,10 @@ test("reloading a short timeline shows when earlier messages are on their way", 
 
   const page = await openPage(browser, undefined, { timezoneId: "Europe/Amsterdam" });
   // The reload can cross midnight. Keep today on the day the server stamped the latest note.
-  const note = (await rawEvents(token, room)).find(({ content }) => content.body === recent);
+  // (A busy server lists an event a moment after it took it.)
+  const latestNote = async () => (await rawEvents(token, room)).find(({ content }) => content.body === recent);
+  await expect.poll(async () => (await latestNote()) !== undefined, { message: "the latest note, listed by the server" }).toBe(true);
+  const note = await latestNote();
   if (!note || !("origin_server_ts" in note) || typeof note.origin_server_ts !== "number") throw new Error("Missing timestamp for the latest note");
   await page.clock.setFixedTime(note.origin_server_ts);
   // Yesterday at noon and today at local midnight are on the same UTC day.
