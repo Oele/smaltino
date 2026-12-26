@@ -50,15 +50,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.oele.smaltino.BringingListener
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.Stopper
 import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.Bringing
 import net.oele.smaltino.core.Brought
 import net.oele.smaltino.core.ServerEmoji
 import net.oele.smaltino.core.ServerEmojiList
 import net.oele.smaltino.core.SignalPack
+import net.oele.smaltino.onMain
 import net.oele.smaltino.t
 
 // Pictures of other services made a pack here: the emoji of a Mastodon server, and a sticker
@@ -73,29 +78,62 @@ private const val TAKEN_AT_MOST = 1000
 /** How long a pack's name may be (the core's `NAME_CHARS`). */
 private const val PACK_NAME_LIMIT = 80
 
-/** Asking and bringing, one thing at a time, and what went wrong with the last. */
+/**
+ * Asking and bringing, one thing at a time, how far the bringing is, and what went wrong with
+ * the last. It goes on for as long as the dialog is there: whoever leaves it ends it (the
+ * core's work with it: the bindings drop a call whose coroutine is cancelled), and nothing was
+ * written then; but not once every picture is there, while the pack itself is [writing].
+ */
 private class Asking(private val scope: CoroutineScope) {
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
         private set
+    var progress by mutableStateOf<Bringing?>(null)
+        private set
+    val writing get() = busy && progress?.let { it.done == it.all } == true
 
-    fun attempt(what: suspend () -> Unit) {
+    private var going: Job? = null
+
+    /** Which attempt it is: one that was left says nothing any more. */
+    private var turn = 0
+
+    fun attempt(what: suspend (BringingListener) -> Unit) {
         if (busy) return
+        over()
         busy = true
-        problem = null
-        scope.launch {
+        val mine = turn
+        val told = object : BringingListener {
+            override fun onProgress(progress: Bringing) = onMain { if (turn == mine) this@Asking.progress = progress }
+        }
+        going = scope.launch {
             val failed = try {
-                what()
+                what(told)
                 null
             } catch (e: ClientException) {
                 errorWords(e)
             }
             backOnMain {
-                problem = failed
-                busy = false
+                if (turn == mine) {
+                    over()
+                    problem = failed
+                }
             }
         }
+    }
+
+    /** Ends what goes on, and forgets what went wrong. */
+    fun stop() {
+        going?.cancel()
+        over()
+    }
+
+    private fun over() {
+        turn++
+        going = null
+        busy = false
+        progress = null
+        problem = null
     }
 
     fun forget() {
@@ -262,7 +300,7 @@ private fun ShowOutside(
     ready: Boolean,
     target: Target,
     asking: Asking,
-    adding: String,
+    adding: (Bringing?) -> String,
     onAnother: () -> Unit,
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
@@ -270,7 +308,7 @@ private fun ShowOutside(
     content: LazyGridScope.() -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = { if (!asking.busy) onDismiss() },
+        onDismissRequest = { if (!asking.writing) onDismiss() },
         title = { Text(title) },
         text = {
             LazyVerticalGrid(
@@ -291,11 +329,11 @@ private fun ShowOutside(
         confirmButton = {
             // (Beside the button, in sight wherever the grid stands.)
             Column(horizontalAlignment = Alignment.End) {
-                if (asking.busy) LoadingInline(words = adding)
+                if (asking.busy) LoadingInline(Modifier.testTag("outside-adding"), words = adding(asking.progress))
                 asking.problem?.let { ErrorText(it, urgent = true) }
                 FlowRow(horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onAnother, enabled = !asking.busy, modifier = Modifier.testTag("outside-another")) { Text(another) }
-                    TextButton(onClick = onDismiss, enabled = !asking.busy) { Text(t("Cancel")) }
+                    TextButton(onClick = onAnother, enabled = !asking.writing, modifier = Modifier.testTag("outside-another")) { Text(another) }
+                    TextButton(onClick = onDismiss, enabled = !asking.writing, modifier = Modifier.testTag("outside-cancel")) { Text(t("Cancel")) }
                     TextButton(
                         onClick = onAdd,
                         enabled = ready && target.ready && !asking.busy,
@@ -353,8 +391,8 @@ internal fun ServerEmojiDialog(client: Client, roomId: String, onAdded: () -> Un
         seen,
         asking,
         onAnother = {
+            asking.stop()
             list = null
-            asking.forget()
         },
         onAdded = onAdded,
         onDismiss = onDismiss,
@@ -398,7 +436,9 @@ private fun ChooseServerEmoji(
         ready = chosen.isNotEmpty() && !tooMany,
         target = target,
         asking = asking,
-        adding = t("Importing emoji…"),
+        adding = { now ->
+            if (now == null) t("Importing emoji…") else t("Importing emoji, {n} of {total}…", "n" to now.done, "total" to now.all)
+        },
         under = if (list.cut) t("The server has more emoji than fit here.") else null,
         onAnother = onAnother,
         onAdd = {
@@ -406,8 +446,8 @@ private fun ChooseServerEmoji(
             val emoji = list.groups.flatMap { it.emoji }.filter { it.url in chosen }.distinctBy { it.url }
             val room = if (target.inRoom) roomId else null
             val name = target.title
-            asking.attempt {
-                val done = client.bringServerEmoji(room, name, list.server, emoji)
+            asking.attempt { told ->
+                val done = client.bringServerEmoji(room, name, list.server, emoji, told, Stopper())
                 backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
@@ -526,16 +566,18 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
         ready = true,
         target = target,
         asking = asking,
-        adding = t("Importing stickers…"),
+        adding = { now ->
+            if (now == null) t("Importing stickers…") else t("Importing stickers, {n} of {total}…", "n" to now.done, "total" to now.all)
+        },
         onAnother = {
+            asking.stop()
             pack = null
-            asking.forget()
         },
         onAdd = {
             val room = if (target.inRoom) roomId else null
             val called = target.title
-            asking.attempt {
-                val done = client.bringSignalPack(room, called, from)
+            asking.attempt { told ->
+                val done = client.bringSignalPack(room, called, from, told, Stopper())
                 backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
