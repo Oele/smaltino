@@ -259,6 +259,9 @@ final class RoomsLookTests: RoomListTest {
         expandSection("Low priority")
         row(app.buttons["room Old news"], high: 72, "a room put aside")
         row(app.buttons["room Notes"], high: 72, "a room of her own, read")
+        // Its time where one with a badge under it stands: on the line of the name.
+        settle()
+        ends(band(app.buttons["room Notes"], 0.25...0.42), at: width - 16, "the time of a room read")
         for _ in 0..<4 where !away.exists || !away.isHittable { app.swipeUp() }
         let studio = element("left-room Old studio")
         tap(away, until: app.buttons["forget Old studio"], "the rooms left")
