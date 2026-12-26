@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 
 /*
  * The choices (design step 8, the same set as the web's Choices.tsx; iOS keeps its system's
@@ -193,7 +194,11 @@ fun <T> Segmented(
         }
         return
     }
-    val high = if (wrapLabels) with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() * 2 } else 0.dp
+    // Two lines, as high as Compose makes them: a line grows with its letters (Android makes
+    // larger letters grow less, and would have a height of 20.sp by itself grow less still), and
+    // in whole pixels. So that a label on one line stands in as high a segment as one on two.
+    val style = MaterialTheme.typography.labelLarge
+    val high = if (wrapLabels) with(LocalDensity.current) { ceil(style.fontSize.toPx() * (style.lineHeight.value / style.fontSize.value)).toDp() * 2 } else 0.dp
     SingleChoiceSegmentedButtonRow(
         modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
