@@ -11810,3 +11810,81 @@ async fn a_poll_is_not_changed_while_the_server_cannot_say_who_voted() {
         .await;
     assert_eq!(questions.len(), 1, "{questions:#?}");
 }
+
+/// A server that will not make so many link previews at once says nothing of the page: the link is
+/// asked about again the next time it is shown, and its preview is there then. One that has no
+/// preview is not asked about again meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_preview_refused_as_too_many_at_once_is_asked_for_again() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("manylinks{}", common::run());
+    register(&lab, &name, "links-secret-1").await;
+    let (reader, _reader_sub, _reader_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "links-secret-1").await;
+    let room = reader
+        .create_room(Some("Links"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("see here").await.unwrap();
+    wait_for(&mut items, "the room, as the server has it", |items| {
+        is_sent(items, "see here")
+    })
+    .await;
+
+    let about_links = json!({ "method": "GET", "path": "/preview_url" });
+    let refusing = proxy
+        .add(&with(
+            &about_links,
+            json!({
+                "action": "answer", "status": 429,
+                "json": { "errcode": "M_LIMIT_EXCEEDED", "error": "Too many", "retry_after_ms": 50 },
+            }),
+        ))
+        .await;
+    let text = "https://glass.example.org/";
+    let preview = reader.link_preview(&room, text, None, false).await.unwrap();
+    assert_eq!(preview, None);
+    let refused = proxy.log_settled(&about_links).await;
+    assert!(
+        !refused.is_empty() && refused.iter().all(|p| p.status == Some(429)),
+        "{refused:#?}"
+    );
+    proxy.remove(refusing).await;
+
+    let answering = proxy
+        .add(&with(
+            &about_links,
+            json!({ "action": "answer", "json": { "og:title": "Glass" } }),
+        ))
+        .await;
+    let preview = reader.link_preview(&room, text, None, false).await.unwrap();
+    assert_eq!(
+        preview.and_then(|preview| preview.title).as_deref(),
+        Some("Glass")
+    );
+    proxy.remove(answering).await;
+
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    proxy
+        .add(&with(
+            &about_links,
+            json!({
+                "action": "answer", "status": 404,
+                "json": { "errcode": "M_NOT_FOUND", "error": "No such page" },
+            }),
+        ))
+        .await;
+    for _ in 0..2 {
+        let text = "https://kiln.example.net/";
+        let preview = reader.link_preview(&room, text, None, false).await.unwrap();
+        assert_eq!(preview, None);
+    }
+    let asked = proxy
+        .log_settled(&with(&about_links, json!({ "since": since })))
+        .await;
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+}
