@@ -15,7 +15,10 @@ use std::{collections::HashMap, time::Duration};
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
-        api::client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+        api::{
+            client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+            error::ErrorKind,
+        },
         html::{Html, NodeRef},
         time::Instant,
     },
@@ -411,7 +414,11 @@ impl App {
                 .and_then(|data| serde_json::from_str::<Value>(data.get()).ok())
                 .and_then(|preview| read(&url, &preview)),
             // The server's "no" (it could not fetch the page, or does not make previews)
-            // is an answer; a request that never got one is tried again next time.
+            // is an answer; a request that never got one is tried again next time. So is one
+            // refused as too many at once, which says nothing of the page.
+            Err(e) if matches!(e.client_api_error_kind(), Some(ErrorKind::LimitExceeded(_))) => {
+                return Ok(None);
+            }
             Err(e) if e.as_client_api_error().is_some() => None,
             Err(_) => return Ok(None),
         };
