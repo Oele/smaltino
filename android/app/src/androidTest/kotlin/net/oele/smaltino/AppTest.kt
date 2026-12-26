@@ -429,21 +429,14 @@ abstract class AppTest {
     }
 
     /**
-     * Touches "Sign out" on the account's profile, which is open. Where signing out would cost
-     * encrypted messages that is asked first, and answered with signing out all the same.
+     * Touches "Sign out" on the account's profile, which is open. It is always asked first, and
+     * answered with signing out, also where that costs encrypted messages.
      */
     protected fun signOutHere() {
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
         val answer = hasTestTag("sign-out-anyway") or hasTestTag("sign-out-confirm")
-        // The question comes, or signing out goes ahead without it (the button says so, or
-        // the account's screen is gone already).
-        waitUntil("the question, or signing out") {
-            app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out") and hasText(t("Signing out…")))
-                    .fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out")).fetchSemanticsNodes().isEmpty()
-        }
-        if (app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty()) app.onNode(answer).performClick()
+        waitFor("the question", answer)
+        app.onNode(answer).performClick()
     }
 
     /** Goes to one of the tabs of the account's screen: profile, settings, security or devices. */

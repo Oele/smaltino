@@ -1282,6 +1282,7 @@
   "This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.": "Dit is het enige apparaat van je account, en er is geen herstelsleutel. Meld je je af, dan ben je je versleutelde berichten voorgoed kwijt: geen apparaat kan ze nog lezen.",
   "Sign out anyway": "Toch afmelden",
   "Sign out?": "Afmelden?",
+  "You are signing out of {account} on this device.": "Je meldt je op dit apparaat af van {account}.",
   "There is no recovery key, so your encrypted messages stay readable on your other devices only.": "Er is geen herstelsleutel, dus je versleutelde berichten blijven alleen leesbaar op je andere apparaten.",
   "Do you have your recovery key?": "Heb je je herstelsleutel?",
   "You need it to read your encrypted messages when you sign in again.": "Je hebt hem nodig om je versleutelde berichten te lezen als je je weer aanmeldt.",

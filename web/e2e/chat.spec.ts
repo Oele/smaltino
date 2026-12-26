@@ -2168,6 +2168,40 @@ async function themedShots(page: Page, name: string) {
   }, was);
 }
 
+// Signing out is always asked first, also where nothing can be lost: a short question with the
+// account's name. "Cancel" and Escape keep the session, "Sign out" signs out.
+test("signing out is asked first where nothing can be lost", async ({ browser }) => {
+  const nell = await register(`nell${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, nell);
+  await expect(page.getByText("No conversations yet.")).toBeVisible();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  await signOut.click();
+  const asked = page.getByRole("alertdialog", { name: "Sign out?" });
+  await expect(asked.locator("p")).toHaveText([`You are signing out of ${nell.userId} on this device.`]);
+  const answers = asked.locator(".dialog-actions").getByRole("button");
+  await expect(answers).toHaveText(["Cancel", "Sign out"]);
+  await expect(answers.last()).not.toHaveClass(/danger/);
+  await themedShots(page, "signout-nothing-lost");
+  await answers.first().click();
+  await expect(asked).toHaveCount(0);
+  await signOut.click();
+  await expect(asked).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(asked).toHaveCount(0);
+  // Kept, also over a reload.
+  await page.reload();
+  await expect(page.getByText("No conversations yet.")).toBeVisible({ timeout: 30_000 });
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await signOut.click();
+  await answers.last().click();
+  await expect(page.getByLabel("Password")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => localDatabases(page)).toEqual([]);
+});
+
 // Signing out asks first what it would cost, as Element does. The account's only device
 // without recovery: the messages are lost for good, unless recovery is set up first, which
 // leads back to the question. With a recovery key: whether the user has it, which is
@@ -2589,15 +2623,13 @@ test("a fresh device keeps rooms closed until an explicit choice and remembers t
   await expect(title).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Verify", exact: true })).toBeVisible();
 
-  // And signed out from there, the form is back. (Asked first, or not: whether the device has
-  // heard of the encrypted room by then.)
+  // And signed out from there, the form is back. (What is asked first depends on whether the
+  // device has heard of the encrypted room by then.)
   const another = await openPage(browser);
   await signInToConfirm(another, user);
   await another.getByRole("button", { name: "Sign out" }).click();
   const password = another.getByLabel("Password");
-  const sure = another.getByRole("alertdialog", { name: "Sign out?" }).getByRole("button", { name: "Sign out" });
-  await expect(password.or(sure)).toBeVisible({ timeout: 30_000 });
-  if (await sure.isVisible()) await sure.click();
+  await another.getByRole("alertdialog", { name: "Sign out?" }).getByRole("button", { name: "Sign out" }).click();
   await expect(password).toBeVisible({ timeout: 30_000 });
   await expect(another.locator(".chat")).toHaveCount(0);
 });

@@ -1282,6 +1282,7 @@
   "This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.": "Este es el único dispositivo de tu cuenta, y no hay clave de recuperación. Si cierras sesión, perderás tus mensajes cifrados para siempre: ningún dispositivo podrá volver a leerlos.",
   "Sign out anyway": "Cerrar sesión de todos modos",
   "Sign out?": "¿Cerrar sesión?",
+  "You are signing out of {account} on this device.": "Vas a cerrar la sesión de {account} en este dispositivo.",
   "There is no recovery key, so your encrypted messages stay readable on your other devices only.": "No hay clave de recuperación, así que tus mensajes cifrados solo seguirán siendo legibles en tus otros dispositivos.",
   "Do you have your recovery key?": "¿Tienes tu clave de recuperación?",
   "You need it to read your encrypted messages when you sign in again.": "La necesitas para leer tus mensajes cifrados cuando vuelvas a iniciar sesión.",

@@ -180,8 +180,8 @@ fun AccountScreen(
     var newKey by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val attempt = remember(scope) { Attempt(scope) }
-    // Signing out asks first what it would cost, and goes ahead at once when nothing would
-    // be lost. Recovery set up from that question brings it back once the key is saved.
+    // Signing out is always asked first, with what it would cost where messages can be lost.
+    // Recovery set up from that question brings it back once the key is saved.
     var weighing by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf<SignOutRisk?>(null) }
@@ -200,12 +200,11 @@ fun AccountScreen(
     fun askToSignOut() {
         weighing = true
         attempt {
-            val risk = try {
+            question = try {
                 client.signOutRisk()
             } finally {
                 weighing = false
             }
-            if (risk == SignOutRisk.NOTHING_ENCRYPTED) signOut() else question = risk
         }
     }
 
@@ -2438,11 +2437,26 @@ private fun NewKey(key: String, onSaved: () -> Unit) {
 }
 
 /**
- * What signing out would cost, asked before it, as Element and Element X ask (and the web
- * and iOS, in the same words): on the account's only device without recovery, that the
- * encrypted messages are lost for good; with another device left, that they stay readable
- * there only; with recovery, whether the user has the key, which can be checked here
- * without leaving.
+ * What is asked before signing out, its title and its words: where nothing can be lost, only
+ * whether to, with the account's name; where messages can be, what it would cost, as Element and
+ * Element X ask (and the web and iOS, in the same words). On the account's only device without
+ * recovery, that the encrypted messages are lost for good; with another device left, that they
+ * stay readable there only; with recovery, whether the user has the key.
+ */
+internal fun signOutWords(client: Client, risk: SignOutRisk): Pair<String, String> = when (risk) {
+    SignOutRisk.LAST_DEVICE -> t("Sign out without recovery?") to
+        t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
+    SignOutRisk.OTHER_DEVICES -> t("Sign out?") to
+        t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
+    SignOutRisk.KEY_NEEDED -> t("Do you have your recovery key?") to
+        t("You need it to read your encrypted messages when you sign in again.")
+    SignOutRisk.NOTHING_ENCRYPTED -> t("Sign out?") to
+        t("You are signing out of {account} on this device.", "account" to client.userId())
+}
+
+/**
+ * Asked before signing out, always (chosen on 26 December 2026) and once: [signOutWords]. Whether
+ * the user has their recovery key can be checked here without leaving.
  */
 @Composable
 internal fun SignOutQuestion(
@@ -2476,13 +2490,7 @@ internal fun SignOutQuestion(
             }
         }
     }
-    val (title, text) = when (risk) {
-        SignOutRisk.LAST_DEVICE -> t("Sign out without recovery?") to
-            t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
-        SignOutRisk.OTHER_DEVICES -> t("Sign out?") to
-            t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
-        else -> t("Do you have your recovery key?") to t("You need it to read your encrypted messages when you sign in again.")
-    }
+    val (title, text) = signOutWords(client, risk)
     AlertDialog(
         onDismissRequest = onCancel,
         modifier = Modifier.testTag("sign-out-question"),

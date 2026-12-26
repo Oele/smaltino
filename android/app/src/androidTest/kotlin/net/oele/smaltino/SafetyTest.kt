@@ -84,15 +84,18 @@ class SafetyTest : AppTest() {
         assertTrue("the rules not asked again", none("community-rules"))
     }
 
-    /** Google Play's build, not agreed to: the way back is signing out, to the form. */
+    /** Google Play's build, not agreed to: the way back is signing out, asked first, to the form. */
     @Test
     fun theCommunityRulesCanBeLeftBySigningOut() {
         assumeTrue("only Google Play's build asks for the community rules", storeBuild)
         val name = "bea$run"
-        register(name, "bea-secret-1", agreed = false)
+        val bea = register(name, "bea-secret-1", agreed = false)
         signIn(name, "bea-secret-1")
         waitFor("the community rules", hasTestTag("community-rules"))
         app.onNodeWithTag("rules-sign-out").performClick()
+        waitFor("the question", hasTestTag("rules-sign-out-question"))
+        waitFor("of which account", hasText(t("You are signing out of {account} on this device.", "account" to bea)))
+        app.onNodeWithTag("rules-sign-out-confirm").performClick()
         waitFor("the sign-in form", hasTestTag("server"))
         assertTrue("no rooms", none("me"))
     }

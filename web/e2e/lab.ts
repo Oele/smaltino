@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 // Direct Matrix API calls against the lab homeserver, for arranging test situations that
 // the app itself cannot create yet.
 
@@ -326,29 +326,14 @@ export async function startNew(page: Page, what: "Chat with someone" | "New room
 }
 
 /**
- * Signs out at the foot of the account's profile, where Android has it too. Where signing
- * out would cost encrypted messages that is asked first, and answered with signing out all
- * the same.
+ * Signs out at the foot of the account's profile, where Android has it too. It is always asked
+ * first, and answered with signing out, also where that costs encrypted messages.
  */
 export async function signOut(page: Page): Promise<void> {
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("tab", { name: "Profile" }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
-  const answer = page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ });
-  const account = page.getByRole("dialog", { name: "Account" });
-  // The question comes, or the page goes on without it (and is loaded again, signed out).
-  await expect
-    .poll(
-      async () => {
-        if (await answer.isVisible().catch(() => false)) {
-          await answer.click();
-          return true;
-        }
-        return (await account.count().catch(() => 1)) === 0;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
+  await page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ }).click();
 }
 
 /**

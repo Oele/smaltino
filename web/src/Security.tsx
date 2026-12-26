@@ -765,9 +765,9 @@ export function SecurityDialog({
   const [newKey, setNewKey] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
-  // Signing out asks first what it would cost, and goes ahead at once when nothing would
-  // be lost. Recovery set up from that question brings it back once the key is saved.
-  const [question, setQuestion] = useState<Exclude<SignOutRisk, "nothing_encrypted">>();
+  // Signing out is always asked first, with what it would cost where messages can be lost.
+  // Recovery set up from that question brings it back once the key is saved.
+  const [question, setQuestion] = useState<SignOutRisk>();
   const [weighing, setWeighing] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
 
@@ -775,9 +775,7 @@ export function SecurityDialog({
     setWeighing(true);
     setProblem(undefined);
     try {
-      const risk = await client.signOutRisk();
-      if (risk === "nothing_encrypted") onSignOut();
-      else setQuestion(risk);
+      setQuestion(await client.signOutRisk());
     } catch (e) {
       setProblem(errorWords(e));
     } finally {
@@ -2481,11 +2479,12 @@ function NewKey({ recoveryKey, onSaved }: { recoveryKey: string; onSaved: () => 
 }
 
 /**
- * What signing out would cost, asked before it, as Element and Element X ask (the same on
- * Android and iOS): on the account's only device without recovery, that the encrypted
- * messages are lost for good; with another device left, that they stay readable there
- * only; with recovery, whether the user has the key, which can be checked here without
- * leaving.
+ * Asked before signing out, always (chosen on 26 December 2026; the same on Android and iOS), and
+ * once. Where nothing can be lost, only whether to, with the account's name; where messages can
+ * be, what it would cost, as Element and Element X ask: on the account's only device without
+ * recovery, that the encrypted messages are lost for good; with another device left, that they
+ * stay readable there only; with recovery, whether the user has the key, which can be checked
+ * here without leaving.
  */
 export function SignOutQuestion({
   client,
@@ -2495,7 +2494,7 @@ export function SignOutQuestion({
   onCancel,
 }: {
   client: Client;
-  risk: Exclude<SignOutRisk, "nothing_encrypted">;
+  risk: SignOutRisk;
   onSignOut: () => void;
   /** Sets up recovery first; left out where that cannot be done (the step after signing in). */
   onSetUpRecovery?: () => void;
@@ -2539,6 +2538,7 @@ export function SignOutQuestion({
       t("There is no recovery key, so your encrypted messages stay readable on your other devices only."),
     ],
     key_needed: [t("Do you have your recovery key?"), t("You need it to read your encrypted messages when you sign in again.")],
+    nothing_encrypted: [t("Sign out?"), t("You are signing out of {account} on this device.", { account: client.userId })],
   }[risk] as [string, string];
   const signOut = (
     <button type="button" className={risk === "last_device" ? "link danger" : "link"} disabled={leaving} onClick={leave}>
