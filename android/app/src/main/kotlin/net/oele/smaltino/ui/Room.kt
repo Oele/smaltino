@@ -115,6 +115,7 @@ import androidx.compose.foundation.ScrollState
 import kotlin.math.roundToInt
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.compositionLocalOf
@@ -741,7 +742,9 @@ fun RoomScreen(
         // What the room keeps pinned: a touch leads to the message, wherever it is. A list to
         // look at, in a sheet as the other lists are ([ListSheet]).
         // (A refusal said over it: [toldOnPins].)
+        // (Its pictures, small, are shown as those in the conversation are.)
         ListSheet(t("Pinned messages"), onDismiss = { showPinned = false }, told = toldOnPins) {
+            CompositionLocalProvider(LocalRoomPublic provides room.isPublic) {
             val kept = pins
             if (kept == null) {
                 LoadingInline(Modifier.padding(bottom = Space.l))
@@ -756,7 +759,7 @@ fun RoomScreen(
                         // from the edge of the screen while the sheet is halfway ([keptFromEdge]).
                         Row(moving(settled).fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
                             val (message, cut) = keptFromEdge(Modifier.weight(1f))
-                            Column(
+                            Row(
                                 message
                                     .clip(RoundedCornerShape(Radius.s))
                                     .then(
@@ -772,7 +775,10 @@ fun RoomScreen(
                                     )
                                     .padding(horizontal = Space.s, vertical = Space.s)
                                     .testTag("pinned-message"),
+                                horizontalArrangement = Arrangement.spacedBy(Space.m),
                             ) {
+                                pinned.picture?.let { SmallPicture(client, it) }
+                                Column {
                                 // As it reads now, marked beside its sender when it was corrected,
                                 // as in the conversation (where a long one is cut short, the mark stays).
                                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -791,6 +797,14 @@ fun RoomScreen(
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                pinned.timestamp?.let {
+                                    Text(
+                                        readAt(LocalContext.current, it.toLong()),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                }
                             }
                             if (kept.mayChange) {
                                 // Kept from the edge of the screen ([keptFromEdge]), and one
@@ -805,6 +819,7 @@ fun RoomScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1530,11 +1545,11 @@ private fun ConversationAt(
                     if (sought != null && at == null && thread == null) onAt(sought)
                     else refuse(t("That message cannot be shown."))
                 },
-                onFile = { file, item ->
-                    if (file.media == MediaKind.IMAGE || file.media == MediaKind.VIDEO) {
-                        viewing = item.id
+                onFile = { file ->
+                    if (file.body.media == MediaKind.IMAGE || file.body.media == MediaKind.VIDEO) {
+                        viewing = file.id
                     } else {
-                        save(file)
+                        save(file.body)
                     }
                 },
                 onProblem = { refuse(it) },
@@ -1549,6 +1564,7 @@ private fun ConversationAt(
                 onReact = { item, key -> react(item, key) },
                 // With answers a vote, without any the end of the poll.
                 onPoll = { item, answers -> ask { if (answers == null) it.endPoll(item.id) else it.vote(item.id, answers) } },
+                pinned = remember(pinning?.pins) { pinning?.pins?.messages.orEmpty().mapTo(HashSet()) { it.eventId } },
                 latestAsked = latestAsked,
                 pickerRoom = pickerRoom,
             )
@@ -1640,13 +1656,17 @@ private fun ConversationAt(
         val rules = LocalPictureRules.current
         val publicRoom = LocalRoomPublic.current
         val entries = remember(items, rules, publicRoom, opened, asked.toMap()) {
-            items.mapNotNull { item ->
-                if (item !is TimelineItem.Event) return@mapNotNull null
-                val media = item.body as? EventBody.Media ?: return@mapNotNull null
-                if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
-                // A request to reveal one picture does not reveal the rest of the room.
-                if (item.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
-                Viewed(item.id, item.eventId, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
+            items.filterIsInstance<TimelineItem.Event>().flatMap { item ->
+                filesOf(item).mapNotNull { file ->
+                    val media = file.body
+                    if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
+                    // A request to reveal one picture does not reveal the rest of the room.
+                    if (file.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
+                    Viewed(
+                        file.id, item.eventId, media, file.title, item.senderName ?: localpart(item.sender), item.timestamp.toLong(),
+                        caption = file.caption, together = item.body is EventBody.Gallery,
+                    )
+                }
             }
         }
         MediaViewer(
@@ -1855,7 +1875,7 @@ private fun Messages(
     /** Called to go to a message that is not among those loaded. */
     onJumpTo: (String) -> Unit,
     onMissing: () -> Unit,
-    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
+    onFile: (OneFile) -> Unit,
     onProblem: (String) -> Unit,
     onPerson: (String) -> Unit,
     /** Called with the message whose actions are asked for, and its links that are in sight ([linksInSight]). */
@@ -1864,6 +1884,8 @@ private fun Messages(
     onUnsent: (TimelineItem.Event, Boolean) -> Unit,
     onReact: (TimelineItem.Event, String) -> Unit,
     onPoll: (TimelineItem.Event, List<String>?) -> Unit,
+    /** What the room keeps pinned, by event ID. */
+    pinned: Set<String>,
     inThread: Boolean,
     /** How many times the box has asked for the latest message, by sending one: each time, the reader is brought to it. */
     latestAsked: Int = 0,
@@ -2176,6 +2198,21 @@ private fun Messages(
     // leads back down. (A part of the room around an older message has its own way back;
     // where the box stands there instead, the button is there all along, and leads to the latest.)
     val away by remember { derivedStateOf { state.firstVisibleItemIndex >= AWAY_FROM_END } }
+    // While they are at the end and the app is in front, they see what comes in: the core is told
+    // so, and draws no line above it as new. A line that was there when they came stays.
+    val lifecycle = LocalLifecycleOwner.current
+    LaunchedEffect(timeline, around, away) {
+        val open = timeline ?: return@LaunchedEffect
+        if (around || away) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            open.watching(true)
+            try {
+                awaitCancellation()
+            } finally {
+                open.watching(false)
+            }
+        }
+    }
     // The day of what is at the top of the view, over the conversation while the reader
     // moves through it, as WhatsApp does: it goes again a moment after they stop, and is not
     // there when that day's own line is at the top. Today's too, as "Today": with nothing over
@@ -2424,6 +2461,7 @@ private fun Messages(
                             older = shown.getOrNull(index + 1),
                             latest = item.id == latestWithServer,
                             found = item.eventId != null && item.eventId == marked,
+                            pinned = item.eventId in pinned && item.body !is EventBody.Redacted,
                             onFile = onFile,
                             onProblem = onProblem,
                             onPerson = onPerson,
@@ -2796,8 +2834,10 @@ private fun EventRow(
     latest: Boolean,
     /** Whether a link, a search or what is pinned has led to this message, and the reader is still there. */
     found: Boolean,
-    /** Called with a picture to look at by itself, or another file to keep, and its message. */
-    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
+    /** Whether the room keeps it pinned. */
+    pinned: Boolean,
+    /** Called with a picture to look at by itself, or another file to keep. */
+    onFile: (OneFile) -> Unit,
     onProblem: (String) -> Unit,
     /** Called with the Matrix ID of someone whose name was touched. */
     onPerson: (String) -> Unit,
@@ -2925,6 +2965,7 @@ private fun EventRow(
         // be and where one would be, with its time on it, as in Element X. With words, an answered or forwarded message, or a highlight, it is on
         // the ground.
         val media = item.body as? EventBody.Media
+        val files = remember(item) { filesOf(item) }
         val seekArea = if (media?.media == MediaKind.AUDIO && !media.voice) remember { SeekArea() } else null
         val bare = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) &&
             ending == Ending.OTHER && item.replyTo == null && item.forwardedFrom == null && !found && !item.highlighted
@@ -2936,6 +2977,7 @@ private fun EventRow(
                 item.shield?.let { ShieldMark(it, colour) }
                 // Shared with the user as they were invited, sent before they came (MSC4268).
                 item.sharedBy?.let { SharedMark(it, colour) }
+                if (pinned) PinMark(colour)
                 if (edited) Text(t("(edited)"), style = small, color = colour)
                 Text(time, style = small, color = colour)
             }
@@ -3047,25 +3089,25 @@ private fun EventRow(
                         .padding(vertical = if (bare) 0.dp else WORDS_DOWN),
                 ) {
                     item.forwardedFrom?.let { Forwarded(it) }
-                    item.replyTo?.let { Quote(it) }
+                    item.replyTo?.let { Quote(client, it) }
                     // Others' pictures and videos as the user wants them shown (PictureRules.kt):
                     // this one when asked; one asked for stays shown.
-                    val (asked, ask) = askedFor(media?.source.orEmpty())
-                    val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
-                        mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
-                    if (waits && media != null) {
-                        OutlinedButton(onClick = ask, colors = waitingColours(), modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
-                            Column {
-                                Text(if (media.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
-                                Text(fileTitle(media, item.words), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    for (file in files) key(file.id) {
+                        val body = file.body
+                        val (asked, ask) = askedFor(body.source)
+                        val waits = (body.media == MediaKind.IMAGE || body.media == MediaKind.VIDEO) && !asked &&
+                            mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
+                        if (waits) {
+                            OutlinedButton(onClick = ask, colors = waitingColours(), modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
+                                Column {
+                                    Text(if (body.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
+                                    Text(file.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                        }
-                    }
-                    media?.takeIf { !waits }?.let {
-                        Attached(
+                        } else Attached(
                             client,
-                            it,
-                            title = fileTitle(it, item.words),
+                            body,
+                            title = file.title,
                             onProblem = onProblem,
                             wide = if (bare) widest + HALO_ACROSS + HALO_END else widest,
                             on = if (bare) stampIn else null,
@@ -3076,7 +3118,7 @@ private fun EventRow(
                             } else {
                                 Modifier
                             },
-                        ) { onFile(it, item) }
+                        ) { onFile(file) }
                     }
                     (item.body as? EventBody.Location)?.takeIf { it.place != null }?.let { PlaceCard(it) }
                     (item.body as? EventBody.LiveLocation)?.let { LiveLocationCard(it, client, own = item.isOwn) }
@@ -3090,7 +3132,7 @@ private fun EventRow(
                         )
                     }
                     if (text.isNotEmpty()) {
-                        val words = formatted(item.body, opened, onPerson)
+                        val words = formatted(item.body, opened, namesRoom = item.namesRoom, onPerson)
                         val laid = remember { arrayOfNulls<TextLayoutResult>(1) }
                         Stamped(ending == Ending.WORDS, stamp, lastLine = { laid[0] }, across = remember(words) { endsInBlock(words) }) {
                             Column {
@@ -3105,7 +3147,7 @@ private fun EventRow(
                                 )
                                 // Also on one's own still on its way, or not sent: what went along
                                 // is theirs to see at once (the core reads it from what is sent).
-                                if (item.body !is EventBody.Media) {
+                                if (item.body !is EventBody.Media && item.body !is EventBody.Gallery) {
                                     LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn, inSight = inSight)
                                 }
                             }
@@ -3321,7 +3363,7 @@ private fun Stamped(
 }
 
 @Composable
-private fun Quote(reply: ReplyPreview) {
+private fun Quote(client: Client, reply: ReplyPreview) {
     val goToMessage = LocalGoToMessage.current
     Row(
         Modifier
@@ -3330,6 +3372,7 @@ private fun Quote(reply: ReplyPreview) {
             .padding(vertical = Space.xxs),
     ) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.onSurfaceVariant))
+        reply.picture?.let { SmallPicture(client, it, Modifier.padding(start = Space.s)) }
         Column(Modifier.padding(start = Space.s)) {
             reply.sender?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
             Text(
@@ -3419,20 +3462,7 @@ private fun Attached(
         return
     }
     if (body.media != MediaKind.IMAGE) {
-        val kind = when (body.media) {
-            MediaKind.VIDEO -> t("Video")
-            MediaKind.AUDIO -> if (body.voice) t("Voice message") else t("Sound")
-            else -> t("File")
-        }
-        val size = body.size?.let { " (${fileSize(it.toLong())})" }.orEmpty()
-        Text(
-            "$kind: ${body.filename}$size",
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .clip(RoundedCornerShape(Radius.s))
-                .clickable(onClickLabel = if (body.media == MediaKind.VIDEO) t("Play") else t("Save"), onClick = onOpen)
-                .padding(vertical = Space.xs),
-        )
+        FileRow(body, onOpen)
         return
     }
     val source = body.thumbnail ?: body.source
@@ -3458,10 +3488,15 @@ private fun Attached(
     val ratio = known ?: came ?: PHOTO
     val high = if (known == null) minOf(wide, PICTURE_TALLEST * PHOTO) / PHOTO else null
     // A wide, shallow one (a screenshot of a line of text) has its time under it rather than
-    // on it, where it would cover the words along its edge (as on the web).
+    // on it, where it would cover the words along its edge; so has a small one, which it would
+    // cover for the most part (as on the web).
     val panoramic = (given ?: came)?.let { it >= PANORAMIC } == true
-    val under = on != null && panoramic
+    val small = given != null && (body.width!!.toInt().dp < SMALL_ACROSS || body.height!!.toInt().dp < SMALL_HIGH)
+    val under = on != null && (panoramic || small)
     val named = t("Picture: {name}", "name" to title)
+    // Drawn no larger than it is, in a place that can be touched.
+    val (broad, tall) = if (given == null) wide to Dp.Infinity else body.width!!.toInt().dp to body.height!!.toInt().dp
+    val fitting = Modifier.sizeIn(maxWidth = broad, maxHeight = tall).fillMaxSize()
     Column(horizontalAlignment = Alignment.End) {
         Pictured(
             ratio,
@@ -3472,11 +3507,12 @@ private fun Attached(
             high = high,
             bare = on != null,
             grow = problem,
+            most = maxOf(broad, PICTURE_LOWEST),
         ) {
             if (playing != null) {
-                Moving(playing, named, Modifier.matchParentSize())
+                Moving(playing, named, Modifier.align(Alignment.Center).then(fitting))
             } else if (shown != null) {
-                Image(shown, contentDescription = named, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize())
+                Image(shown, contentDescription = named, contentScale = ContentScale.Fit, modifier = Modifier.align(Alignment.Center).then(fitting))
             } else if (problem) {
                 Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceVariant))
                 PictureRetry(
@@ -3499,6 +3535,34 @@ private fun Attached(
                     .padding(horizontal = Space.xs)
                     .testTag("time-under-picture"),
             ) { on?.invoke(MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+}
+
+/**
+ * A file: a row with its drawing, its name, and under that its kind and size ("TXT · 20 B"), as
+ * on the web and iOS; a touch keeps it.
+ */
+@Composable
+private fun FileRow(body: EventBody.Media, onOpen: () -> Unit) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(Radius.s))
+            .clickable(onClickLabel = t("Save"), onClick = onOpen)
+            .padding(vertical = Space.xs)
+            .testTag("file-row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(Radius.s)).background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Drawing.File.image, contentDescription = t("File"), tint = muted, modifier = Modifier.size(20.dp)) }
+        Column {
+            Text(body.filename)
+            val about = listOfNotNull(fileKind(body.filename), body.size?.let { fileSize(it.toLong()) })
+            if (about.isNotEmpty()) Text(about.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = muted)
         }
     }
 }
@@ -3527,6 +3591,10 @@ private fun LoadingPicture(modifier: Modifier) {
 /** Width over height from which a picture is a panorama, whose time goes under it: as on the web. */
 private const val PANORAMIC = 3f
 
+/** A picture narrower or lower than this has its time under it: as on the web. */
+private val SMALL_ACROSS = 160.dp
+private val SMALL_HIGH = 80.dp
+
 /** The least height of a picture's place, however wide and shallow the picture: one that can be touched. */
 private val PICTURE_LOWEST = 48.dp
 
@@ -3542,9 +3610,10 @@ private fun shapeOf(width: UInt?, height: UInt?): Float? =
 
 /**
  * The place of a picture or a video in a message: of its [ratio] (width over height), as
- * wide as [wide] unless that would make it taller than [PICTURE_TALLEST], its corners
- * rounded; never lower than [PICTURE_LOWEST] (a panorama is fitted inside). [bare], it
- * stands by itself, as Element X shows one: rounded as a message's ground is, and with [on],
+ * wide as [wide] unless that would make it taller than [PICTURE_TALLEST], and no wider than
+ * [most], where it is a picture that small; its corners rounded; never lower than
+ * [PICTURE_LOWEST] (a panorama is fitted inside). [bare], it stands by itself, as Element X
+ * shows one: rounded as a message's ground is, and with [on],
  * with the message's time in a dark pill in its bottom right corner, drawn by [on] in the
  * colour it is given. With [high], it is that high whatever its shape, and as wide as the
  * shape makes it up to [wide] (what it holds is then fitted inside). With [grow], it is at
@@ -3560,6 +3629,7 @@ private fun Pictured(
     high: Dp? = null,
     bare: Boolean = on != null,
     grow: Boolean = false,
+    most: Dp = wide,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
@@ -3576,7 +3646,7 @@ private fun Pictured(
                         Modifier.width(across).height(high)
                     }
                 } else {
-                    val across = minOf(wide, PICTURE_TALLEST * ratio)
+                    val across = minOf(wide, most, PICTURE_TALLEST * ratio)
                     when {
                         grow -> maxOf(across, minOf(wide, PROBLEM_NARROWEST)).let { w ->
                             Modifier.width(w).heightIn(min = maxOf(PICTURE_LOWEST, minOf(PICTURE_TALLEST, w / ratio)))
@@ -3899,6 +3969,7 @@ private fun draftCard(draft: Draft): Pair<String, String?>? = when (draft) {
  */
 internal fun preview(item: TimelineItem.Event): String = when (val body = item.body) {
     is EventBody.Media -> fileTitle(body, item.words)
+    is EventBody.Gallery -> item.words?.let(::oneLine) ?: body.text.ifEmpty { filesOf(item).joinToString { it.body.filename } }
     is EventBody.Poll -> t("Poll: {question}", "question" to body.question)
     is EventBody.Location -> if (body.place != null) "📍 ${placeTitle(body)}" else messageText(body).first
     is EventBody.LiveLocation -> "📍 " + (body.description ?: t("Live location"))

@@ -246,6 +246,7 @@ class RoomsTest : AppTest() {
         expandSheet()
         app.onNodeWithText(t("Pin")).performScrollTo().performClick()
         waitFor("the pinned ones, in the bar", hasContentDescription(t("1 pinned message")))
+        waitUntil("the mark of it on the message") { app.onAllNodes(hasTestTag("pin-mark"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
         // The room's info has a row for what is pinned, how many before its chevron, as in
         // Element X: it opens the same list, over the conversation.
         app.onNodeWithTag("room-title").performClick()
@@ -260,6 +261,7 @@ class RoomsTest : AppTest() {
         shot("pinned")
         inASheet("the pinned messages", hasTestTag("pinned-list"))
         // (The words of a pinned message, and the mark, are read with it as one.)
+        waitFor("when it was sent", hasTestTag("pinned-message") and hasText(":", substring = true))
         val corrected = hasTestTag("pinned-message") and hasText(t("(edited)"))
         assertTrue("not corrected", app.onAllNodes(corrected).fetchSemanticsNodes().isEmpty())
         // Corrected, it is listed as it reads now, marked as corrected as in the

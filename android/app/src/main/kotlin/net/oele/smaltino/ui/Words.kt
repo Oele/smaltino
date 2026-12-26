@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import android.content.Context
 import android.text.format.DateUtils
 import java.util.Calendar
+import java.util.Locale
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.core.Announcement
@@ -235,6 +236,7 @@ fun messageText(body: EventBody): Pair<String, Boolean> = when (body) {
     // A place that can be shown is drawn by itself (PlaceCard), its words with it.
     is EventBody.Location -> (if (body.place != null) "" else body.description ?: body.text) to false
     is EventBody.Media -> body.text to false
+    is EventBody.Gallery -> body.text to false
     is EventBody.Redacted -> t("Message deleted") to true
     is EventBody.UnableToDecrypt -> t("Waiting for the key to this message…") to true
     // Drawn by itself (with its answers; on a map).
@@ -279,6 +281,30 @@ fun wording(ring: Ring): String {
         else -> t("{name} started a call", "name" to name)
     }
 }
+
+/**
+ * One file of a message, by an ID of its own: what it is called, and what was said under it, or
+ * else under all that were sent with it.
+ */
+class OneFile(val id: String, val body: EventBody.Media, val title: String, val caption: String?)
+
+/**
+ * What a message holds to be looked at, listened to or kept: its one file, or the several that
+ * were sent together (a gallery).
+ */
+fun filesOf(item: TimelineItem.Event): List<OneFile> = when (val body = item.body) {
+    is EventBody.Media -> fileTitle(body, item.words).let { listOf(OneFile(item.id, body, it, it.takeIf { body.text.isNotEmpty() })) }
+    is EventBody.Gallery -> {
+        val together = body.text.ifEmpty { null }?.let { item.words?.let(::oneLine) ?: it }
+        body.files.withIndex().mapNotNull { (at, file) ->
+            (file as? EventBody.Media)?.let { OneFile("${item.id} $at", it, fileTitle(it, null), it.text.ifEmpty { together }) }
+        }
+    }
+    else -> emptyList()
+}
+
+/** The kind of a file, by the end of its name ("PDF"); none where it has no such end. */
+fun fileKind(name: String): String? = Regex("[^.]\\.([A-Za-z0-9]{1,5})$").find(name)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
 
 /** A file's size as people read it. */
 fun fileSize(bytes: Long): String = when {
