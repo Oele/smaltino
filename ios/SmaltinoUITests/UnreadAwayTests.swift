@@ -149,6 +149,7 @@ final class UnreadAwayTests: FurnitureTest {
 
         // Up to where she has read waits at the proxy, this device's alone.
         signIn(Lab(through: proxy), me, "umb-secret-1")
+        expandSection("Invites")
         XCTAssertTrue(app.buttons["accept \(room)"].waitForExistence(timeout: 60), "the invitation")
         let held = try await HeldSends.start(proxy, signedInAs: me, "POST", path: "/receipt/m[.]fully_read/")
         addTeardownBlock { try? await held.release() }
