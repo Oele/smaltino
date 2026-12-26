@@ -1,0 +1,4 @@
+platforms = ["android", "web"]
+en = "A place on the map is dark in dark mode."
+nl = "Een plek op de kaart is donker in de donkere weergave."
+es = "Un lugar en el mapa se ve oscuro en el modo oscuro."
