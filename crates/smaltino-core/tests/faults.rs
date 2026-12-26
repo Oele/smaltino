@@ -7449,7 +7449,7 @@ async fn an_answer_quotes_a_corrected_message_that_this_device_holds_without_ask
     use reqwest::Method;
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let name = format!("rosa{}", common::run());
+    let name = format!("rozemarijn{}", common::run());
     register(&lab, &name, "rosa-secret-1").await;
     let proxy = Proxy::start(&lab);
     let (rosa, _rosa_sub, mut rooms) =
