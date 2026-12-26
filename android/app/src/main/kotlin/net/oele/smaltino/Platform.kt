@@ -12,10 +12,11 @@ object Platform {
     init {
         // The library the generated bindings call into as well; they find it loaded.
         System.loadLibrary("smaltino_ffi")
-        // Servers on plain HTTP elsewhere than on the device: in the debug build, which is
-        // tried against the lab servers, and never in a release build, which takes HTTPS only
-        // (the core's transport.rs). Before the core's first client, as [userAgent] is.
-        allowPlainHttp(BuildConfig.DEBUG)
+        // Servers on plain HTTP elsewhere than on the device, and pictures from one on it: in
+        // the builds that are tried against the lab servers and the tests' own, and never in a
+        // release build, which takes HTTPS only (the core's transport.rs and outside.rs).
+        // Before the core's first client, as [userAgent] is.
+        allowPlainHttp(BuildConfig.TESTED)
     }
 
     /**

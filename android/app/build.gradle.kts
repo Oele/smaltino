@@ -324,9 +324,9 @@ android {
             matchingFallbacks += "release"
             testProguardFiles("minify-tests.pro")
         }
-        // Whether tests run against this build, for the one place where the app lets a test in
-        // that a published build is not to have (Kept.readForTests). Not DEBUG, which the
-        // build type `minified` is not.
+        // Whether tests run against this build, for what a published build is not to have: a
+        // test let in (Kept.readForTests), and servers on plain HTTP (Platform). Not DEBUG,
+        // which the build type `minified` is not.
         configureEach { buildConfigField("boolean", "TESTED", "${name != "release"}") }
     }
 
