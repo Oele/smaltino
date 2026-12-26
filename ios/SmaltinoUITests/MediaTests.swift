@@ -523,7 +523,7 @@ final class MediaTests: AppTest {
                                                info: ["w": 64, "h": 48], to: roomId)
         let videoId = try await kai.sendFile(glazeFilm, named: "glaze.mp4", mime: "video/mp4", as: "m.video",
                                              info: ["w": 64, "h": 48, "duration": 1000], to: roomId)
-        let events = try await kai.events(in: roomId)
+        let events = try await kai.events(in: roomId, with: [pictureId, videoId])
         let pictureSent = try sent(pictureId, events), videoSent = try sent(videoId, events)
 
         signIn(lab, me, "noa-secret-1")
@@ -614,7 +614,7 @@ final class MediaTests: AppTest {
         let videoId = try await kai.sendFile(glazeFilm, named: "glaze.mp4", mime: "video/mp4", as: "m.video",
                                              info: ["w": 64, "h": 48, "duration": 1000], to: roomId)
         try await kai.send("that is all", to: roomId)
-        let events = try await kai.events(in: roomId)
+        let events = try await kai.events(in: roomId, with: [pictureId, videoId])
         let pictureSent = try sent(pictureId, events), videoSent = try sent(videoId, events)
 
         signIn(lab, me, "ivo-secret-1")

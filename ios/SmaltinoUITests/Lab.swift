@@ -238,6 +238,18 @@ struct Someone {
         return answer["chunk"] as? [[String: Any]] ?? []
     }
 
+    /// The same, with `ids` among them: a busy Synapse lists what it has just taken in a little later.
+    func events(in roomId: String, with ids: [String]) async throws -> [[String: Any]] {
+        let until = Date.now + 30
+        while true {
+            let events = try await events(in: roomId)
+            if Set(ids).isSubset(of: events.compactMap { $0["event_id"] as? String }) || Date.now > until {
+                return events
+            }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     private func escaped(_ part: String) -> String {
         part.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
     }
