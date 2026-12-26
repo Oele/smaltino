@@ -15,7 +15,7 @@ to use.
   `:blue_cup_2:` if both names are available. The file names supply the
   suggestions. You can select up to 2,048 files totalling 16 MiB, with up to
   1,000 usable pictures. Each can be a PNG, GIF, JPEG or WebP up to 1 MiB
-  and 1,024 pixels on each side.
+  and 1,024 pixels on each side, or up to 4 MiB and 2,048 pixels if it moves.
 - Choose **Import folder** to include pictures in a folder and its
   subfolders. Smaltino looks for PNG, GIF, JPEG and WebP files, skips
   hidden names and sorts pictures by relative path. The same picture and
@@ -104,11 +104,12 @@ app can show it:
   512 pixels on its longer side. It stands upright, and what is see-through in it
   stays so.
 - A picture that moves is never made to stand still. It is uploaded as it is, up
-  to 4 MB and 2,048 pixels on each side. A larger one is refused. **Save as ZIP**
-  takes no picture over 1 MiB or 1,024 pixels.
+  to 4 MB and 2,048 pixels on each side. A larger one is refused.
 - A photo in HEIC, as an iPhone makes them, becomes a JPEG. On the web only
   Safari can do that.
-- Other kinds, such as SVG, are refused, and Smaltino says which picture it is.
+- Other kinds, such as SVG, are refused, and Smaltino says which picture it is, by
+  the name of its file. An iPhone's photo library gives no names: there it says
+  "This picture".
 
 If you choose several pictures at once and one is refused, the others are added
 all the same. Smaltino then says how many were added, and why another was not.
@@ -238,21 +239,22 @@ account is named in it. Check the images before you share the ZIP, as they
 keep any details embedded in them. Smaltino may adjust names to keep file
 names unique and usable on different systems.
 
-A pack is saved whole or not at all. If a picture is missing, unreadable or
-larger than 1 MiB or 1024 pixels on a side, or if the pack holds more than
-1,000 pictures or 16 MiB, saving it fails. Smaltino says so if the pack is too
-large.
+A pack is saved whole or not at all. Every picture that Smaltino puts into a pack
+fits, also a large one that moves. Saving fails if a picture is missing or
+unreadable, if the pack holds more than 1,000 pictures or 16 MiB, or if another app
+put a picture into it that is larger than [Smaltino takes](#pictures-in-a-pack).
+Smaltino says so if the pack is too large.
 
 ## Preparing the archive
 
 - Put PNG, GIF, JPEG or WebP images anywhere in the ZIP, including inside
   subfolders. Animated GIFs keep their animation. Smaltino skips hidden files,
   unsupported formats and unreadable images.
-- Use pictures up to 1 MiB and 1024 pixels on each side. The ZIP can be up to
-  16 MiB and contain up to 1,000 emoji in at most 2,048 entries. If you hit the
-  size limits, split the collection into smaller ZIPs. The reader also bounds
-  decompressed data and total pixels: 1,000 stickers of 512 pixels on each
-  side fit.
+- Use pictures up to 1 MiB and 1024 pixels on each side. One that moves can be up
+  to 4 MiB and 2048 pixels. The ZIP can be up to 16 MiB and contain up to 1,000
+  emoji in at most 2,048 entries. If you hit the size limits, split the collection
+  into smaller ZIPs. The reader also bounds decompressed data and total pixels:
+  1,000 stickers of 512 pixels on each side fit.
 - If the ZIP has a `pack.json` (Pleroma, Akkoma) or `meta.json` (Misskey) at
   its top level, Smaltino can use a name from that file. For example,
   `images/79fe.png` can appear as `:blue_cup:`. The path must match exactly,

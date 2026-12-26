@@ -2309,7 +2309,8 @@ impl Client {
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
-    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`).
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`), in
+    /// words that name it as its `file` is called, where the user knows one.
     #[wasm_bindgen(js_name = addToPack)]
     pub async fn add_to_pack(
         &self,
@@ -2318,12 +2319,13 @@ impl Client {
         name: String,
         bytes: Vec<u8>,
         usage: JsValue,
+        file: Option<String>,
     ) -> Result<String, JsValue> {
         let usage = serde_wasm_bindgen::from_value(usage).map_err(shape_error)?;
         self.app
             .add_to_pack(&room_id, &key, &name, bytes, usage)
             .await
-            .map_err(named_js_error)
+            .map_err(|e| named_js_error(e.of_file(file)))
     }
 
     /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
@@ -2335,19 +2337,25 @@ impl Client {
         key: String,
         name: String,
         bytes: Vec<u8>,
+        file: Option<String>,
     ) -> Result<String, JsValue> {
         self.app
             .fill_pack(&room_id, &key, &name, bytes)
             .await
-            .map_err(named_js_error)
+            .map_err(|e| named_js_error(e.of_file(file)))
     }
 
     /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of it
     /// (a `PackImage`), for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
     #[wasm_bindgen(js_name = uploadForPack)]
-    pub async fn upload_for_pack(&self, name: String, bytes: Vec<u8>) -> Result<JsValue, JsValue> {
+    pub async fn upload_for_pack(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+        file: Option<String>,
+    ) -> Result<JsValue, JsValue> {
         let image = self.app.upload_for_pack(&name, bytes).await;
-        Ok(to_js(&image.map_err(named_js_error)?)?)
+        Ok(to_js(&image.map_err(|e| named_js_error(e.of_file(file)))?)?)
     }
 
     /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack.

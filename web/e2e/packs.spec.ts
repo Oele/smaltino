@@ -190,7 +190,7 @@ test("pictures added to a pack go up as every app can show them, and one that ca
     { name: "celadon.png", mimeType: "image/png", buffer: PICTURE },
   ]);
   await expect(packs.getByRole("alert")).toHaveText(
-    "Pictures added: 4 of 5. drawing cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",
+    "Pictures added: 4 of 5. drawing.svg cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",
   );
   await expect(glazes.getByRole("listitem")).toHaveText([":celadon:", ":field:", ":moving:", ":standing:"]);
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-pictures-refused.png" });
@@ -214,11 +214,82 @@ test("pictures added to a pack go up as every app can show them, and one that ca
   await add({ name: "bowl.jpg", mimeType: "image/jpeg", buffer: photo! });
   await expect(mine.getByRole("button", { name: "Send sticker: bowl" })).toBeVisible();
   await add({ name: "drawing.svg", mimeType: "image/svg+xml", buffer: drawing });
-  await expect(picker.getByRole("alert")).toHaveText("drawing cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.");
+  await expect(picker.getByRole("alert")).toHaveText("drawing.svg cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.");
   const everywhere = (await accountData(token, ada.userId, "m.image_pack.rooms")) as { rooms: Record<string, object> };
   const own = await heldPictures(token, Object.keys(everywhere.rooms)[0]!);
   expect(Object.keys(own)).toEqual(["bowl"]);
   expect(own.bowl!.info).toEqual({ mimetype: "image/jpeg", w: 512, h: 341, size: own.bowl!.bytes.length });
+
+  // In "Add emoji", where it gets a name of its own: named after its file all the same.
+  await page.keyboard.press("Escape");
+  const adding = await addEmoji(page);
+  await adding.getByLabel("Picture").setInputFiles({ name: "drawing.svg", mimeType: "image/svg+xml", buffer: drawing });
+  await adding.getByLabel("Name", { exact: true }).fill("plan");
+  await adding.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(adding.getByRole("alert")).toHaveText("drawing.svg cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.");
+});
+
+/** A GIF of two frames of noise, about as many bytes as it has pixels (its LZW never packs). */
+function movingGif(width: number, height: number): Buffer {
+  const word = (n: number) => [n & 255, n >> 8];
+  const palette = Array.from({ length: 128 }, (_, i) => [i * 2, 255 - i * 2, (i * 37) % 256]).flat();
+  const frame = (seed: number) => {
+    const codes: number[] = [];
+    // (Codes of eight bits, one a byte: cleared before the table would make them longer.)
+    for (let i = 0; i < width * height; i++) {
+      if (i % 120 === 0) codes.push(128);
+      codes.push((i * 31 + (i >> 5) * seed) % 128);
+    }
+    codes.push(129);
+    const blocks: Buffer[] = [];
+    for (let i = 0; i < codes.length; i += 255) {
+      const part = codes.slice(i, i + 255);
+      blocks.push(Buffer.from([part.length, ...part]));
+    }
+    const head = [0x21, 0xf9, 4, 4, 20, 0, 0, 0, 0x2c, 0, 0, 0, 0, ...word(width), ...word(height), 0, 7];
+    return Buffer.concat([Buffer.from(head), ...blocks, Buffer.from([0])]);
+  };
+  const screen = Buffer.from([...Buffer.from("GIF89a"), ...word(width), ...word(height), 0xf6, 0, 0, ...palette]);
+  return Buffer.concat([screen, frame(3), frame(7), Buffer.from([0x3b])]);
+}
+
+test("a pack with a large picture that moves is saved as a ZIP, and read again from it", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packlargeada${run}`);
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const room = await createPlainRoom(token, name, []);
+  await sendState(token, room, "m.room.image_pack", "glazes", { pack: { display_name: "Glazes" }, images: {} });
+  const page = await signIn(browser, ada);
+  await openRoom(page, name);
+  // Over 1 MiB, and over 1024 pixels wide: what a still picture may not be.
+  const spin = movingGif(1100, 500);
+  expect(spin.length).toBeGreaterThan(1024 * 1024);
+  await (await roomInfo(page)).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const packs = page.getByRole("complementary", { name: "Emoji and stickers" });
+  const glazes = packs.getByRole("region", { name: "Glazes" });
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), glazes.getByRole("button", { name: "Add pictures" }).click()]);
+  await chooser.setFiles([
+    { name: "spin.gif", mimeType: "image/gif", buffer: spin },
+    { name: "celadon.png", mimeType: "image/png", buffer: PICTURE },
+  ]);
+  await expect(glazes.getByRole("listitem")).toHaveText([":celadon:", ":spin:"]);
+  const [download] = await Promise.all([page.waitForEvent("download"), glazes.getByRole("button", { name: "Save as ZIP" }).click()]);
+  const zip = readFileSync(await download.path());
+  await expect(packs.getByRole("alert")).toHaveCount(0);
+
+  // Read again, it is as it was put into the pack.
+  const adding = await addEmoji(page);
+  await adding.getByRole("button", { name: "Import ZIP" }).click();
+  const importing = page.getByRole("dialog", { name: "Import ZIP" });
+  await importing.getByLabel("ZIP file").setInputFiles({ name: "emoji.zip", mimeType: "application/zip", buffer: zip });
+  await expect(importing).toContainText("Ready to import 2 emoji. Skipped 0.");
+  const rows = importing.getByRole("list", { name: "Emoji preview" }).getByRole("listitem");
+  // (Under names of their own, as the room has the others already.)
+  await expect(rows).toHaveText([":celadon_2:", ":spin_2:"]);
+  await expect.poll(() => rows.locator("img").nth(1).evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBe(1100);
+  const shown = (await rows.locator("img").nth(1).getAttribute("src"))!.split(",")[1]!;
+  expect(Buffer.from(shown, "base64").equals(spin)).toBe(true);
 });
 
 test("the emoji of a Mastodon server are looked through, and those chosen go into a pack", async ({ browser }) => {

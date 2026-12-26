@@ -722,9 +722,9 @@ internal fun AddEmoji(
         scope.launch {
             try {
                 if (!mine && packKey != null) {
-                    client.addToPack(roomId, packKey, written, shown.bytes, usage)
+                    client.addToPack(roomId, packKey, written, shown.bytes, usage, shown.name)
                 } else {
-                    client.putInOwnPack(listOf(client.uploadForPack(written, shown.bytes)), null, usage)
+                    client.putInOwnPack(listOf(client.uploadForPack(written, shown.bytes, shown.name)), null, usage)
                 }
                 backOnMain { onAdded() }
             } catch (e: ClientException) {

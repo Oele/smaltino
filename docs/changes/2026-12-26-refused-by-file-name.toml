@@ -1,0 +1,4 @@
+platforms = ["android", "web"]
+en = "If a picture cannot go into a pack, the message now has the name of its file, such as cup.svg."
+nl = "Kan een afbeelding niet in een pakket, dan staat in de melding nu de naam van het bestand, zoals kopje.svg."
+es = "Si una imagen no puede entrar en un paquete, el mensaje dice ahora el nombre del archivo, como taza.svg."

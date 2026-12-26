@@ -1,4 +1,4 @@
-import type { EmojiFile } from "./core";
+import type { PictureForPack } from "./core";
 import { errorWords } from "./ErrorText";
 import { t } from "./i18n";
 import { readForPack } from "./media";
@@ -11,13 +11,13 @@ const REASONS = 3;
  * One that cannot go into a pack does not keep the others out. Resolves to what is to be said
  * at the end: nothing where all are in, which shows; else how many are, and why another is not.
  */
-export async function putPictures(files: File[], put: (picture: EmojiFile) => Promise<unknown>): Promise<string | undefined> {
+export async function putPictures(files: File[], put: (picture: PictureForPack) => Promise<unknown>): Promise<string | undefined> {
   const problems: string[] = [];
   let added = 0;
   for (const file of files) {
     try {
       // Named after the file, without what follows its last dot.
-      await put({ name: file.name.replace(/\.[^.]*$/, "") || file.name, bytes: await readForPack(file) });
+      await put({ name: file.name.replace(/\.[^.]*$/, "") || file.name, file: file.name, bytes: await readForPack(file) });
       added += 1;
     } catch (e) {
       problems.push(errorWords(e));

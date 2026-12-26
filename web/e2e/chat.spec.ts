@@ -29049,7 +29049,7 @@ test("selected pictures are previewed in order and imported once for everyone in
   expect(await adding.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await open.press("Enter");
   await expect(files).toBeFocused();
-  await expect(files).toHaveAccessibleDescription("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.");
+  await expect(files).toHaveAccessibleDescription("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total.");
   await files.setInputFiles(PICTURE);
   await expect(rows).toHaveText([":picture:"]);
   await dialog.getByRole("button", { name: "Cancel" }).click();

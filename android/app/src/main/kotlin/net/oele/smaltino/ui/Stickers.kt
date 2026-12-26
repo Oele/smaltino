@@ -180,11 +180,11 @@ fun Picker(
         change {
             // One's own pack is changed as a whole: the pictures first, then all at once.
             val own = mutableListOf<PackImage>()
-            val said = putPictures(context, uris) {
+            val said = putPictures(context, uris) { picture, file ->
                 if (pack.roomId != null) {
-                    client.addToPack(roomId, pack.key, it.name, it.bytes, PackUse.BOTH)
+                    client.addToPack(roomId, pack.key, picture.name, picture.bytes, PackUse.BOTH, file)
                 } else {
-                    own += client.uploadForPack(it.name, it.bytes)
+                    own += client.uploadForPack(picture.name, picture.bytes, file)
                 }
             }
             if (own.isNotEmpty()) client.putInOwnPack(own, null, PackUse.BOTH)

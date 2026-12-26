@@ -2916,7 +2916,9 @@ impl Client {
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
-    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`).
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`), in
+    /// words that name it as its `file` is called, where the user knows one.
+    #[uniffi::method(default(file = None))]
     pub async fn add_to_pack(
         self: Arc<Self>,
         room_id: String,
@@ -2924,36 +2926,50 @@ impl Client {
         name: String,
         bytes: Vec<u8>,
         usage: PackUse,
+        file: Option<String>,
     ) -> Result<String, ClientError> {
         in_runtime(async move {
-            Ok(self
+            let added = self
                 .app
                 .add_to_pack(&room_id, &key, &name, bytes, usage)
-                .await?)
+                .await;
+            Ok(added.map_err(|e| e.of_file(file))?)
         })
         .await
     }
 
     /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
     /// number. Resolves to the name it got.
+    #[uniffi::method(default(file = None))]
     pub async fn fill_pack(
         self: Arc<Self>,
         room_id: String,
         key: String,
         name: String,
         bytes: Vec<u8>,
+        file: Option<String>,
     ) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.fill_pack(&room_id, &key, &name, bytes).await?) }).await
+        in_runtime(async move {
+            let added = self.app.fill_pack(&room_id, &key, &name, bytes).await;
+            Ok(added.map_err(|e| e.of_file(file))?)
+        })
+        .await
     }
 
     /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of
     /// it, for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
+    #[uniffi::method(default(file = None))]
     pub async fn upload_for_pack(
         self: Arc<Self>,
         name: String,
         bytes: Vec<u8>,
+        file: Option<String>,
     ) -> Result<PackImage, ClientError> {
-        in_runtime(async move { Ok(self.app.upload_for_pack(&name, bytes).await?) }).await
+        in_runtime(async move {
+            let uploaded = self.app.upload_for_pack(&name, bytes).await;
+            Ok(uploaded.map_err(|e| e.of_file(file))?)
+        })
+        .await
     }
 
     /// Puts uploaded pictures into the user's own pack.

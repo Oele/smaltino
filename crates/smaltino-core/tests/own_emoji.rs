@@ -1249,8 +1249,8 @@ async fn the_own_pack_holds_a_thousand() {
 }
 
 /// What a user puts into a pack by hand, a room's or their own: a photo goes up made smaller, and
-/// the pack says of it what is there; one that moves goes up as it is; what not every app can
-/// show does not go up, and is said by its name.
+/// the pack says of it what is there; one that moves goes up as it is, and is in the pack's ZIP;
+/// what not every app can show does not go up, and is said by its file's name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
     let Some(lab) = lab_url() else { return };
@@ -1269,7 +1269,7 @@ async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
     let drawing = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
 
     let refused = |result: Result<String, Error>| match result {
-        Err(e @ Error::PictureRefused(..)) => e.to_string(),
+        Err(e @ Error::PictureRefused(..)) => e.of_file(Some("plan.svg".to_owned())).to_string(),
         other => panic!("{other:?}"),
     };
     let (app, room) = (&ada.app, &*ada.room);
@@ -1296,7 +1296,10 @@ async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
         app.add_to_pack(room, "", "plan", drawing.to_vec(), both)
             .await,
     );
-    assert!(said.contains("plan") && said.contains("WebP"), "{said}");
+    assert!(
+        said.starts_with("plan.svg ") && said.contains("WebP"),
+        "{said}"
+    );
     app.fill_pack(room, &key, "shelf", photo.clone())
         .await
         .unwrap();
@@ -1340,5 +1343,12 @@ async fn a_photo_put_into_a_pack_is_made_smaller_and_a_drawing_refused() {
             assert_eq!([&info["w"], &info["h"]], [512, 341]);
             assert!(there.len() < 200_000, "{}", there.len());
         }
+    }
+    // Both packs are saved whole, and what was saved can be imported.
+    for (room_id, key) in [(Some(room), ""), (None, "")] {
+        let zip = app.export_emoji_zip(room_id, key).await.unwrap();
+        let read = app.preview_emoji_zip(room, &zip).await.unwrap();
+        assert_eq!((read.images.len(), read.skipped), (2, 0));
+        assert!(read.images.iter().any(|image| image.mime == "image/gif"));
     }
 }

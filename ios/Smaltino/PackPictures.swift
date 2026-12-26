@@ -5,9 +5,10 @@ import SwiftUI
 private let reasons = 3
 
 /// Puts the pictures chosen from the library into a pack, one after the other (`put`), each named
-/// after its file, without its ending; then `atEnd`, for a pack that is changed as a whole. One
-/// that cannot go into a pack does not keep the others out: thrown at the end is how many are in,
-/// and why another is not. As the web's packPictures.ts and Android's PackPictures.kt.
+/// after when it was chosen; then `atEnd`, for a pack that is changed as a whole. One that cannot
+/// go into a pack does not keep the others out: thrown at the end is how many are in, and why
+/// another is not. The library gives no names, so that one says "This picture". As the web's
+/// packPictures.ts and Android's PackPictures.kt.
 @MainActor
 func putPictures(_ items: [PhotosPickerItem], put: (EmojiFile) async throws -> Void, atEnd: () async throws -> Void = {}) async throws {
     var problems: [String] = []

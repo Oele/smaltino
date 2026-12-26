@@ -160,7 +160,7 @@ enum EmojiImportSource: Hashable, Sendable {
 }
 
 /// Keep the original bytes and order, including skipped files. The core applies
-/// the 1 MiB per-picture limit and resolves duplicate names on both calls.
+/// the per-picture limits and resolves duplicate names on both calls.
 private enum EmojiContents {
     case zip(Data)
     case pictures([EmojiFile])

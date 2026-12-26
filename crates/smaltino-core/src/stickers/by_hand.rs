@@ -4,15 +4,15 @@
 //!
 //! Within what one emoji of an import may be (`emoji_zip.rs`) it goes as it is. A larger one
 //! that stands still is made smaller; one that moves is never made to stand still, and has a
-//! limit of its own. What is none of PNG, JPEG, GIF and WebP is refused.
+//! limit of its own, which holds for the ZIP of a pack too. What is none of PNG, JPEG, GIF and
+//! WebP is refused.
 
 use std::io::Cursor;
 
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
-    ImageReader, ImageResult, Limits,
+    DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader, ImageResult,
+    Limits,
     codecs::{
-        gif::GifDecoder,
         jpeg::JpegEncoder,
         png::{PngDecoder, PngEncoder},
         webp::WebPDecoder,
@@ -20,8 +20,8 @@ use image::{
     metadata::Orientation,
 };
 
-use super::emoji_zip::{MAX_ARCHIVE, MIB, Picture, size_of_one};
-use crate::{Error, Result, words::t};
+use super::emoji_zip::{MAX_ARCHIVE, MAX_MEMORY, MIB, Picture, size_of_one};
+use crate::{Error, Result};
 
 /// The longer side of a picture that is made smaller, in pixels.
 const SIDE: u32 = 512;
@@ -34,8 +34,11 @@ const MAX_STILL_MEMORY: u64 = 160 * MIB as u64;
 
 /// How large one that moves may be. (Those of Giphy's that go with a message are a megabyte or
 /// two. An app draws every frame of it at its whole size.)
-const MAX_MOVING: usize = 4 * MIB;
-const MAX_MOVING_SIDE: u32 = 2048;
+pub(super) const MAX_MOVING: usize = 4 * MIB;
+pub(super) const MAX_MOVING_SIDE: u32 = 2048;
+/// For reading one frame of it: twice what the largest takes (a PNG has up to eight bytes for
+/// each pixel).
+pub(super) const MAX_MOVING_MEMORY: u64 = 64 * MIB as u64;
 
 /// A colour profile goes along with a picture made smaller, unless it is larger than this.
 const MAX_PROFILE: usize = 64 * 1024;
@@ -52,15 +55,30 @@ pub enum NotTaken {
     MovesTooLarge,
 }
 
-/// What goes up of a picture for a pack. `name` is what it is called where it is refused.
-pub(super) fn for_pack(name: &str, bytes: Vec<u8>) -> Result<Picture> {
-    prepared(bytes, true).map_err(|why| Error::PictureRefused(name.to_owned(), why))
+impl Error {
+    /// A refusal of a picture, said of the file it was chosen as, where that has a name the user
+    /// knows: with its ending, and not as it was to be called in the pack. Of one from a library
+    /// that gives no names, it says "This picture". Any other error stays as it is.
+    #[must_use]
+    pub fn of_file(self, file: Option<String>) -> Self {
+        match self {
+            Self::PictureRefused(_, why) => {
+                Self::PictureRefused(file.filter(|name| !name.trim().is_empty()), why)
+            }
+            other => other,
+        }
+    }
+}
+
+/// What goes up of a picture for a pack.
+pub(super) fn for_pack(bytes: Vec<u8>) -> Result<Picture> {
+    prepared(bytes, true).map_err(|why| Error::PictureRefused(None, why))
 }
 
 /// What goes up of a picture that is to stand for a pack: small beside the pack's name, where a
 /// larger one that moves may as well stand still.
 pub(super) fn face(bytes: Vec<u8>) -> Result<Picture> {
-    prepared(bytes, false).map_err(|why| Error::PictureRefused(t("This picture"), why))
+    prepared(bytes, false).map_err(|why| Error::PictureRefused(None, why))
 }
 
 fn prepared(bytes: Vec<u8>, keep_moving: bool) -> std::result::Result<Picture, NotTaken> {
@@ -77,7 +95,7 @@ fn prepared(bytes: Vec<u8>, keep_moving: bool) -> std::result::Result<Picture, N
         return Ok(Picture::new(format, bytes, width, height));
     }
     if (keep_moving || within.is_some()) && moves(&bytes, format) {
-        let limits = limits(MAX_MOVING_SIDE, MAX_STILL_MEMORY);
+        let limits = limits(MAX_MOVING_SIDE, MAX_MOVING_MEMORY);
         if bytes.len() > MAX_MOVING {
             return Err(NotTaken::MovesTooLarge);
         }
@@ -93,7 +111,12 @@ fn prepared(bytes: Vec<u8>, keep_moving: bool) -> std::result::Result<Picture, N
     if bytes.len() > MAX_ARCHIVE {
         return Err(NotTaken::TooLarge);
     }
-    made_smaller(&bytes, format).map_err(|e| why(&e))
+    let made = made_smaller(&bytes, format, SIDE).map_err(|e| why(&e))?;
+    if made.bytes.len() <= MIB {
+        return Ok(made);
+    }
+    // (A PNG in which no two pixels are alike.)
+    made_smaller(&bytes, format, SIDE / 2).map_err(|e| why(&e))
 }
 
 fn why(error: &ImageError) -> NotTaken {
@@ -103,7 +126,7 @@ fn why(error: &ImageError) -> NotTaken {
     }
 }
 
-fn limits(side: u32, memory: u64) -> Limits {
+pub(super) fn limits(side: u32, memory: u64) -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
@@ -111,7 +134,11 @@ fn limits(side: u32, memory: u64) -> Limits {
     limits
 }
 
-fn reader(bytes: &[u8], format: ImageFormat, limits: Limits) -> ImageReader<Cursor<&[u8]>> {
+pub(super) fn reader(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: Limits,
+) -> ImageReader<Cursor<&[u8]>> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
     reader
@@ -125,24 +152,51 @@ fn is_turned(bytes: &[u8], format: ImageFormat) -> bool {
         .is_ok_and(|turn| turn != Orientation::NoTransforms)
 }
 
-/// Whether it has more than one frame.
-fn moves(bytes: &[u8], format: ImageFormat) -> bool {
+/// Whether it has more than one frame. No frame is read for it.
+pub(super) fn moves(bytes: &[u8], format: ImageFormat) -> bool {
     let file = Cursor::new(bytes);
     match format {
-        ImageFormat::Png => PngDecoder::new(file).is_ok_and(|png| png.is_apng().unwrap_or(false)),
+        ImageFormat::Png => PngDecoder::with_limits(file, limits(u32::MAX, MAX_MEMORY))
+            .is_ok_and(|png| png.is_apng().unwrap_or(false)),
         ImageFormat::WebP => WebPDecoder::new(file).is_ok_and(|webp| webp.has_animation()),
-        ImageFormat::Gif => GifDecoder::new(file).is_ok_and(|mut gif| {
-            gif.set_limits(limits(MAX_STILL_SIDE, MAX_STILL_MEMORY))
-                .is_ok()
-                && gif.into_frames().nth(1).is_some()
-        }),
+        ImageFormat::Gif => has_two_frames(bytes).unwrap_or(false),
         _ => false,
     }
 }
 
-/// The picture upright and at most [`SIDE`] pixels on its longer side: a PNG where it can have
+/// Whether a second frame begins in a GIF, by the blocks it is made of; none where it breaks
+/// off before that, or is not made as one.
+fn has_two_frames(gif: &[u8]) -> Option<bool> {
+    // How long the list of colours is that follows, as the byte before it says.
+    let colours = |said: u8| if said & 0x80 == 0 { 0 } else { 6 << (said & 7) };
+    let mut at = 13 + colours(*gif.get(10)?);
+    let mut one = false;
+    loop {
+        match gif.get(at)? {
+            // A frame: where it stands, its own colours, and how its pixels are written.
+            0x2C if !one => {
+                one = true;
+                at += 11 + colours(*gif.get(at + 9)?);
+            }
+            0x2C => return Some(true),
+            // Something said of the frames: how long one is shown, or a comment.
+            0x21 => at += 2,
+            _ => return Some(false),
+        }
+        // Then its parts, each after its length, up to an empty one.
+        loop {
+            let length = usize::from(*gif.get(at)?);
+            at += 1 + length;
+            if length == 0 {
+                break;
+            }
+        }
+    }
+}
+
+/// The picture upright and at most `side` pixels on its longer side: a PNG where it can have
 /// clear parts, and a JPEG otherwise, without any of the camera's notes.
-fn made_smaller(bytes: &[u8], format: ImageFormat) -> ImageResult<Picture> {
+fn made_smaller(bytes: &[u8], format: ImageFormat, side: u32) -> ImageResult<Picture> {
     let mut room = limits(MAX_STILL_SIDE, MAX_STILL_MEMORY);
     let mut decoder = reader(bytes, format, room.clone()).into_decoder()?;
     room.reserve(decoder.total_bytes())?;
@@ -161,9 +215,9 @@ fn made_smaller(bytes: &[u8], format: ImageFormat) -> ImageResult<Picture> {
     } else {
         picture.into_rgb8().into()
     };
-    if picture.width().max(picture.height()) > SIDE {
+    if picture.width().max(picture.height()) > side {
         weigh_by_alpha(&mut picture);
-        picture = picture.thumbnail(SIDE, SIDE);
+        picture = picture.thumbnail(side, side);
         unweigh(&mut picture);
     }
     picture.apply_orientation(turn);
@@ -283,7 +337,7 @@ mod tests {
             (MOVING_PNG, "image/png"),
         ] {
             for picture in [
-                for_pack("wave", bytes.to_vec()).unwrap(),
+                for_pack(bytes.to_vec()).unwrap(),
                 face(bytes.to_vec()).unwrap(),
             ] {
                 assert_eq!(
@@ -300,10 +354,7 @@ mod tests {
         let mut profile = vec![7; 500];
         profile[16..20].copy_from_slice(b"RGB ");
         let photo = turned_photo(&profile);
-        for picture in [
-            for_pack("wave", photo.clone()).unwrap(),
-            face(photo).unwrap(),
-        ] {
+        for picture in [for_pack(photo.clone()).unwrap(), face(photo).unwrap()] {
             assert_eq!(
                 (picture.mime, picture.width, picture.height),
                 ("image/jpeg", 341, 512)
@@ -322,7 +373,7 @@ mod tests {
         }
         // One for other colours does not go with those it was made of.
         profile[16..20].copy_from_slice(b"CMYK");
-        let picture = for_pack("wave", turned_photo(&profile)).unwrap();
+        let picture = for_pack(turned_photo(&profile)).unwrap();
         let mut read = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&picture.bytes)).unwrap();
         assert_eq!(read.icc_profile().unwrap(), None);
     }
@@ -330,7 +381,7 @@ mod tests {
     /// Not every app reads that note: a small one is put upright too, at its own size.
     #[test]
     fn a_small_photo_that_is_to_be_turned_is_turned() {
-        let picture = for_pack("wave", TURNED.to_vec()).unwrap();
+        let picture = for_pack(TURNED.to_vec()).unwrap();
         assert_eq!(
             (picture.mime, picture.width, picture.height),
             ("image/jpeg", 48, 64)
@@ -348,7 +399,7 @@ mod tests {
             })
         });
         for format in [ImageFormat::Png, ImageFormat::WebP] {
-            let picture = for_pack("wave", written(drawing.clone(), format)).unwrap();
+            let picture = for_pack(written(drawing.clone(), format)).unwrap();
             assert_eq!(
                 (picture.mime, picture.width, picture.height),
                 ("image/png", 512, 512)
@@ -376,7 +427,7 @@ mod tests {
     /// (A small picture in a large file: it is not blown up.)
     #[test]
     fn a_small_picture_in_a_large_file_keeps_its_size() {
-        let picture = for_pack("wave", padded(PNG, 2 * MIB)).unwrap();
+        let picture = for_pack(padded(PNG, 2 * MIB)).unwrap();
         assert_eq!((picture.width, picture.height), (64, 48));
         assert!(picture.bytes.len() < MIB);
     }
@@ -389,13 +440,13 @@ mod tests {
             (MOVING_PNG, "image/png"),
         ] {
             let large = padded(bytes, MAX_MOVING);
-            let picture = for_pack("wave", large.clone()).unwrap();
+            let picture = for_pack(large.clone()).unwrap();
             assert_eq!(
                 (picture.mime, picture.width, picture.height),
                 (mime, 64, 48)
             );
             assert!(picture.bytes == large, "{mime}: not a byte changed");
-            let refusal = for_pack("wave", padded(bytes, MAX_MOVING + 1));
+            let refusal = for_pack(padded(bytes, MAX_MOVING + 1));
             assert_eq!(refused(refusal), NotTaken::MovesTooLarge, "{mime}");
             // Beside a pack's name it need not move.
             let still = face(large).unwrap();
@@ -420,14 +471,11 @@ mod tests {
             drop(encoder);
             gif
         };
-        assert_eq!(
-            refused(for_pack("wave", gif(2049, 2))),
-            NotTaken::MovesTooLarge
-        );
+        assert_eq!(refused(for_pack(gif(2049, 2))), NotTaken::MovesTooLarge);
         let large = gif(2048, 2);
-        assert!(for_pack("wave", large.clone()).unwrap().bytes == large);
+        assert!(for_pack(large.clone()).unwrap().bytes == large);
         // A GIF that does not move is a picture like any other.
-        let still = for_pack("wave", gif(2049, 1)).unwrap();
+        let still = for_pack(gif(2049, 1)).unwrap();
         assert_eq!((still.mime, still.width), ("image/png", SIDE));
     }
 
@@ -435,21 +483,46 @@ mod tests {
     fn what_other_apps_cannot_show_or_nobody_can_read_is_refused() {
         let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
         for other in [svg, HEIC, AVIF, BMP, b"%PDF-1.7", b""] {
-            assert_eq!(refused(for_pack("wave", other.to_vec())), NotTaken::Kind);
+            assert_eq!(refused(for_pack(other.to_vec())), NotTaken::Kind);
             assert_eq!(refused(face(other.to_vec())), NotTaken::Kind);
         }
         for broken in [&PNG[..PNG.len() / 2], &PHOTO[..40], &MOVING_GIF[..20]] {
-            assert_eq!(refused(for_pack("wave", broken.to_vec())), NotTaken::Unread);
+            assert_eq!(refused(for_pack(broken.to_vec())), NotTaken::Unread);
         }
         // A small file that says it is vast is not unfolded.
         let vast = written(DynamicImage::new_luma8(10_001, 8), ImageFormat::Png);
         for large in [vast, padded(PNG, MAX_ARCHIVE + 1)] {
-            assert_eq!(refused(for_pack("wave", large)), NotTaken::TooLarge);
+            assert_eq!(refused(for_pack(large)), NotTaken::TooLarge);
         }
-        // It says which one it is about.
-        let said = for_pack("wave", svg.to_vec()).err().unwrap().to_string();
-        assert!(said.starts_with("wave cannot be shown by every app"));
-        let said = face(svg.to_vec()).err().unwrap().to_string();
-        assert!(said.starts_with("This picture cannot be shown"), "{said}");
+    }
+
+    /// The user is told of the file they chose, as they know it.
+    #[test]
+    fn a_refusal_names_the_file_with_its_ending_and_makes_up_no_name() {
+        let refusal = || for_pack(b"<svg/>".to_vec()).err().unwrap();
+        let said = |file: Option<&str>| refusal().of_file(file.map(str::to_owned)).to_string();
+        assert!(said(Some("cup.svg")).starts_with("cup.svg cannot be shown by every app."));
+        for unnamed in [None, Some(""), Some(" ")] {
+            assert!(said(unnamed).starts_with("This picture cannot be shown by every app."));
+        }
+        let of_a_pack = face(b"<svg/>".to_vec()).err().unwrap().to_string();
+        assert!(
+            of_a_pack.starts_with("This picture cannot be shown"),
+            "{of_a_pack}"
+        );
+        // Whatever is wrong with it.
+        for why in [
+            NotTaken::Unread,
+            NotTaken::TooLarge,
+            NotTaken::MovesTooLarge,
+        ] {
+            let refusal = Error::PictureRefused(None, why);
+            assert!(refusal.to_string().starts_with("This picture "));
+            let named = refusal.of_file(Some("cup.gif".to_owned())).to_string();
+            assert!(named.starts_with("cup.gif "), "{named}");
+        }
+        // Another error is not the picture's.
+        let other = Error::NoSuchPack.of_file(Some("cup.svg".to_owned()));
+        assert_eq!(other.to_string(), Error::NoSuchPack.to_string());
     }
 }

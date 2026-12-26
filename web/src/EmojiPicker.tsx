@@ -456,7 +456,7 @@ function folderPictures(files: FileList) {
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [source, setSource] = useState<ImportSource>();
   const [elsewhere, setElsewhere] = useState<"link" | "server">();
-  const [picture, setPicture] = useState<Uint8Array>();
+  const [picture, setPicture] = useState<{ file: string; bytes: Uint8Array }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
   const [usage, setUsage] = useState<PackUse>("emoji");
@@ -485,7 +485,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     if (!file) return;
     setProblem(undefined);
     if (!file.type.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: file.name }));
-    setPicture(await readForPack(file));
+    setPicture({ file: file.name, bytes: await readForPack(file) });
     if (!name) setName(emojiName(file.name.replace(/\.[^.]*$/, "")));
   };
   const add = async () => {
@@ -494,7 +494,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     setProblem(undefined);
     try {
       // (A copy goes to the core's worker: what was chosen is still here if this fails.)
-      const chosen = { name: written, bytes: picture.slice() };
+      const chosen = { name: written, file: picture.file, bytes: picture.bytes.slice() };
       if (forWhom === "room" && packKey != null) await client.addToPack(roomId, packKey, chosen, usage);
       else await client.putInOwnPack([await client.uploadForPack(chosen)], undefined, usage);
       onAdded();
@@ -714,7 +714,7 @@ function ImportEmoji({ source, client, roomId, onAdded, onClose }: EmojiRoom & {
         files = folder ? folderPictures(choice) : Array.from(choice, (file) => ({ name: file.name, file }));
       }
       if (!files.length) return setProblem(empty);
-      // Count even files over 1 MiB against the total before reading any. The core reports skips.
+      // Count even files that are too large for a picture against the total before reading any. The core reports skips.
       let remaining = 16 * 1024 * 1024;
       if (files.reduce((sum, { file }) => sum + file.size, 0) > remaining) return setProblem(unreadable);
       setReading(true);
@@ -793,8 +793,8 @@ function ImportEmoji({ source, client, roomId, onAdded, onClose }: EmojiRoom & {
         <p id={limits}>
           {folder && <>{t("Includes pictures in subfolders.")} </>}
           {zip
-            ? t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")
-            : t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.")}
+            ? t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. ZIP up to 16 MiB.")
+            : t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total.")}
         </p>
         {source === "pictures" && (
           <Button

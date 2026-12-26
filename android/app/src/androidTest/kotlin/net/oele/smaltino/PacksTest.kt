@@ -434,7 +434,7 @@ class PacksTest : AppTest() {
             intending(hasAction(Intent.ACTION_GET_CONTENT))
                 .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply { clipData = chosen }))
             app.onAllNodes(hasTestTag("sticker-add"))[0].performScrollTo().performClick()
-            val refused = t("{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.", "name" to "drawing")
+            val refused = t("{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.", "name" to "drawing.svg")
             waitFor("what did not go in", hasText("${t("Pictures added: {n} of {all}.", "n" to 3, "all" to 4)} $refused"))
         } finally {
             Intents.release()
