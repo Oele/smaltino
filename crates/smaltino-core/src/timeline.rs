@@ -4066,6 +4066,7 @@ async fn build(
                     || left_out_message(event)
                     || (invitations && call_invitation(event)))
                     && ignored.shows(event)
+                    && !crate::deleted_whole::went_along(event)
             })
             .build()
             .await?,
@@ -4853,7 +4854,8 @@ impl TimelineHandle {
         Ok(())
     }
 
-    /// Deletes a message for everyone. What remains is a note that a message was deleted.
+    /// Deletes a message for everyone, with what it was corrected to (`deleted_whole.rs`).
+    /// What remains is a note that a message was deleted.
     /// One that was not sent yet is only taken away here.
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.delete_with_reason(id, None).await
@@ -4868,7 +4870,11 @@ impl TimelineHandle {
         let reason = reason
             .map(str::trim)
             .filter(|r| !r.is_empty() && item.event_id().is_some());
-        self.timeline().redact(&item.identifier(), reason).await?;
+        if let Some(sent) = item.event_id() {
+            self.delete_whole(&item, sent, reason).await?;
+        } else {
+            self.timeline().redact(&item.identifier(), reason).await?;
+        }
         // The SDK stops a room's sending when the server refuses a message, and starts it
         // again (`resume_sending_after_failures`, app.rs) only where trying again can mend
         // it. A message refused for good, deleted, left it stopped: what was written next

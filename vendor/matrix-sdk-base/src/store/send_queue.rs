@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-26: a redaction in the queue can say that what it redacts is
+// a correction of a message. See vendor/README.md and vendor/matrix-sdk-base.patch in the
+// smaltino repository.
 
 //! All data types related to the send queue.
 
@@ -139,6 +143,9 @@ pub enum QueuedRequestKind {
         redacts: OwnedEventId,
         /// The reason for the event being redacted.
         reason: Option<String>,
+        /// (smaltino) Where it is a correction, the message that it corrected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corrects: Option<OwnedEventId>,
     },
 }
 
@@ -488,6 +495,10 @@ pub enum SentRequestKey {
 
         /// The reason for the event being redacted.
         reason: Option<String>,
+
+        /// (smaltino) Where it was a correction, the message that it corrected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corrects: Option<OwnedEventId>,
     },
 }
 
