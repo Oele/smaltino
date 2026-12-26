@@ -15,6 +15,7 @@
 // Changed for smaltino on 2026-12-04: the event the send queue puts into the event cache once
 // the server has taken it carries the transaction ID it was sent under, as the server's own
 // copy of it does for this device, so that a timeline never shows it beside its local echo.
+// On 2026-12-26: `redact_correction`, and what it needs in the queue.
 // See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! A send queue facility to serializing queuing and sending of messages.
@@ -197,7 +198,7 @@ use crate::{
     client::WeakClient,
     config::RequestConfig,
     error::RetryKind,
-    room::{WeakRoom, edit::EditedContent},
+    room::{WeakRoom, edit::EditedContent, redact_correction::CORRECTION_OF},
 };
 
 mod progress;
@@ -703,6 +704,27 @@ impl RoomSendQueue {
         redacts: OwnedEventId,
         reason: Option<&str>,
     ) -> Result<SendHandle, RoomSendQueueError> {
+        self.queue_redaction(redacts, reason, None).await
+    }
+
+    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
+    /// message `corrects`, which is redacted along with that message: the
+    /// redaction says so ([`crate::room::redact_correction::CORRECTION_OF`]).
+    pub async fn redact_correction(
+        &self,
+        redacts: OwnedEventId,
+        reason: Option<&str>,
+        corrects: OwnedEventId,
+    ) -> Result<SendHandle, RoomSendQueueError> {
+        self.queue_redaction(redacts, reason, Some(corrects)).await
+    }
+
+    async fn queue_redaction(
+        &self,
+        redacts: OwnedEventId,
+        reason: Option<&str>,
+        corrects: Option<OwnedEventId>,
+    ) -> Result<SendHandle, RoomSendQueueError> {
         let Some(room) = self.inner.room.get() else {
             return Err(RoomSendQueueError::RoomDisappeared);
         };
@@ -713,6 +735,7 @@ impl RoomSendQueue {
         let request = QueuedRequestKind::Redaction {
             redacts: redacts.clone(),
             reason: reason.map(str::to_owned),
+            corrects,
         };
 
         let created_at = MilliSecondsSinceUnixEpoch::now();
@@ -1010,7 +1033,7 @@ impl RoomSendQueue {
                             });
                         }
 
-                        SentRequestKey::Redaction { event_id, redacts, reason } => {
+                        SentRequestKey::Redaction { event_id, redacts, reason, corrects } => {
                             send_update(
                                 &global_update_sender,
                                 &update_sender,
@@ -1035,7 +1058,7 @@ impl RoomSendQueue {
                                         .is_some_and(|rules| rules.redaction.content_field_redacts)
                                 });
 
-                                let event = build_redaction_event(
+                                let mut event = build_redaction_event(
                                     &event_id,
                                     MilliSecondsSinceUnixEpoch::now().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
@@ -1043,6 +1066,9 @@ impl RoomSendQueue {
                                     reason.as_deref(),
                                     content_field_redacts,
                                 );
+                                if let Some(corrects) = corrects {
+                                    event["content"][CORRECTION_OF] = corrects.to_string().into();
+                                }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
                                     .map(Raw::from_json)
@@ -1362,15 +1388,24 @@ impl RoomSendQueue {
                 }
             }
 
-            QueuedRequestKind::Redaction { redacts, reason } => {
-                let result = room
-                    .redact(&redacts, reason.as_deref(), Some(request.transaction_id.clone()))
-                    .await?;
+            QueuedRequestKind::Redaction { redacts, reason, corrects } => {
+                let txn_id = request.transaction_id.clone();
+                let result = match corrects.clone() {
+                    Some(corrects) => {
+                        room.redact_correction(&redacts, reason.as_deref(), txn_id, corrects).await?
+                    }
+                    None => room.redact(&redacts, reason.as_deref(), Some(txn_id)).await?,
+                };
 
                 trace!(txn_id = %request.transaction_id, event_id = %result.event_id, "redaction successfully sent");
 
                 Ok((
-                    Some(SentRequestKey::Redaction { event_id: result.event_id, redacts, reason }),
+                    Some(SentRequestKey::Redaction {
+                        event_id: result.event_id,
+                        redacts,
+                        reason,
+                        corrects,
+                    }),
                     None,
                 ))
             }
@@ -2326,7 +2361,7 @@ impl QueueStorage {
                         return None;
                     }
 
-                    QueuedRequestKind::Redaction { redacts, reason } => {
+                    QueuedRequestKind::Redaction { redacts, reason, corrects: _ } => {
                         LocalEchoContent::Redaction {
                             redacts,
                             reason,

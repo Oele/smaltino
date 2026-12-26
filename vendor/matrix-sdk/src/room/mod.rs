@@ -13,8 +13,8 @@
 // limitations under the License.
 //
 // Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
-// vendor/matrix-sdk.patch.
+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and `redact_correction`. See
+// vendor/README.md and vendor/matrix-sdk.patch.
 
 //! High-level room API
 
@@ -206,6 +206,7 @@ pub mod knock_requests;
 mod member;
 mod messages;
 pub mod power_levels;
+pub mod redact_correction;
 pub mod reply;
 
 pub mod calls;
@@ -3586,6 +3587,23 @@ impl Room {
         );
 
         self.client.send(request).await
+    }
+
+    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
+    /// message `corrects`, and saying so: see [`redact_correction`].
+    pub(crate) async fn redact_correction(
+        &self,
+        event_id: &EventId,
+        reason: Option<&str>,
+        txn_id: OwnedTransactionId,
+        corrects: OwnedEventId,
+    ) -> HttpResult<redact_event::v3::Response> {
+        let redact = assign!(
+            redact_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned(), txn_id),
+            { reason: reason.map(ToOwned::to_owned) }
+        );
+
+        self.client.send(redact_correction::RedactCorrection { redact, corrects }).await
     }
 
     /// Get a list of servers that should know this room.

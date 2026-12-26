@@ -504,11 +504,18 @@ abstract class AppTest {
      * out counts as one.
      */
     protected fun send() {
-        repeat(3) {
-            app.onNodeWithContentDescription(t("Send")).performClick()
+        fun sent() = app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isEmpty()
+        repeat(3) { times ->
+            try {
+                app.onNodeWithContentDescription(t("Send")).performClick()
+            } catch (e: AssertionError) {
+                // (Pressed again just as the first press had it sent after all, on a slow device.)
+                if (times > 0 && sent()) return
+                throw e
+            }
             app.waitForIdle()
             Thread.sleep(1500)
-            if (app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isEmpty()) return
+            if (sent()) return
         }
     }
 

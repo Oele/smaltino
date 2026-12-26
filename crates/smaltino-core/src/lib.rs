@@ -27,6 +27,7 @@ mod call_items;
 mod calls;
 mod commands;
 mod dates;
+mod deleted_whole;
 mod details;
 mod devices;
 mod directory;
