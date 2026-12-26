@@ -462,7 +462,7 @@ object UnifiedPushing {
         Log.i(TAG, "woken through UnifiedPush")
         scope.launch {
             // (Syncing, which rests while the app is out of sight, until it is announced.)
-            Resting.awakeFor { withTimeoutOrNull(WAIT) { app.notifier.announced.first { it == event || it == room } } }
+            Resting.awakeFor { withTimeoutOrNull(WAIT) { app.notifier.announced.wait(event, room) } }
         }
     }
 

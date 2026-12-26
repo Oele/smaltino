@@ -1,0 +1,4 @@
+en = "A push in a room that you were invited to not long ago keeps Smaltino awake until its message or call has been announced."
+nl = "Een push in een kamer waarvoor je kort ervoor bent uitgenodigd, houdt Smaltino wakker tot het bericht of de oproep is gemeld."
+es = "Un aviso push en una sala a la que te invitaron hace poco mantiene Smaltino activo hasta que se anuncia su mensaje o llamada."
+platforms = ["android"]

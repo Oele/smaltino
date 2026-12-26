@@ -23,7 +23,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.os.SystemClock
 import net.oele.smaltino.core.Announcement
@@ -92,7 +91,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
      * What was announced lately, shown or not: the event of a message, the room of an
      * invitation. For whoever keeps the app awake until something has arrived (Push.kt).
      */
-    val announced = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
+    val announced = Announced(SystemClock::elapsedRealtime)
 
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -187,7 +186,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             object : AnnouncementListener {
                 override fun onAnnouncement(announcement: Announcement) = onMain {
                     announce(announcement, client.userId())
-                    announced.tryEmit(announcement.eventId ?: announcement.roomId)
+                    announced.add(announcement.eventId ?: announcement.roomId)
                 }
             },
         )
@@ -198,7 +197,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                 override fun onMissed(ring: Ring) = onMain {
                     missed(ring, client.userId())
                     // (A ring missed before it rang: what a push woke the app for, said.)
-                    announced.tryEmit(ring.eventId)
+                    announced.add(ring.eventId)
                 }
             },
         )

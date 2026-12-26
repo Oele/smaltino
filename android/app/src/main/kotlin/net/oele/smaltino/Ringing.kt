@@ -101,7 +101,7 @@ object Ringing {
                             app?.notifier?.ringsAgain(ring, account)
                             // A ring is the notice of its call, not a message the core
                             // announces: a push that woke the app for it is done now (Push).
-                            app?.notifier?.announced?.tryEmit(ring.eventId)
+                            app?.notifier?.announced?.add(ring.eventId)
                         }
                         if (wereOn.size > 32) wereOn.removeFirst()
                     }
