@@ -23,7 +23,7 @@
 //! So after anything that can make the SDK follow someone new, every change to what the SDK
 //! keeps of a room (which sync answers and loaded member lists make), the people followed are
 //! counted, and when there are more than before, the encryption sync is nudged
-//! (`Verifier::nudge`): its long poll returns at once, and the SDK sends what it has queued,
+//! (`Nudges::nudge`): its long poll returns at once, and the SDK sends what it has queued,
 //! the queries among it. The SDK stays the one that sends them, so that none goes out twice.
 //! A nudge is a to-device message to this very device, which comes back on the encryption
 //! sync and changes no room, so it sets nothing off here; and as the SDK never stops
@@ -41,7 +41,7 @@ use std::sync::Arc;
 use matrix_sdk::Client;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use crate::{Subscription, verification::Verifier};
+use crate::{Subscription, nudges::Nudges};
 
 /// How many people the SDK follows the devices of, this user among them; `None` where it
 /// cannot say (the stores closed for a pause).
@@ -56,9 +56,9 @@ async fn followed(client: &Client) -> Option<usize> {
 
 /// Nudges the encryption sync whenever the SDK has begun to follow someone new: see the top
 /// of this file.
-pub(crate) fn ask_at_once(client: &Client, verifier: &Arc<Verifier>) -> Subscription {
+pub(crate) fn ask_at_once(client: &Client, nudges: &Arc<Nudges>) -> Subscription {
     let mut changes = client.room_info_notable_update_receiver();
-    let (client, verifier) = (client.clone(), verifier.clone());
+    let (client, nudges) = (client.clone(), nudges.clone());
     Subscription::spawn(async move {
         let mut before = followed(&client).await.unwrap_or(0);
         loop {
@@ -84,7 +84,7 @@ pub(crate) fn ask_at_once(client: &Client, verifier: &Arc<Verifier>) -> Subscrip
                     new = now - before,
                     "nudging the encryption sync to ask for the devices of people newly followed"
                 );
-                verifier.nudge().await;
+                nudges.nudge().await;
             }
             before = now;
         }

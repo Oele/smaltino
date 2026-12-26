@@ -1,0 +1,3 @@
+en = "Verifying a device no longer stands still for half a minute on a busy server, and a message whose key comes late is readable sooner."
+nl = "Een apparaat verifiëren staat op een drukke server niet meer een halve minuut stil, en een bericht waarvan de sleutel later komt, is eerder leesbaar."
+es = "Verificar un dispositivo ya no se detiene medio minuto en un servidor ocupado, y un mensaje cuya clave llega tarde se puede leer antes."

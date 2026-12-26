@@ -30,7 +30,7 @@ use wiremock::{
     matchers::{method, path_regex},
 };
 
-use super::{FullRooms, Pausing, SessionEnd, Verification, Verifier};
+use super::{FullRooms, Nudges, Pausing, SessionEnd, Verification, Verifier};
 
 const ADA: &str = "@ada:example.org";
 const BEN: &str = "@ben:example.org";
@@ -201,16 +201,23 @@ impl Ben {
         Arc<Verifier>,
         tokio::sync::watch::Sender<Option<SessionEnd>>,
     ) {
-        let (ended, hears_the_end) = tokio::sync::watch::channel(None);
-        let rooms = self.full_rooms().await;
-        let verifier = Verifier::new(&self.client, rooms, &Pausing::new(), hears_the_end);
+        let ended = tokio::sync::watch::Sender::new(None);
+        let (sync, pausing) = (self.sync_service().await, Pausing::new());
+        let rooms = Arc::new(FullRooms::new(sync.room_list_service()));
+        let nudges = Nudges::new(&self.client, &sync, &pausing);
+        let verifier = Verifier::new(&self.client, &rooms, &pausing, &ended, &nudges);
         (verifier, ended)
     }
 
-    async fn full_rooms(&self) -> Arc<FullRooms> {
+    async fn sync_service(&self) -> Arc<SyncService> {
         let service = SyncService::builder(self.client.clone());
-        let service = service.build().await.unwrap();
-        Arc::new(FullRooms::new(service.room_list_service()))
+        Arc::new(service.build().await.unwrap())
+    }
+
+    async fn full_rooms(&self) -> Arc<FullRooms> {
+        Arc::new(FullRooms::new(
+            self.sync_service().await.room_list_service(),
+        ))
     }
 
     async fn syncs(&self, answer: Value) {
