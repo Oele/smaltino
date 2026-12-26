@@ -44,3 +44,11 @@ lto = true
 codegen-units = 1
 strip = "debuginfo"
 panic = "abort"
+
+# The core inside the released mobile apps: four fifths of what is downloaded, so made small.
+# (It unwinds: a panic comes to the app as an error, through the bindings.)
+[profile.mobile]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1

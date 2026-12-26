@@ -6,6 +6,7 @@ the place of GitHub's site. Nothing real is built, signed, sent or asked: needs 
 key and no server. `scripts/test-publish-android.py`; scripts/check.sh runs it.
 """
 
+import gzip
 import hashlib
 import json
 import os
@@ -41,6 +42,9 @@ if name == "gradlew":
     with zipfile.ZipFile(apk, "w", zipfile.ZIP_DEFLATED) as made:
         made.writestr("classes5.dex", "\0".join([told.get("smaltino.releases", ""), told.get("smaltino.updates", "")]))
         made.writestr("said.json", json.dumps({"code": told["smaltino.versionCode"], "name": told["smaltino.versionName"]}))
+    mapping = Path("app/build/outputs/mapping/websiteRelease/mapping.txt")
+    mapping.parent.mkdir(parents=True, exist_ok=True)
+    mapping.write_text("net.oele.smaltino.Kiln -> a.a:\n" if fault != "no mapping" else "")
 elif name == "apksigner":
     print("Signer #1 certificate DN: CN=smalt, O=Oele")
     print("Signer #1 certificate SHA-256 digest: " + ("ab" if fault == "signer" else "c5") * 32)
@@ -294,6 +298,16 @@ class Publishing(unittest.TestCase):
         site = self.home / "site" / FOLDER
         self.assertEqual(sorted(p.name for p in site.iterdir()), ["map.json", f"smaltino-{self.name}.apk", "smaltino.apk", "version.json"])
         self.assertEqual((site / "version.json").read_text(), self.published["without"][1])
+
+    def test_the_mapping_file_is_kept_beside_the_apk_and_goes_nowhere(self):
+        mapping = self.checkout / f".lab/android/smaltino-{self.name}-mapping.txt.gz"
+        self.assertEqual(gzip.decompress(mapping.read_bytes()), b"net.oele.smaltino.Kiln -> a.a:\n")
+        # (What is on the site is listed above.) A build without one is not published.
+        (self.home / "calls").write_text("")
+        run = self.run_("scripts/publish-android.sh", FAULT="no mapping")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("no mapping file", run.stderr)
+        self.assertEqual(self.calls("rsync"), [])
 
     def test_a_dry_run_says_what_would_be_sent_and_sends_nothing(self):
         said = self.release("--dry-run")

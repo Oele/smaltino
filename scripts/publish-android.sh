@@ -22,6 +22,11 @@
 # installed. That key is ~/.config/smaltino/android-release.jks, with its password in the file
 # beside it: without the two no phone can be updated, only set up anew. It is not in the
 # repository and must be in the backups.
+#
+# What is published is made small by R8, which renames and moves code. With the mapping file of
+# that very build a stack trace reads as it was written (docs/ANDROID-RELEASES.md, "Reading a
+# stack trace"): it is kept beside the APK, .lab/android/smaltino-NAME-mapping.txt.gz, and goes
+# nowhere else.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # How long this run took goes into .lab/rounds.log.
@@ -78,6 +83,10 @@ apk=android/app/build/outputs/apk/website/release/app-website-release.apk
 sync "$apk"
 signer=$(PATH="$HOME/android-sdk/jdk/bin:$PATH" "$(ls -d "$HOME"/android-sdk/build-tools/*/ | tail -1)apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate DN: //p')
 [ "$signer" = "CN=smalt, O=Oele" ] || { echo "publish-android: signed by '$signer', not by smaltino's key" >&2; exit 1; }
+# (Before anything goes out: it cannot be made again afterwards.)
+mapping=android/app/build/outputs/mapping/websiteRelease/mapping.txt
+[ -s "$mapping" ] || { echo "publish-android: R8 left no mapping file ($mapping)" >&2; exit 1; }
+gzip -9 < "$mapping" > ".lab/android/smaltino-$name-mapping.txt.gz"
 
 out=$(mktemp -d)
 trap 'status=$?; rm -rf "$out"; timing_note "$status"' EXIT
