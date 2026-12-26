@@ -740,3 +740,96 @@ test("a room's files stand under the month they were sent in, and its pictures a
   await expect(filesIn(rows).first()).toContainText("notes-24.pdf");
   await shot(page, "files-months");
 });
+
+// Several files sent as one message (MSC4274) are among the room's files each by itself, in their
+// order; what is looked at is that one, and so is what is forwarded, from the files and from the
+// conversation. (In a room that is not encrypted the server does not count such a message among
+// those with a file: tests/lab.rs of the core has the encrypted one too.)
+test("files sent as one message are among the room's files each by itself, and are found by their kinds", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`together${run}`);
+  const token = await apiToken(ann);
+  const [kiln, shed] = [await createPlainRoom(token, `Harbour ${run}`), await createPlainRoom(token, `Shed ${run}`)];
+  // (One file three times: neither its address nor its message says which is meant.)
+  const url = await upload(token, PICTURE, "image/png");
+  const info = { mimetype: "image/png", w: 64, h: 48 };
+  await sendRaw(token, kiln, { msgtype: "m.image", body: "before.png", url, info });
+  const content = (words: string) => ({
+    msgtype: "dm.filament.gallery", body: words,
+    itemtypes: [
+      { itemtype: "m.image", body: "morning.png", url, info },
+      { itemtype: "m.image", body: "gone.png" },
+      { itemtype: "m.image", body: "the *ferry*", filename: "evening.png", format: "org.matrix.custom.html", formatted_body: "the <em>ferry</em>", url, info },
+      { itemtype: "m.file", body: "tides.pdf", url, info: { mimetype: "application/pdf", size: 25_000 } },
+    ],
+  });
+  const together = await sendRaw(token, kiln, content("the habour"));
+  await sendRaw(token, kiln, {
+    ...content("* the harbour, twice"), "m.new_content": content("the harbour, twice"), "m.relates_to": { rel_type: "m.replace", event_id: together },
+  });
+  await sendRaw(token, kiln, { msgtype: "m.image", body: "after.png", url, info });
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, `Harbour ${run}`);
+  await expect(messages(page).getByText("the harbour, twice")).toBeVisible();
+
+  const files = await roomInfo(page, "Files");
+  const rows = filesIn(files.getByRole("list", { name: "Files" }));
+  await expect(rows).toHaveCount(5);
+  await expect(rows.locator(".list-row-headline")).toHaveText(["after.png", "morning.png", "evening.png", "tides.pdf", "before.png"]);
+  await expect(rows.nth(3)).toContainText("File, 25 kB");
+  await shot(page, "files-together");
+  await files.getByRole("tab", { name: "Pictures and videos" }).click();
+  const tiles = files.getByRole("list", { name: "Pictures and videos" }).getByRole("button");
+  await expect(tiles).toHaveCount(4);
+  await expect(tiles.nth(2)).toHaveAccessibleName(/^Show picture: evening[.]png/);
+
+  // Looked at, the messages go by as they were sent, and those of one in their order; with what was
+  // said under each, or else of them all.
+  await tiles.nth(3).click();
+  for (const [name, said] of [["before.png", undefined], ["morning.png", "the harbour, twice"], ["the ferry", "the ferry"], ["after.png", undefined]] as const) {
+    if (name !== "before.png") await action(page, "Next picture or video").click();
+    await expect(viewer(page)).toHaveAccessibleName(name);
+    if (said) await expect(viewer(page).locator(".viewer-caption")).toHaveText(said);
+    else await expect(viewer(page).locator(".viewer-caption")).toHaveCount(0);
+  }
+  await expect(action(page, "Next picture or video")).toBeDisabled();
+  await action(page, "Previous picture or video").click();
+  await expect(viewer(page)).toHaveAccessibleName("the ferry");
+  await action(page, "Forward").click();
+  const send = async () => {
+    await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+    await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
+  };
+  await send();
+  const origin = { "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: together }) };
+  const evening = expect.objectContaining({ msgtype: "m.image", body: "the *ferry*", filename: "evening.png", formatted_body: "the <em>ferry</em>", url, ...origin });
+  await expect.poll(() => pictures(token, shed)).toEqual([evening]);
+
+  // From the files to their message; and from the conversation one of them is forwarded as well.
+  await files.getByRole("tab", { name: "All" }).click();
+  await rows.nth(3).getByRole("button", { name: "Show in conversation" }).click();
+  await expect(messages(page).locator("li.message.found")).toHaveAttribute("data-event-id", together);
+  await messages(page).getByRole("button", { name: "Show picture: morning.png" }).click();
+  await action(page, "Forward").click();
+  await send();
+  await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({ msgtype: "m.image", body: "morning.png", url, ...origin }), evening]);
+
+  // By its kind, where the server that searches takes that (asaroton).
+  await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+  const search = page.getByRole("complementary", { name: "Search" });
+  const filters = search.getByRole("group", { name: "Filters" });
+  const kind = async (from: string, to: string) => {
+    await filters.getByRole("button", { name: from }).click();
+    await page.getByRole("menu", { name: "Kind" }).getByRole("menuitemradio", { name: to }).click();
+  };
+  const versions = await (await fetch(`${LAB}/_matrix/client/versions`)).json() as { unstable_features?: Record<string, boolean> };
+  test.info().annotations.push({ type: "search by kind", description: String(!!versions.unstable_features?.["net.oele.search_filters"]) });
+  if (!versions.unstable_features?.["net.oele.search_filters"]) return;
+  const hits = search.getByRole("list", { name: "Results" }).getByRole("listitem");
+  await kind("Any kind", "Files");
+  await expect(hits).toHaveCount(1);
+  await expect(hits).toContainText("the harbour, twice");
+  await kind("Files", "Pictures and videos");
+  await expect(hits).toHaveCount(3);
+});

@@ -29,7 +29,7 @@ use super::{
     emoji_zip, shown_line,
 };
 use crate::{
-    App, Callback, Error, Result,
+    App, Callback, Error, Result, Stopper,
     outside::{Outside, Problem},
     words::t,
 };
@@ -260,37 +260,42 @@ impl App {
 
     /// Makes a pack of all its stickers: a new one of a room, called `title`, for those who
     /// may change its packs, or in the user's own (`room_id` none). Its author stays whom it
-    /// is owed to. `on_progress` and leaving it: as for [`App::bring_server_emoji`].
+    /// is owed to. `on_progress` and `stopper`: as for [`App::bring_server_emoji`].
     pub async fn bring_signal_pack(
         &self,
         room_id: Option<&str>,
         title: &str,
         link: &str,
         on_progress: Callback<Bringing>,
+        stopper: &Stopper,
     ) -> Result<Brought> {
         self.parental.check()?;
         let link = Link::given(link)?;
-        let outside = self.outside().map_err(said_of)?;
-        let pack = ask(outside, &link).await?;
-        let wanted = pack
-            .stickers
-            .into_iter()
-            .map(|sticker| {
-                Ok(Wanted {
-                    name: name_of(&sticker),
-                    url: link.file(&format!("full/{}", sticker.id))?,
-                    body: sticker.emoji,
+        let bringing = async {
+            let outside = self.outside().map_err(said_of)?;
+            let pack = ask(outside, &link).await?;
+            let wanted = pack
+                .stickers
+                .into_iter()
+                .map(|sticker| {
+                    Ok(Wanted {
+                        name: name_of(&sticker),
+                        url: link.file(&format!("full/{}", sticker.id))?,
+                        body: sticker.emoji,
+                    })
                 })
-            })
-            .collect::<Result<_>>()?;
-        let target = Target {
-            room: room_id,
-            title,
-            credit: pack.author,
-            usage: PackUse::Sticker,
+                .collect::<Result<_>>()?;
+            let target = Target {
+                room: room_id,
+                title,
+                credit: pack.author,
+                usage: PackUse::Sticker,
+            };
+            let read = |locked: Vec<u8>| link.open(&locked);
+            self.bring(target, wanted, PICTURE_AT_MOST, read, &on_progress)
+                .await
         };
-        let read = |locked: Vec<u8>| link.open(&locked);
-        self.bring(target, wanted, PICTURE_AT_MOST, read, &on_progress)
+        self.write_brought(stopper.unless_stopped(bringing).await?)
             .await
     }
 }

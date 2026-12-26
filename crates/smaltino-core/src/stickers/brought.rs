@@ -57,7 +57,7 @@ const OFFERED_AT_MOST: u32 = 4;
 const WAITED_AT_MOST: Duration = Duration::from_secs(30);
 
 /// How far an import is: how many of `all` its pictures were fetched and uploaded, or left out.
-/// With the last of them the pack is written.
+/// With the last of them the pack is written, which is not to be stopped halfway.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -90,6 +90,15 @@ pub(super) struct Target<'a> {
     /// Whom they are owed to.
     pub(super) credit: Option<String>,
     pub(super) usage: PackUse,
+}
+
+/// The pictures of an import at the user's homeserver, of which the pack is still to be written.
+pub(super) struct Ready<'a> {
+    target: Target<'a>,
+    /// The pack's name as it is written.
+    title: String,
+    images: Vec<PackImage>,
+    left_out: u32,
 }
 
 fn count(n: usize) -> u32 {
@@ -274,18 +283,19 @@ impl App {
         Ok(images)
     }
 
-    /// Fetches what is `wanted`, and makes the pack of it, or adds it to the user's own.
-    /// `read` makes the picture of what came (Signal's come locked). Nothing is written where
-    /// no picture came ([`App::pictures_from_outside`]), nor before all of them did, so that it
-    /// can be left until then by dropping this; `tell` hears how far it is.
-    pub(super) async fn bring(
+    /// Fetches what is `wanted`, for the pack of it that [`App::write_brought`] makes. `read`
+    /// makes the picture of what came (Signal's come locked); `tell` hears how far it is.
+    /// Nothing is written yet, but the pictures at the homeserver: it can be left at any
+    /// moment (`crate::Stopper`). An error where no picture came
+    /// ([`App::pictures_from_outside`]).
+    pub(super) async fn bring<'a>(
         &self,
-        target: Target<'_>,
+        target: Target<'a>,
         wanted: Vec<Wanted>,
         picture_at_most: usize,
         read: impl Fn(Vec<u8>) -> Option<Vec<u8>>,
         tell: &Callback<Bringing>,
-    ) -> Result<Brought> {
+    ) -> Result<Ready<'a>> {
         self.parental.check()?;
         let title = shown_line(target.title, NAME_CHARS).unwrap_or_default();
         if target.room.is_some()
@@ -309,7 +319,23 @@ impl App {
                 image
             })
             .collect();
-        let added = images.len();
+        Ok(Ready {
+            left_out: count(all - images.len()),
+            target,
+            title,
+            images,
+        })
+    }
+
+    /// Makes the pack of what was fetched, or adds it to the user's own.
+    pub(super) async fn write_brought(&self, ready: Ready<'_>) -> Result<Brought> {
+        let Ready {
+            target,
+            title,
+            images,
+            left_out,
+        } = ready;
+        let added = count(images.len());
         if let Some(room) = target.room {
             let room = self.room(room)?;
             let images = images.into_iter().map(|image| {
@@ -334,10 +360,7 @@ impl App {
         if let Ok(outside) = self.outside() {
             outside.forget();
         }
-        Ok(Brought {
-            added: count(added),
-            left_out: count(all - added),
-        })
+        Ok(Brought { added, left_out })
     }
 }
 

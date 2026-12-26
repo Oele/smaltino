@@ -84,9 +84,10 @@ private val lasting = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 /**
  * Asking and bringing, one thing at a time, how far the bringing is, and what went wrong with
- * the last. Whoever leaves the dialog, whichever way, ends it ([stop]; the core's work with
- * it: the bindings drop a call whose coroutine is cancelled), and nothing was written then;
- * but not once every picture is there, while the pack itself is [writing].
+ * the last. Whoever leaves the dialog, whichever way, ends it ([stop]), and nothing was
+ * written then; but not once every picture is there, while the pack itself is [writing]. The
+ * core knows first when that begins: where it says that leaving comes too late, the dialog
+ * stays ([leave]) until the pack is there.
  */
 private class Asking {
     var busy by mutableStateOf(false)
@@ -98,22 +99,28 @@ private class Asking {
     val writing get() = busy && progress?.let { it.done == it.all } == true
 
     private var going: Job? = null
+    private var stopper: Stopper? = null
 
     /** Which attempt it is: one that was left says nothing any more. */
     private var turn = 0
 
-    /** What [what] gives back is done on the main thread, and only if it was not left meanwhile. */
-    fun attempt(what: suspend (BringingListener) -> () -> Unit) {
+    /**
+     * [what] gets who is told how far it is, and what stops the core's work. What it gives back
+     * is done on the main thread, and only if it was not left meanwhile.
+     */
+    fun attempt(what: suspend (BringingListener, Stopper) -> () -> Unit) {
         if (busy) return
         over()
         busy = true
         val mine = turn
+        val stopper = Stopper()
+        this.stopper = stopper
         val told = object : BringingListener {
             override fun onProgress(progress: Bringing) = onMain { if (turn == mine) this@Asking.progress = progress }
         }
         going = lasting.launch {
             val done = try {
-                what(told)
+                what(told, stopper)
             } catch (e: ClientException) {
                 val words = errorWords(e)
                 fun() {
@@ -131,13 +138,21 @@ private class Asking {
 
     /** Ends what goes on (not a pack that is being written), and forgets what went wrong. */
     fun stop() {
-        if (!writing) going?.cancel()
+        if (stopper?.stop() != false) going?.cancel()
         over()
+    }
+
+    /** Ends what goes on, and then does [then]; not where that comes too late: the pack is being written. */
+    fun leave(then: () -> Unit) {
+        if (stopper?.stop() == false) return
+        stop()
+        then()
     }
 
     private fun over() {
         turn++
         going = null
+        stopper = null
         busy = false
         progress = null
         problem = null
@@ -322,7 +337,7 @@ private fun ShowOutside(
     content: LazyGridScope.() -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = { if (!asking.writing) onDismiss() },
+        onDismissRequest = { if (!asking.writing) asking.leave(onDismiss) },
         title = { Text(title) },
         text = {
             LazyVerticalGrid(
@@ -346,8 +361,8 @@ private fun ShowOutside(
                 if (asking.busy) LoadingInline(Modifier.testTag("outside-adding"), words = adding(asking.progress))
                 asking.problem?.let { ErrorText(it, urgent = true) }
                 FlowRow(horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onAnother, enabled = !asking.writing, modifier = Modifier.testTag("outside-another")) { Text(another) }
-                    TextButton(onClick = onDismiss, enabled = !asking.writing, modifier = Modifier.testTag("outside-cancel")) { Text(t("Cancel")) }
+                    TextButton(onClick = { asking.leave(onAnother) }, enabled = !asking.writing, modifier = Modifier.testTag("outside-another")) { Text(another) }
+                    TextButton(onClick = { asking.leave(onDismiss) }, enabled = !asking.writing, modifier = Modifier.testTag("outside-cancel")) { Text(t("Cancel")) }
                     TextButton(
                         onClick = onAdd,
                         enabled = ready && target.ready && !asking.busy,
@@ -389,7 +404,7 @@ internal fun ServerEmojiDialog(client: Client, roomId: String, onAdded: () -> Un
             asking = asking,
             onAsk = {
                 val asked = typed
-                asking.attempt {
+                asking.attempt { _, _ ->
                     val told = client.serverEmoji(asked)
                     return@attempt { list = told }
                 }
@@ -403,10 +418,7 @@ internal fun ServerEmojiDialog(client: Client, roomId: String, onAdded: () -> Un
         roomId,
         seen,
         asking,
-        onAnother = {
-            asking.stop()
-            list = null
-        },
+        onAnother = { list = null },
         onAdded = onAdded,
         onDismiss = onDismiss,
     )
@@ -459,8 +471,8 @@ private fun ChooseServerEmoji(
             val emoji = list.groups.flatMap { it.emoji }.filter { it.url in chosen }.distinctBy { it.url }
             val room = if (target.inRoom) roomId else null
             val name = target.title
-            asking.attempt { told ->
-                val done = client.bringServerEmoji(room, name, list.server, emoji, told, Stopper())
+            asking.attempt { told, stopper ->
+                val done = client.bringServerEmoji(room, name, list.server, emoji, told, stopper)
                 return@attempt { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
@@ -554,7 +566,7 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
             asking = asking,
             onAsk = {
                 val asked = link
-                asking.attempt {
+                asking.attempt { _, _ ->
                     val told = client.signalPack(asked)
                     return@attempt { pack = told to asked }
                 }
@@ -581,15 +593,12 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
         adding = { now ->
             if (now == null) t("Importing stickers…") else t("Importing stickers, {n} of {total}…", "n" to now.done, "total" to now.all)
         },
-        onAnother = {
-            asking.stop()
-            pack = null
-        },
+        onAnother = { pack = null },
         onAdd = {
             val room = if (target.inRoom) roomId else null
             val called = target.title
-            asking.attempt { told ->
-                val done = client.bringSignalPack(room, called, from, told, Stopper())
+            asking.attempt { told, stopper ->
+                val done = client.bringSignalPack(room, called, from, told, stopper)
                 return@attempt { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },

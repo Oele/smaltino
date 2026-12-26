@@ -336,8 +336,9 @@ impl Stopper {
         Arc::new(Self(smaltino_core::Stopper::default()))
     }
 
-    pub fn stop(&self) {
-        self.0.stop();
+    /// False where it comes too late: the call goes on to its end then.
+    pub fn stop(&self) -> bool {
+        self.0.stop()
     }
 }
 
@@ -2855,8 +2856,8 @@ impl Client {
     }
 
     /// Takes some of them along, into a new pack of a room or into the user's own; `listener`
-    /// is told how far it is. Stopped (`stopper`, or a Kotlin coroutine that is cancelled)
-    /// before all pictures are there, it writes nothing. See `App::bring_server_emoji`.
+    /// is told how far it is. Stopped by `stopper` before all pictures are there, it writes
+    /// nothing; `stop` says whether it came in time. See `App::bring_server_emoji`.
     pub async fn bring_server_emoji(
         self: Arc<Self>,
         room_id: Option<String>,
@@ -2869,11 +2870,11 @@ impl Client {
         in_runtime(async move {
             let told: smaltino_core::Callback<smaltino_core::Bringing> =
                 Box::new(move |progress| listener.on_progress(progress));
-            let room = room_id.as_deref();
-            let bringing = self
+            let (room, stopper) = (room_id.as_deref(), &stopper.0);
+            Ok(self
                 .app
-                .bring_server_emoji(room, &title, &server, emoji, told);
-            Ok(stopper.0.unless_stopped(bringing).await?)
+                .bring_server_emoji(room, &title, &server, emoji, told, stopper)
+                .await?)
         })
         .await
     }
@@ -2905,9 +2906,11 @@ impl Client {
         in_runtime(async move {
             let told: smaltino_core::Callback<smaltino_core::Bringing> =
                 Box::new(move |progress| listener.on_progress(progress));
-            let room = room_id.as_deref();
-            let bringing = self.app.bring_signal_pack(room, &title, &link, told);
-            Ok(stopper.0.unless_stopped(bringing).await?)
+            let (room, stopper) = (room_id.as_deref(), &stopper.0);
+            Ok(self
+                .app
+                .bring_signal_pack(room, &title, &link, told, stopper)
+                .await?)
         })
         .await
     }

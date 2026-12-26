@@ -19,10 +19,9 @@ type Picture = Detailed & { thumbnail?: string | null; label: string; caption?: 
 
 /**
  * `id` is the list's own; `eventId`, of a message that is at the server, is the same in every
- * list. `caption` is what was said under it; `together`: sent as one message with other files,
- * which cannot be forwarded one by one.
+ * list (of several files sent as one message too). `caption` is what was said under it.
  */
-export type GalleryItem = { id: string; eventId?: string; body: MediaBody; label: string; caption?: string; together?: boolean; from: From };
+export type GalleryItem = { id: string; eventId?: string; body: MediaBody; label: string; caption?: string; from: From };
 
 /** Oldest to newest in the loaded conversation or files list. Keep the selection by
  * message ID, even when history moves or two messages contain the same attachment.
@@ -54,7 +53,7 @@ export function Gallery({
     return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
   }, [onChange]);
   if (!selected) return null;
-  const { body, label, caption, together, from, eventId } = selected;
+  const { body, label, caption, from, eventId } = selected;
   const act = eventId && rooms.some((r) => r.id === roomId && r.membership === "joined")
     ? (forward: boolean) => {
         onChange();
@@ -70,7 +69,7 @@ export function Gallery({
       backTo={backTo}
       opens={act !== undefined}
       onShow={act && (() => act(false))}
-      onForward={act && !together && !suspended && destinations(rooms, roomId).length > 0 ? () => act(true) : undefined}
+      onForward={act && !suspended && destinations(rooms, roomId).length > 0 ? () => act(true) : undefined}
       previous={at > 0 ? () => onChange(items[at - 1]!.id) : undefined}
       next={at + 1 < items.length ? () => onChange(items[at + 1]!.id) : undefined}
       onClose={() => onChange()}

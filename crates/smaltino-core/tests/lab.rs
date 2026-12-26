@@ -6271,6 +6271,99 @@ async fn until_kept(
     }
 }
 
+/// A room marked as unread while its conversation is open stays so, whatever that conversation
+/// still says is read: what the app has under way as it leaves for the list, or, with the
+/// conversation open beside it, what comes in and is seen, and where the reading stops. The mark
+/// goes when the conversation is opened again, and where the room is marked as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_set_while_the_conversation_is_open_stays() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mia_name, moe_name) = (format!("markmia{run}"), format!("markmoe{run}"));
+    register(&lab, &mia_name, "mia-secret-1").await;
+    let moe_id = register(&lab, &moe_name, "moe-secret-1").await;
+    let (mia, _mia_sub, _mia_rooms) = syncing(&store, &lab, &mia_name, "mia-secret-1").await;
+    let (moe, _moe_sub, mut rooms) = syncing(&store, &lab, &moe_name, "moe-secret-1").await;
+    let room = mia
+        .create_room(Some("Kiln"), &[moe_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "moe's invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    moe.join_room(&room).await.unwrap();
+    let (on_mia, _mia_items) = channel::<Vec<TimelineItem>>();
+    let hers = mia.open_timeline(&room, on_mia).await.unwrap();
+    let (on_moe, mut items) = channel::<Vec<TimelineItem>>();
+    let open = moe.open_timeline(&room, on_moe).await.unwrap();
+    hers.send_text("the kiln is on").await.unwrap();
+    let first = wait_for(&mut items, "the first message at moe", |items| {
+        sent_as(items, "the kiln is on")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+
+    let is = |wanted: bool| {
+        let room = room.clone();
+        move |list: &Vec<RoomSummary>| (find(list, &room)?.marked_unread == wanted).then_some(())
+    };
+    moe.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread", is(true)).await;
+    // The app leaves for the list, and says how far the room was read; twice, as a page that
+    // goes out of sight and is closed then does.
+    for _ in 0..2 {
+        open.mark_left_at(&first).await.unwrap();
+        assert!(marked_at_server(&lab, &moe, &room).await, "left");
+    }
+    // Or it stays, and what comes in is seen, and read.
+    open.watching(true);
+    hers.send_text("it is at 600").await.unwrap();
+    let second = wait_for(&mut items, "the second message at moe", |items| {
+        sent_as(items, "it is at 600")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "read");
+    wait_for_fully_read(&lab, &moe, &room, &second).await;
+    open.watching(false);
+    hers.send_text("it is at 900").await.unwrap();
+    let third = wait_for(&mut items, "the third message at moe", |items| {
+        sent_as(items, "it is at 900")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+    open.mark_left_at(&third).await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "read once more");
+    assert!(moe.tending(&room).await.unwrap().marked_unread);
+
+    // Opened again, the room is read, and the mark goes.
+    let (on_again, _again_items) = channel::<Vec<TimelineItem>>();
+    let again = moe.open_timeline(&room, on_again).await.unwrap();
+    again.mark_as_read().await.unwrap();
+    wait_for(&mut rooms, "the mark gone with the opening", is(false)).await;
+    assert!(!marked_at_server(&lab, &moe, &room).await);
+
+    // Marked beside it once more, it goes as the room is marked as read.
+    moe.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread again", is(true)).await;
+    again.mark_as_read().await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "beside it");
+    moe.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut rooms, "the room marked as read", is(false)).await;
+}
+
+/// Whether the server has `room` marked as unread by `app`'s account (`m.marked_unread`).
+async fn marked_at_server(lab: &str, app: &App, room: &str) -> bool {
+    let kept = room_data_at(lab, app, room, "m.marked_unread").await;
+    kept.is_some_and(|kept| kept["unread"] == true)
+}
+
 /// How one keeps a room for oneself: among the favourites, marked as unread, heard of in
 /// full, in part or not at all. The server keeps each, and the list follows.
 #[tokio::test(flavor = "multi_thread")]
@@ -12308,11 +12401,17 @@ fn sent_as(items: &[TimelineItem], words: &str) -> Option<String> {
 
 /// Up to where `app`'s account has read `room`, as the server keeps it (`m.fully_read`).
 async fn fully_read_at(lab: &str, app: &App, room: &str) -> Option<String> {
+    let kept = room_data_at(lab, app, room, "m.fully_read").await?;
+    kept["event_id"].as_str().map(str::to_owned)
+}
+
+/// What the server keeps of `kind` for `app`'s account with `room`.
+async fn room_data_at(lab: &str, app: &App, room: &str, kind: &str) -> Option<serde_json::Value> {
     let me = app.user_id().replace('@', "%40").replace(':', "%3A");
     let room = room.replace('!', "%21").replace(':', "%3A");
-    let answer: serde_json::Value = reqwest::Client::new()
+    reqwest::Client::new()
         .get(format!(
-            "{lab}/_matrix/client/v3/user/{me}/rooms/{room}/account_data/m.fully_read"
+            "{lab}/_matrix/client/v3/user/{me}/rooms/{room}/account_data/{kind}"
         ))
         .bearer_auth(token(app))
         .send()
@@ -12320,8 +12419,7 @@ async fn fully_read_at(lab: &str, app: &App, room: &str) -> Option<String> {
         .ok()?
         .json()
         .await
-        .ok()?;
-    answer["event_id"].as_str().map(str::to_owned)
+        .ok()
 }
 
 /// Waits until the server has `app`'s account read `room` up to `event`.
@@ -19424,6 +19522,167 @@ async fn a_rooms_files_are_listed_latest_first() {
         if let Some(more) = found.more.as_deref() {
             assert_eq!(ida.room_files(&room, Some(more)).await.unwrap().files, []);
         }
+    }
+}
+
+/// Several files sent as one message (a gallery) are among a room's files each by itself, as one
+/// sent alone is, and in their order; in an unencrypted room too, where the server does not count
+/// such a message among those with a file. A search for a kind of message finds it by each of its
+/// files. And one of them is forwarded by itself.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn each_file_of_several_sent_as_one_message_is_among_a_rooms_files() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("severalilse{run}");
+    let ilse_id = register(&lab, &name, "ilse-secret-1").await;
+    let (ilse, _nel_sub, mut rooms) = syncing(&store, &lab, &name, "ilse-secret-1").await;
+    let file = |kind: &str, name: &str| serde_json::json!({ "msgtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
+    let among = |kind: &str, name: &str| serde_json::json!({ "itemtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
+    let gallery = |words: &str| {
+        serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": words, "itemtypes": [
+                among("m.image", "morning.png"),
+                { "itemtype": "m.file", "body": "gone.pdf" },
+                among("m.file", "tides.pdf"),
+            ],
+        })
+    };
+
+    for encrypted in [false, true] {
+        let made = ilse.create_room(Some("Harbour"), &[], encrypted, None);
+        let room = made.await.unwrap();
+        wait_for(&mut rooms, "the new room", |list| {
+            find(list, &room).map(|_| ())
+        })
+        .await;
+        // As another client sends them: this one sends no several files as one message.
+        let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+        let other_client = ilse.client().get_room(&room_id).unwrap();
+        let send = async |content: serde_json::Value| {
+            let sent = other_client.send_raw("m.room.message", content);
+            sent.await.unwrap().response.event_id.to_string()
+        };
+        let first = send(file("m.image", "first.png")).await;
+        let tides = send(gallery("the habour")).await;
+        let mut corrected = gallery("* the harbour");
+        corrected["m.new_content"] = gallery("the harbour");
+        corrected["m.relates_to"] =
+            serde_json::json!({ "rel_type": "m.replace", "event_id": tides });
+        send(corrected).await;
+        send(serde_json::json!({ "msgtype": "m.text", "body": "high water at nine" })).await;
+        let last = send(file("m.file", "last.pdf")).await;
+
+        // With the conversation open, as it is under its files: what was said last is loaded.
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = ilse.open_timeline(&room, on_items).await.unwrap();
+        // (Asked again until the device holds what was sent, and the server lists it all.)
+        let wanted = [
+            (last.clone(), "last.pdf", None),
+            (format!("{tides} 0"), "morning.png", Some("the harbour")),
+            (format!("{tides} 1"), "tides.pdf", Some("the harbour")),
+            (first.clone(), "first.png", None),
+        ];
+        let started = std::time::Instant::now();
+        let files = loop {
+            let found = ilse.room_files(&room, None).await.unwrap();
+            let listed: Vec<_> = (found.files.iter())
+                .map(|file| {
+                    let EventBody::Media { filename, .. } = &file.body else {
+                        panic!("not a file: {file:?}");
+                    };
+                    let together = file.together.as_deref();
+                    (file.id.clone(), filename.as_str(), together)
+                })
+                .collect();
+            if listed == wanted {
+                // Asked further back, none of it comes a second time.
+                if let Some(more) = found.more.as_deref() {
+                    let older = ilse.room_files(&room, Some(more)).await.unwrap();
+                    assert_eq!(older.files, [], "encrypted: {encrypted}");
+                }
+                break found.files;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "encrypted: {encrypted}, listed: {listed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(files.iter().all(|file| file.sender.user_id == ilse_id));
+        assert_eq!(files[1].event_id, tides);
+        assert_eq!(files[1].timestamp, files[2].timestamp);
+
+        // By its kind: where the server that searches takes that.
+        let kinds = ilse.search_abilities(Some(&room)).await.unwrap().kinds;
+        for (kind, wanted) in [
+            (SearchKind::Pictures, [&tides, &first]),
+            (SearchKind::Files, [&last, &tides]),
+        ] {
+            if !kinds.contains(&kind) {
+                eprintln!("this server is not asked for {kind:?}");
+                continue;
+            }
+            let filter = SearchFilter {
+                kind: Some(kind),
+                ..SearchFilter::default()
+            };
+            let started = std::time::Instant::now();
+            loop {
+                let found = ilse.search_room(&room, "", &filter, None).await.unwrap();
+                let hits: Vec<_> = found.hits.iter().map(|hit| &hit.event_id).collect();
+                if hits == wanted {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < TIMEOUT,
+                    "encrypted: {encrypted}, {kind:?}: {found:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        // The second of the two, forwarded: that file alone, as one sent alone is.
+        let shed = ilse
+            .create_room(Some("Shed"), &[], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut rooms, "the shed", |list| find(list, &shed).map(|_| ())).await;
+        let id = wait_for(&mut items, "the message with both", |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    id,
+                    body: EventBody::Gallery { files, .. },
+                    ..
+                } if files.len() == 2 => Some(id.clone()),
+                _ => None,
+            })
+        })
+        .await;
+        let refused = timeline.forward(&format!("{id} 2"), &shed).await;
+        assert!(matches!(refused, Err(Error::UnknownMessage)), "{refused:?}");
+        timeline.forward(&format!("{id} 1"), &shed).await.unwrap();
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let _shed_timeline = ilse.open_timeline(&shed, on_items).await.unwrap();
+        wait_for(&mut items, "the one file in the shed", |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(_),
+                    forwarded_from: Some(from),
+                    body: EventBody::Media { filename, text, .. },
+                    ..
+                } if filename == "tides.pdf" && text.is_empty() => {
+                    (from.event_id.as_ref() == Some(&tides)).then_some(())
+                }
+                _ => None,
+            })
+        })
+        .await;
     }
 }
 

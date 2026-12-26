@@ -104,12 +104,10 @@ struct RoomMedia: Identifiable {
     let name: String
     /// What was said under it, or else under all that were sent with it (`together`).
     let caption: String?
-    /// Whether it is all that its message holds: only that can be forwarded from here.
-    let alone: Bool
 
     @MainActor
     init?(id: String, eventId: String? = nil, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool,
-          requested: Bool = false, alone: Bool = true, together: String? = nil) {
+          requested: Bool = false, together: String? = nil) {
         // (Not an SVG drawing that could not be drawn: a file here, Svg.swift.)
         guard case let .media(kind, caption, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
               kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
@@ -119,15 +117,16 @@ struct RoomMedia: Identifiable {
         shown = .media(body, sender: sender, sent: sent)
         name = words.map(oneLine) ?? (caption.isEmpty ? filename : caption)
         self.caption = caption.isEmpty ? together : name
-        self.alone = alone
     }
 
-    /// Its message in `conversation`, for as long as that holds the very file that is looked at:
-    /// a room's files are a list from before a message was deleted, or its words corrected.
+    /// What it goes by in `conversation` (`filesOf`), for as long as its message there holds the
+    /// very file that is looked at: a room's files are a list from before a message was deleted,
+    /// or its words corrected.
     @MainActor
-    func message(in conversation: Conversation) -> Message? {
-        guard let eventId, case let .media(body, _, _) = shown else { return nil }
-        return conversation.items.lazy.compactMap(\.message).first { $0.eventId == eventId && holds($0.body, theFileOf: body) && forwardable($0) }
+    func file(in conversation: Conversation) -> String? {
+        guard let eventId, case let .media(body, _, _) = shown,
+              let message = conversation.items.lazy.compactMap(\.message).first(where: { $0.eventId == eventId && forwardable($0) }) else { return nil }
+        return filesOf(message).first { holds($0.body, theFileOf: body) }?.id
     }
 }
 
@@ -191,7 +190,7 @@ struct RoomMediaViewer: View {
     private var inRoom: Bool { roomId.map { session.watch($0).room?.membership == .joined } ?? false }
 
     private func mayForward(_ item: RoomMedia) -> Bool {
-        inRoom && item.alone && item.eventId != nil && session.account != .suspended && !destinations(session.rooms, here: roomId).isEmpty
+        inRoom && item.eventId != nil && session.account != .suspended && !destinations(session.rooms, here: roomId).isEmpty
     }
 
     /// (At either end the way on is dimmed, not gone: VoiceOver keeps its place on it.)
@@ -242,9 +241,9 @@ private struct ForwardMedia: View {
     private var source: Conversation { conversation ?? around }
 
     /// What is forwarded: nothing any more once it was changed or deleted, or the room left.
-    private var message: Message? {
+    private var file: String? {
         guard may(), source.isOpen(session, in: roomId) else { return nil }
-        return item.message(in: source)
+        return item.file(in: source)
     }
 
     var body: some View {
@@ -256,11 +255,11 @@ private struct ForwardMedia: View {
         } else {
             NavigationStack {
                 Group {
-                    if message != nil {
+                    if file != nil {
                         ChooseRooms(session: session, rooms: destinations(session.rooms, here: roomId), way: .forward) { chosen in
-                            guard let message else { return }
+                            guard let file else { return }
                             work.open(session, roomId: roomId, conversation: source)
-                            work.forward([message.id], to: chosen, summed: true)
+                            work.forward([file], to: chosen, summed: true)
                         }
                     } else if may(), conversation == nil, around.failed == nil, !around.isOpen(session, in: roomId) || around.opening {
                         LoadingView(words: t("Loading…"))

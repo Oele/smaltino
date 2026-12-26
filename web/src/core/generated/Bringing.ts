@@ -2,6 +2,6 @@
 
 /**
  * How far an import is: how many of `all` its pictures were fetched and uploaded, or left out.
- * With the last of them the pack is written.
+ * With the last of them the pack is written, which is not to be stopped halfway.
  */
 export type Bringing = { done: number, all: number, };

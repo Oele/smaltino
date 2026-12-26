@@ -26,6 +26,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
@@ -215,6 +216,21 @@ class WideTest : AppTest() {
         waitFor("the other conversation", hasText("the celadon ran again"))
         waitFor("that room lit", hasText("Glaze notes") and inList and isSelected())
         waitUntil("the first no longer lit") { !shownNow(hasText("Kiln rota") and inList and isSelected()) }
+
+        // Marked as unread from its row, beside its conversation: it stays so while what comes in
+        // there is read, until its row is chosen again.
+        val marked = hasText("Glaze notes") and inList and hasContentDescription(t("Marked as unread"))
+        app.onNode(hasText("Glaze notes") and inList).performTouchInput { longClick() }
+        waitFor("the way to mark it as unread", hasText(t("Mark as unread")))
+        expandSheet()
+        app.onNodeWithText(t("Mark as unread")).performScrollTo().performClick()
+        waitFor("its dot", marked)
+        write("Glaze notes", "and once more")
+        waitFor("what came in, in the conversation", hasText("and once more") and hasAnyAncestor(hasTestTag("detail-pane")))
+        Thread.sleep(3000)
+        assertTrue("the mark still there", shownNow(marked))
+        app.onNode(hasText("Glaze notes") and inList).performClick()
+        waitUntil("the mark gone") { !shownNow(marked) }
 
         // The room's info, from its name, in the same pane, beside the list; Back to the conversation.
         app.onNodeWithTag("room-title").performClick()

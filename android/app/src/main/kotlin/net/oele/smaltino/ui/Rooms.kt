@@ -517,6 +517,15 @@ fun RoomsScreen(
             // Whether what the chosen space holds is not known: asked for, or not to be had.
             val spaceUnknown = shownSpace != null && (askingSpace || spaceFailed)
             val scope = rememberCoroutineScope()
+            // Opens a room from its row. The row of the one that is open beside the list opens it
+            // once more: marked as unread meanwhile (from its row's sheet), it is read now, and the
+            // mark goes. (The conversation itself leaves a mark be that was set while it was open.)
+            val openRow: (RoomSummary) -> Unit = { room ->
+                if (room.id == selected && room.markedUnread) {
+                    scope.launch { runCatching { client.markRoomUnread(room.id, false) } }
+                }
+                onOpen(room.id)
+            }
             // The rooms the user has left, asked again as the list changes; and whether they
             // are shown.
             var left by remember { mutableStateOf<List<LeftRoom>>(emptyList()) }
@@ -574,7 +583,7 @@ fun RoomsScreen(
                                     moving(settled),
                                     selected = room.id == selected,
                                     onMore = { tended = room }.takeIf { room.membership != Membership.INVITED },
-                                ) { onOpen(room.id) }
+                                ) { openRow(room) }
                             }
                             // The way to more of the list's rooms, as at the full list's foot:
                             // without it the rail had only the first of them.
@@ -701,7 +710,7 @@ fun RoomsScreen(
                                             onMore = { tended = room },
                                             selected = room.id == selected,
                                         ) {
-                                            onOpen(room.id)
+                                            openRow(room)
                                         }
                                     }
                                 }

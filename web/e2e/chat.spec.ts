@@ -9648,6 +9648,59 @@ test("a room marked as unread has a dot in the list until it is marked as read",
   await expect(row(j, kettle).locator(".list-row-headline")).toHaveCSS("font-weight", "400");
 });
 
+// Marked as unread from the list while its conversation is open beside it, a room stays so:
+// what comes in there is seen and read, and the page left and looked at again, and still it is
+// marked, to come back to. (The next message to come in took the mark away, and so did a look
+// at another tab.) Its row chosen once more, it is read. The core's own test has the rest:
+// `a_mark_set_while_the_conversation_is_open_stays`.
+test("a room marked as unread beside its open conversation stays so until it is opened again", async ({ browser }) => {
+  const run = runId();
+  const [ida, udo] = [await register(`ida${run}`), await register(`udo${run}`)];
+  const name = `Kettle ${run}`;
+  const room = await createPlainRoom(await apiToken(ida), name, [udo]);
+  const other = await apiToken(udo);
+  await joinRoom(other, room);
+  const page = await openPage(browser);
+  await signIn(page, ida);
+  await openRow(page, name);
+  await conversationOpen(page);
+  const dot = row(page, name).getByRole("img", { name: "Marked as unread" });
+  /** What the server is told of the mark, in order. */
+  const told: boolean[] = [];
+  page.context().on("request", (request) => {
+    if (request.method() === "PUT" && request.url().endsWith("/account_data/m.marked_unread")) told.push(request.postDataJSON().unread);
+  });
+  const receipt = () => page.context().waitForEvent("request", (request) => request.method() === "POST" && request.url().includes("/receipt/"));
+
+  await row(page, name).click({ button: "right" });
+  await page.getByRole("menu", { name }).getByRole("menuitem", { name: "Mark as unread" }).click();
+  await expect(dot).toBeVisible();
+  const read = receipt();
+  await sendRaw(other, room, { msgtype: "m.text", body: "the kettle boils" });
+  await expect(messages(page).getByText("the kettle boils")).toBeInViewport();
+  await read;
+  // The page out of sight, and looked at again: where the reading stopped is told, and read.
+  const seen = (visible: boolean) =>
+    page.evaluate((visible) => {
+      Object.defineProperty(document, "visibilityState", { value: visible ? "visible" : "hidden", configurable: true });
+      Object.defineProperty(document, "hasFocus", { value: () => visible, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visible);
+  await seen(false);
+  await seen(true);
+  const again = receipt();
+  await sendRaw(other, room, { msgtype: "m.text", body: "the tea is drawn" });
+  await expect(messages(page).getByText("the tea is drawn")).toBeInViewport();
+  await again;
+  await expect(dot).toBeVisible();
+  expect(told).toEqual([true]);
+
+  // Its row chosen once more: read.
+  await row(page, name).click();
+  await expect(dot).toHaveCount(0);
+  expect(told).toEqual([true, false]);
+});
+
 // Rooms that are there to be joined: found among those the server lists, or by address.
 // The room's info, beside the conversation as in Element: the files
 // sent into the room, a link to it; and leaving a room from its row in the list.
@@ -14735,6 +14788,87 @@ test("the way to what is new leads to where an open conversation was left", asyn
   await expect(messages(u).getByText("night 1 of forty")).toBeInViewport();
   await expect(line.locator("xpath=preceding-sibling::li[1]")).toContainText("read before the night");
   await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("night 1 of forty");
+});
+
+// That the page went out of sight is told to the server, and the place where the reader left
+// comes back once it has it: on a slow connection long after she is back. What she has seen by
+// then is not offered to her as new again.
+test("what was seen after coming back is not offered as new once the server has heard", async ({ browser }) => {
+  const run = runId();
+  const bas = await register(`bas${run}`);
+  const uma = await register(`umb${run}`);
+  const token = await apiToken(bas);
+  const roomId = await createPlainRoom(token, `Slow ${run}`, [uma]);
+  const umaToken = await apiToken(uma);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "the glaze is mixed" });
+  await joinRoom(umaToken, roomId);
+  const u = await openPage(browser);
+  await signIn(u, uma);
+  await attention(u, true);
+  await openRow(u, `Slow ${run}`);
+  await expect(messages(u).getByText("the glaze is mixed")).toBeInViewport();
+
+  // Up to where she has read is kept from the server until she has been back for a while.
+  let release = () => {};
+  const gate = new Promise<void>((done) => { release = done; });
+  let told = 0;
+  await u.context().route((url) => decodeURIComponent(url.pathname).includes(`/rooms/${roomId}/receipt/m.fully_read/`), async (route) => {
+    told++;
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const seen = (visible: boolean) =>
+    u.evaluate((visible) => {
+      Object.defineProperty(document, "visibilityState", { value: visible ? "visible" : "hidden", configurable: true });
+      Object.defineProperty(document, "hasFocus", { value: () => visible, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visible);
+  const line = messages(u).locator("li.divider.unread");
+  const jump = u.getByRole("button", { name: /Jump to first unread/ });
+  try {
+    // (Come in before her eyes: nothing here is new to her as she leaves.)
+    await sendRaw(token, roomId, { msgtype: "m.text", body: "before the break" });
+    await expect(messages(u).getByText("before the break")).toBeInViewport();
+    await expect.poll(() => told, "that she saw it come in").toBeGreaterThan(0);
+    // (That she left there is the same place: it may go in a request of its own, or wait for
+    // the one that is under way.)
+    await seen(false);
+    for (let n = 1; n <= 3; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `during ${n} of three` });
+    await expect(messages(u).getByText("during 3 of three")).toBeAttached();
+
+    // Back, she sees the line with the three under it, and then twenty more come before her
+    // eyes: the line goes up out of sight, and no button leads to it.
+    await seen(true);
+    await expect(line).toBeInViewport();
+    await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("during 1 of three");
+    for (let n = 1; n <= 20; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `after ${n} of twenty` });
+    await expect(messages(u).getByText("after 20 of twenty")).toBeInViewport();
+    await expect(line).not.toBeInViewport();
+    await expect(jump).toHaveCount(0);
+  } finally {
+    release();
+  }
+  // Nor once the server has it.
+  await expect.poll(async () => {
+    const answer = await fetch(
+      `${LAB}/_matrix/client/v3/user/${encodeURIComponent(uma.userId)}/rooms/${encodeURIComponent(roomId)}/account_data/m.fully_read`,
+      { headers: { authorization: `Bearer ${umaToken}` } },
+    );
+    return answer.ok;
+  }).toBe(true);
+  await u.waitForTimeout(1500);
+  await expect(line).toHaveCount(1);
+  await expect(jump).toHaveCount(0);
+
+  // Left again, with more than a view's height said meanwhile: that is new, and offered.
+  await seen(false);
+  for (let n = 1; n <= 20; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `later ${n} of twenty` });
+  await expect(messages(u).getByText("later 20 of twenty")).toBeAttached();
+  await seen(true);
+  await jump.click();
+  await expect(line).toBeInViewport();
+  await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("later 1 of twenty");
+  await expect(jump).toHaveCount(0);
 });
 
 test("signed in anew, the line over what is new stands under what one wrote last", async ({ browser }) => {
@@ -25401,6 +25535,20 @@ test("a raised hand and an emoji are seen by everybody in the call", async ({ br
       const pill = document.querySelector(".call-gestures li")!.getBoundingClientRect();
       return { inside: pill.left >= 0 && pill.right <= innerWidth, bar: bar.right <= innerWidth, clear: over.bottom <= bar.top + 1 };
     })).toEqual({ inside: true, bar: true, clear: true });
+    // With more hands up at once (stood in here by copies of hers) more than the first is in
+    // sight above the bar, and the last can be scrolled to.
+    expect(await b.evaluate(() => {
+      const list = document.querySelector(".call-gestures ul")!;
+      const over = document.querySelector(".call-over")!;
+      const bar = document.querySelector(".call-screen .in-call-bar")!.getBoundingClientRect();
+      const copies = [1, 2, 3, 4, 5].map(() => list.appendChild(list.children[0]!.cloneNode(true)) as HTMLElement);
+      const shown = (el: Element) => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= bar.top + 1;
+      const third = shown(copies[1]!);
+      over.scrollTop = over.scrollHeight;
+      const last = shown(copies.at(-1)!);
+      copies.forEach((copy) => copy.remove());
+      return { third, last };
+    })).toEqual({ third: true, last: true });
     await b.evaluate(() => { document.documentElement.style.fontSize = ""; });
     await b.setViewportSize({ width: 1280, height: 720 });
 

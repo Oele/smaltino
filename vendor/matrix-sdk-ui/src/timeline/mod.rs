@@ -14,7 +14,8 @@
 //
 // Changed for smaltino on 2026-11-26: `TimelineEventFocusThreadMode::Automatic` passes its
 // `hide_threaded_events` on to the event cache; and on 2026-12-18: the timeline keeps the task
-// that takes its senders' profiles anew once the room's whole member list has been loaded.
+// that takes its senders' profiles anew once the room's whole member list has been loaded; and
+// on 2026-12-26: `send_fully_read`.
 // See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 //! A high-level view into a room's contents.
@@ -47,7 +48,7 @@ use matrix_sdk::{
 use mime::Mime;
 use ruma::{
     EventId, OwnedEventId, OwnedTransactionId, UserId,
-    api::client::receipt::create_receipt::v3::ReceiptType,
+    api::client::receipt::create_receipt::v3::{ReceiptType, Request as ReceiptRequest},
     events::{
         AnyMessageLikeEventContent, AnySyncTimelineEvent, Mentions,
         location::{AssetType, LocationContent, ZoomLevel},
@@ -978,6 +979,31 @@ impl Timeline {
         event_id: OwnedEventId,
     ) -> Result<bool> {
         self.send_single_receipt_inner(receipt_type, event_id, false).await
+    }
+
+    /// (smaltino) Moves the user's `m.fully_read` marker to this event, if that is more recent
+    /// than where it is, and leaves the room's unread flag as it is.
+    ///
+    /// Returns a boolean indicating if it was sent or not.
+    #[instrument(skip(self), fields(room_id = ?self.room().room_id()))]
+    pub async fn send_fully_read(&self, event_id: OwnedEventId) -> Result<bool> {
+        let decision = self
+            .controller
+            .should_send_receipt(
+                &ReceiptType::FullyRead,
+                &ReceiptThread::Unthreaded,
+                &event_id,
+                false,
+            )
+            .await;
+        let SendReceiptDecision::SendTo(event_id) = decision else {
+            return Ok(false);
+        };
+        let room = self.room();
+        let request =
+            ReceiptRequest::new(room.room_id().to_owned(), ReceiptType::FullyRead, event_id);
+        room.client().send(request).await?;
+        Ok(true)
     }
 
     /// Same as [`Self::send_single_receipt`], but lets the caller state whether

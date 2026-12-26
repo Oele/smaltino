@@ -20,7 +20,7 @@ use matrix_sdk::{
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId,
         OwnedUserId, RoomId, UInt, UserId,
-        api::client::{config::get_room_account_data, receipt::create_receipt::v3::ReceiptType},
+        api::client::config::get_room_account_data,
         events::AnyMessageLikeEventContent,
         events::Mentions,
         events::RoomAccountDataEventType,
@@ -66,6 +66,7 @@ use crate::{
     call_items::{CallChanges, CallItems, CallStanding},
     forwards::{ForwardedFrom, Origins},
     ignored::Ignored,
+    marks::Opened,
     one_line,
     pause::{Pausing, cut_off_by_a_pause},
     rooms::settle,
@@ -1253,25 +1254,25 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
     }
 }
 
-/// The type of a gallery: the name it has until it is part of Matrix, and that one.
-const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
+/// The type of a message with several files (MSC4274): the name it has until it is part of
+/// Matrix, and the one it is to have.
+pub(crate) const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
 
 /// How many files of one gallery are shown.
 const GALLERY_SHOWN: usize = 100;
 
-/// Several files sent as one message (MSC4274), read here from the message as it is: ruma reads
-/// it only with a feature that changes what the SDK keeps of what is being sent. Each file is
-/// written as a message with that file alone is, but for the name of its type. None of a file
-/// that cannot be read, or is of a kind this client does not know.
-fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+/// The files of several sent as one message (MSC4274), read here from the message as it is: ruma
+/// reads it only with a feature that changes what the SDK keeps of what is being sent. Each file
+/// is written as a message with that file alone is, but for the name of its type: here it is that
+/// message, and what it says. None of a file that cannot be read, or is of a kind this client does
+/// not know.
+fn gallery_files(other: &MessageType) -> Vec<(MessageType, EventBody)> {
     if !GALLERY_TYPES.contains(&other.msgtype()) {
-        return None;
+        return Vec::new();
     }
     let content = other.data();
-    let files: Vec<EventBody> = content
-        .get("itemtypes")?
-        .as_array()?
-        .iter()
+    let files = content.get("itemtypes").and_then(|files| files.as_array());
+    (files.into_iter().flatten())
         .filter_map(|file| {
             let mut file = file.as_object()?.clone();
             let kind = file.remove("itemtype")?;
@@ -1288,16 +1289,42 @@ fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
             if let Some(words) = words {
                 *text = words;
             }
-            Some(body)
+            Some((file, body))
         })
         .take(GALLERY_SHOWN)
+        .collect()
+}
+
+/// Several files sent as one message, as they are shown; nothing where none can be.
+fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+    let files: Vec<EventBody> = (gallery_files(other).into_iter())
+        .map(|(_, body)| body)
         .collect();
-    let formatted = serde_json::from_value::<FormattedBody>(content.into_owned().into()).ok();
-    (!files.is_empty()).then(|| EventBody::Gallery {
-        text: text.to_owned(),
-        html: safe_html(formatted.as_ref()),
-        files,
+    (!files.is_empty()).then(|| {
+        let content = other.data().into_owned();
+        let formatted = serde_json::from_value::<FormattedBody>(content.into()).ok();
+        EventBody::Gallery {
+            text: text.to_owned(),
+            html: safe_html(formatted.as_ref()),
+            files,
+        }
     })
+}
+
+/// What a file goes by that was sent with others as one message: what the message goes by, and
+/// its place among those shown of it (`files` of [`EventBody::Gallery`]).
+pub(crate) fn one_of_several(message: &str, at: usize) -> String {
+    format!("{message} {at}")
+}
+
+/// What goes to another room of a message that says `msgtype`: all of it, or the file at a place
+/// in it (of [`one_of_several`]) by itself, with its own words.
+fn to_forward(msgtype: &MessageType, at: Option<&str>) -> Option<MessageType> {
+    let Some(at) = at else {
+        return Some(msgtype.clone());
+    };
+    let (file, _) = (gallery_files(msgtype).into_iter()).nth(at.parse().ok()?)?;
+    Some(file)
 }
 
 /// A message of a type this client does not show as such: Element's effects as their
@@ -3325,6 +3352,7 @@ impl App {
         sink: Sink,
         mut distrust_next: bool,
     ) -> Result<TimelineHandle> {
+        let opened = Opened::now();
         let room = self.room(room_id)?;
         let own_user = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let turn = self.turns.of(room.room_id());
@@ -3390,7 +3418,7 @@ impl App {
             (None, Focus::Live) if !read_somewhere => newest_without_a_line(&items),
             _ => None,
         };
-        let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
+        let left = Left::opened(opened, left, &room, &focus, &self.pausing, unplaced);
         let changes = Arc::new(Mutex::new(VecDeque::with_capacity(REMEMBERED_CHANGES)));
         let former = Arc::new(Former::default());
         let updates = Subscription::spawn({
@@ -3607,6 +3635,8 @@ async fn left_at_synced(room: &Room) -> Option<OwnedEventId> {
 /// (`TimelineHandle::left_at`).
 #[derive(Debug)]
 struct Left {
+    /// When the timeline was opened: a mark "unread" that was set since stays (`marks.rs`).
+    opened: Opened,
     place: Mutex<(Option<OwnedEventId>, Option<OwnedEventId>)>,
     /// The messages of the reader's own, sent from here, that were noted as read up to
     /// (`own_read`); and the last event that was, one of those or one they saw come in
@@ -3642,6 +3672,7 @@ impl Left {
     /// `unplaced` is the newest event the room held, where nothing said up to where the
     /// reader had read (see `newest_without_a_line`).
     fn opened(
+        opened: Opened,
         left: Option<OwnedEventId>,
         room: &Room,
         focus: &Focus,
@@ -3650,6 +3681,7 @@ impl Left {
     ) -> Arc<Self> {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
+            opened,
             place: Mutex::new((left, then)),
             noted: Mutex::new((HashSet::new(), None)),
             noting: tokio::sync::Mutex::new(()),
@@ -3808,10 +3840,7 @@ impl Left {
                 return;
             }
             left.pausing.over().await;
-            match timeline
-                .send_single_receipt(ReceiptType::FullyRead, event.clone())
-                .await
-            {
+            match left.tell_read_to(&timeline, event.clone()).await {
                 // (Not sent where the server has it there or further down already.)
                 Ok(false) => {}
                 Ok(true) => {
@@ -3827,6 +3856,23 @@ impl Left {
                 Err(e) => tracing::warn!("could not note up to where the room is read: {e}"),
             }
         });
+    }
+
+    /// Tells the server that the room is read up to `event`, and whether that was further down
+    /// than it had it. The user's mark "unread" goes with it (`take_mark_away`).
+    async fn tell_read_to(&self, timeline: &Timeline, event: OwnedEventId) -> Result<bool> {
+        let further = timeline.send_fully_read(event).await?;
+        self.take_mark_away(timeline.room()).await?;
+        Ok(further)
+    }
+
+    /// Takes the user's mark "unread" off `room`, which is read now: one that was there as the
+    /// conversation was opened, and none that they set here since (`marks.rs`).
+    async fn take_mark_away(&self, room: &Room) -> Result<()> {
+        if !self.opened.before_mark_of(room) {
+            room.set_unread_flag(false).await?;
+        }
+        Ok(())
     }
 
     fn place(&self) -> std::sync::MutexGuard<'_, (Option<OwnedEventId>, Option<OwnedEventId>)> {
@@ -4501,6 +4547,9 @@ impl TimelineHandle {
     /// was, in which room, which one and when (`forwards.rs`). A file is not fetched and
     /// sent again: the new message points at the one the server already holds.
     ///
+    /// Of several files sent as one message, `id` can name one: with a space and its place in
+    /// `files` of [`EventBody::Gallery`] after the message's. That file goes by itself then.
+    ///
     /// It is queued there as a message written there is: in its place among what is sent
     /// in that room (`turns.rs`), shown there at once, and sent in the background.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
@@ -4548,13 +4597,11 @@ impl TimelineHandle {
     /// that room's turn; the transaction it is sent under.
     pub(crate) async fn queue_forward(&self, id: &str, room: &Room) -> Result<OwnedTransactionId> {
         let _turn = self.turn.of(room.room_id()).take(&self.pausing).await;
+        let (id, at) = (id.split_once(' ')).map_or((id, None), |(id, at)| (id, Some(at)));
         let item = self.item(id).await?;
-        let msgtype = item
-            .content()
-            .as_message()
-            .ok_or(Error::UnknownMessage)?
-            .msgtype()
-            .clone();
+        let msgtype = (item.content().as_message())
+            .and_then(|message| to_forward(message.msgtype(), at))
+            .ok_or(Error::UnknownMessage)?;
         let from = self.timeline().room().clone();
         let mut content = serde_json::to_value(RoomMessageEventContent::new(msgtype))?;
         if let (Some(origin), Some(fields)) = (
@@ -4928,18 +4975,23 @@ impl TimelineHandle {
     /// alone, as their privacy says. A room the user marked as unread is read now, and the
     /// mark goes: the SDK takes it away only for a receipt outside every thread, and this
     /// timeline's receipts are for the main thread (threaded events are hidden in it).
-    /// Only a mark that was there before the receipt went: one set while it was on its way
-    /// stays. (The app sends one as its page is looked at again; a click there on "Mark as
-    /// unread" in the room's info, at once, was undone by the receipt it set off.)
+    /// Only a mark that was there before the receipt went, and that the user did not set here
+    /// while this conversation was open: such a one stays until the room is opened again
+    /// (`marks.rs`). (The app sends one as its page is looked at again; a click there on "Mark
+    /// as unread" in the room's info, at once, was undone by the receipt it set off.)
     pub async fn mark_as_read(&self) -> Result<()> {
         self.pausing
             .through(|| async {
                 let room = self.timeline().room().clone();
                 let marked = room.is_marked_unread();
                 let receipt = self.privacy.read_receipt(&room.client()).await;
-                self.timeline().mark_as_read(receipt).await?;
-                if marked && room.is_marked_unread() {
-                    room.set_unread_flag(false).await?;
+                let timeline = self.timeline();
+                // (With nothing in it to send one for, the SDK would only take the mark away.)
+                if timeline.latest_event_id().await.is_some() {
+                    timeline.mark_as_read(receipt).await?;
+                }
+                if marked {
+                    self.left.take_mark_away(&room).await?;
                 }
                 Ok(())
             })
@@ -4986,9 +5038,7 @@ impl TimelineHandle {
         self.pausing.over().await;
         let event = <&EventId>::try_from(event_id)?.to_owned();
         let timeline = self.timeline();
-        timeline
-            .send_single_receipt(ReceiptType::FullyRead, event.clone())
-            .await?;
+        self.left.tell_read_to(&timeline, event.clone()).await?;
         let room = timeline.room();
         LEFT_AT
             .lock()
@@ -5410,6 +5460,40 @@ mod tests {
             assert!(!let_in(edit), "an edit of {known}");
         }
         assert!(!let_in(of("org.example.smell")));
+    }
+
+    /// One of several files sent as one message goes on by itself, by its place among those
+    /// shown: with its own words as they were written, and none of the others'.
+    #[test]
+    fn one_file_of_a_gallery_is_forwarded_by_itself() {
+        let gallery: MessageType = serde_json::from_value(serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": "Two things", "itemtypes": [
+                { "itemtype": "m.video" },
+                { "itemtype": "m.file", "body": "notes.pdf", "url": "mxc://example.org/b" },
+                {
+                    "itemtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                    "body": "the **big** one", "format": "org.matrix.custom.html",
+                    "formatted_body": "the <strong>big</strong> one", "info": { "w": 800 },
+                },
+            ],
+        }))
+        .unwrap();
+        let one =
+            |at| super::to_forward(&gallery, at).map(|file| serde_json::to_value(file).unwrap());
+        assert_eq!(
+            one(Some("1")).unwrap(),
+            serde_json::json!({
+                "msgtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                "body": "the **big** one", "format": "org.matrix.custom.html",
+                "formatted_body": "the <strong>big</strong> one", "info": { "w": 800 },
+            })
+        );
+        assert_eq!(one(Some("0")).unwrap()["body"], "notes.pdf");
+        assert_eq!(one(Some("2")), None);
+        assert_eq!(one(Some("one")), None);
+        assert_eq!(one(None).unwrap()["msgtype"], "dm.filament.gallery");
+        let words = MessageType::text_plain("no file");
+        assert!(super::to_forward(&words, Some("0")).is_none());
     }
 
     fn emoji(name: &str) -> PackImage {

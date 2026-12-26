@@ -853,6 +853,18 @@ function PollsPage({ client, room, onJump }: { client: Client; room: RoomSummary
 }
 
 type MediaBody = Extract<EventBody, { type: "media" }>;
+
+/** The files of a list the other way round: the oldest message first, and several of one message in the order they were sent in. */
+function oldestFirst(files: RoomFile[]): RoomFile[] {
+  const messages: RoomFile[][] = [];
+  for (const file of files) {
+    const last = messages.at(-1);
+    if (last?.[0]?.event_id === file.event_id) last.push(file);
+    else messages.push([file]);
+  }
+  return messages.reverse().flat();
+}
+
 const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: t("File") };
 
 /**
@@ -913,15 +925,15 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
   // Files are listed newest first. In the viewer, left always goes to newer media.
   const gallery: GalleryItem[] = [];
   if (viewing && media) {
-    for (const file of media) {
+    for (const file of oldestFirst(media)) {
       const body = file.body as MediaBody;
       if (hidden(file)) continue;
       gallery.push({
-        id: file.event_id,
+        id: file.id,
         eventId: file.event_id,
         body,
         label: fileTitle(body, file.words),
-        caption: body.text ? fileTitle(body, file.words) : undefined,
+        caption: body.text ? fileTitle(body, file.words) : file.together === null ? undefined : oneLine(file.together),
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),
@@ -930,9 +942,8 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
         },
       });
     }
-    gallery.reverse();
   }
-  const offerBy = offered ? media?.find(hidden)?.event_id : undefined;
+  const offerBy = offered ? media?.find(hidden)?.id : undefined;
   const name = room.name || t("Unnamed room");
   // What is found further back comes in under what was there (motion.ts).
   const listed = useRef<HTMLUListElement>(null);
@@ -998,8 +1009,8 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
                   <SectionHeader title={month} level={4} />
                 </li>
                 {sent.map((file) => (
-                  <Fragment key={file.event_id}>
-                    <li data-flip={`${grid ? "tile" : "row"} ${file.event_id}`}>
+                  <Fragment key={file.id}>
+                    <li data-flip={`${grid ? "tile" : "row"} ${file.id}`}>
                       <FileEntry
                         client={client}
                         file={file}
@@ -1007,16 +1018,16 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
                         hidden={hidden(file)}
                         onView={() => {
                           if (hidden(file)) ask((file.body as MediaBody).source);
-                          setViewing(file.event_id);
+                          setViewing(file.id);
                         }}
                         onJump={onJump}
                       />
                     </li>
-                    {file.event_id === offerBy && (
+                    {file.id === offerBy && (
                       <li className="media-offer-row">
                         <MediaOffer
                           client={client}
-                          focusAfter={() => listed.current?.querySelector<HTMLElement>(`:scope > [data-flip$="${CSS.escape(file.event_id)}"] :is(.list-row, .room-file-tile)`)}
+                          focusAfter={() => listed.current?.querySelector<HTMLElement>(`:scope > [data-flip$="${CSS.escape(file.id)}"] :is(.list-row, .room-file-tile)`)}
                         />
                       </li>
                     )}

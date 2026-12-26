@@ -22,19 +22,20 @@ struct AddLinkedPacks: View {
     @State private var joining = RoomJoin()
     @FocusState private var writing: Bool
 
+    private var title: String { t("Add packs from a link") }
     private var waiting: Bool { busy || joining.joining }
     private var chosen: [String] { (found?.packs ?? []).filter { !$0.everywhere && !without.contains($0.key) }.map(\.key) }
 
     var body: some View {
         Form {
+            HeadTitle(title)
             if let found { seen(found) } else { asking }
             if let problem {
                 Section { ErrorText(problem, id: "packs-link-problem") }.raised()
             }
         }
         .surfaces()
-        .navigationTitle(t("Add packs from a link"))
-        .navigationBarTitleDisplayMode(.inline)
+        .titled(atHead: title)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { answer }
         }

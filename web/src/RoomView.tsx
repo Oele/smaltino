@@ -1408,9 +1408,7 @@ function Conversation({
     return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
   }, []);
   const elsewhere = forwarding && !suspended && here?.membership === "joined" ? destinations(rooms, roomId) : [];
-  const toForward = forwarding && timeline && elsewhere.length > 0
-    ? items.find((item): item is EventItem => item.kind === "event" && item.actionable && sameFile(item, forwarding))
-    : undefined;
+  const toForward = forwarding && timeline && elsewhere.length > 0 ? fileAmong(items, forwarding) : undefined;
   useEffect(() => {
     if (!forwarding || !timeline || toForward) return;
     setForwarding(undefined);
@@ -1563,7 +1561,7 @@ function Conversation({
           rooms={elsewhere}
           onChosen={(to) => {
             setForwarding(undefined);
-            forwardTo([toForward.id], to);
+            forwardTo([toForward], to);
           }}
           onClose={() => setForwarding(undefined)}
         />
@@ -2104,14 +2102,15 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
 }
 
 /**
- * Whether the message `item` still holds the very file that was looked at. (Not whether it has
- * the same words: a list of the room's files can be from before they were corrected.)
+ * What the very file that was looked at goes by among `items` (`filesOf`), where its message still
+ * holds it. (Not whether it has the same words: a list of the room's files can be from before they
+ * were corrected.)
  */
-function sameFile(item: EventItem, file: GalleryItem): boolean {
-  const { body } = item;
-  return item.event_id === file.eventId && item.sender === file.from.id && body.type === "media" &&
-    body.source === file.body.source && body.media === file.body.media && body.filename === file.body.filename &&
-    body.mime === file.body.mime;
+function fileAmong(items: TimelineItem[], file: GalleryItem): string | undefined {
+  const item = items.find((one): one is EventItem => one.kind === "event" && one.actionable && one.event_id === file.eventId && one.sender === file.from.id);
+  return item && filesOf(item).find(({ body }) =>
+    body.source === file.body.source && body.media === file.body.media && body.filename === file.body.filename && body.mime === file.body.mime,
+  )?.id;
 }
 
 /**
@@ -2232,7 +2231,7 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
   const here = rooms.find((r) => r.id === roomId);
   const may = !suspended && here?.membership === "joined";
   const elsewhere = may ? destinations(rooms, roomId) : [];
-  const item = timeline && items.find((one): one is EventItem => one.kind === "event" && one.actionable && sameFile(one, file));
+  const item = timeline && fileAmong(items, file);
   const lost = !going && (failed || (timeline && !item) || elsewhere.length === 0);
   useEffect(() => {
     if (!lost) return;
@@ -2242,7 +2241,7 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
   useEffect(() => {
     if (going || lost || !to || !item) return;
     setGoing(true);
-    run.current = forwardTo([item.id], to, () => ended.current.onDone());
+    run.current = forwardTo([item], to, () => ended.current.onDone());
   }, [going, lost, to, item, forwardTo]);
   // (Another account comes on screen: nothing of this one's stays over it.)
   useEffect(() => {
@@ -2268,6 +2267,13 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
     );
   }
   return to || lost ? null : <ChooseRooms client={client} rooms={elsewhere} onChosen={setTo} onClose={onDone} />;
+}
+
+/** The first message under the line above what is new, by its ID; none where there is no line. */
+function eventUnderLine(items: TimelineItem[]): string | undefined {
+  const line = items.findIndex((i) => i.kind === "read_marker");
+  const under = line < 0 ? undefined : items.slice(line + 1).find((i) => i.kind === "event");
+  return under?.kind === "event" ? under.event_id ?? under.id : undefined;
 }
 
 function Messages({
@@ -2963,13 +2969,17 @@ function Messages({
   // Once the line has been on screen, what is under it has been seen: the button is not
   // offered again as the conversation moves on and the line goes up out of sight. Until
   // the reader leaves the conversation without closing it (the page out of sight): the
-  // core moves the line to where they left then, and that one is new.
+  // core moves the line to where they left then, and that one is new. That they left there is
+  // told (`leftAt`) once the server has it, which on a slow connection is long after they are
+  // back: by then they may have seen the line where it is now, and it may have gone up out of
+  // sight. So which line was seen goes by the message under it (`seenUnder`), and by `leftAt`
+  // only where there is no line.
   const seenLine = useRef(false);
+  const seenUnder = useRef<string>(undefined);
   const seenFor = useRef(leftAt);
-  if (seenFor.current !== leftAt) {
-    seenFor.current = leftAt;
-    seenLine.current = false;
-  }
+  const under = eventUnderLine(events);
+  if (under ? seenUnder.current !== under : seenFor.current !== leftAt) seenLine.current = false;
+  seenFor.current = leftAt;
   const newLine = () => scroller.current?.querySelector<HTMLElement>("li.divider.unread");
   // The line where it is loaded and drawn (as it is unless it is the last item), but above what
   // is drawn (WINDOW): then it is above what is on screen, too.
@@ -3008,7 +3018,10 @@ function Messages({
     const line = newLine();
     // (Seen only on a page in sight: what comes in under the line while it is not moves the
     // line up out of view unseen.)
-    if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) seenLine.current = true;
+    if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) {
+      seenLine.current = true;
+      seenUnder.current = under;
+    }
     // With much that is new, the place the reader left at is further back than what is
     // loaded: no line yet, and all the more reason for the button.
     const notLoaded = Boolean(leftAt) && !around && Boolean(leftFar);
@@ -3097,7 +3110,6 @@ function Messages({
           body,
           label,
           caption,
-          together: item.body.type === "gallery",
           from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
         });
       }
@@ -4241,7 +4253,7 @@ export function unsentWords(why: NotSent): string {
 /**
  * What a message holds to be looked at, listened to or saved: its one file, or the several that
  * were sent together (a gallery), each with an ID of its own, what it is called, and what was said
- * under it, or else under all of them.
+ * under it, or else under all of them. (By that ID the core forwards the one file.)
  */
 function filesOf({ id, body, words }: EventItem): { id: string; body: MediaBody; label: string; caption?: string }[] {
   if (body.type === "media") {

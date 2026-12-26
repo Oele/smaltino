@@ -118,3 +118,36 @@ extension SectionHeader where Title == Text {
         self.init(tone: tone, expanded: expanded, fold: fold, named: words, badge: badge, atTop: atTop, inCards: inCards) { Text(words) }
     }
 }
+
+extension View {
+    /// The title of a page of a sheet whose bar has no room for it beside a long answer ("Join
+    /// and add"), which iOS cuts short there: `HeadTitle` shows it whole, as the first thing on
+    /// the page. The bar keeps it as its name, not shown (as the room list's does, RoomsView.swift).
+    func titled(atHead title: String) -> some View {
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+            }
+    }
+}
+
+/// The title of a page at its head, whole, on as many lines as it takes: the first section of a
+/// form that is `titled(atHead:)`. As the question over leaving a space (LeaveSpace.swift).
+struct HeadTitle: View {
+    let words: String
+
+    init(_ words: String) { self.words = words }
+
+    var body: some View {
+        Section {
+            Text(words)
+                .font(.titleLarge)
+                .foregroundStyle(Theme.onSurface)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("page-title")
+        }
+        .listRowBackground(Color.clear)
+    }
+}

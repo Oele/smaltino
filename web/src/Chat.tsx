@@ -523,6 +523,15 @@ function Conversations({
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /**
+   * Opens a conversation from its row. The row of the one that is open beside the list opens it
+   * once more: marked as unread meanwhile (from its row's menu), it is read now, and the mark
+   * goes. (The conversation itself leaves a mark be that was set while it was open.)
+   */
+  const openRow = (room: RoomSummary) => {
+    if (room.id === selected && room.marked_unread) client.markRoomUnread(room.id, false).catch(() => {});
+    setSelected(room.id);
+  };
   /** Opens a conversation found among the Chats: the search has done its work. */
   const openChat = (roomId: string) => {
     setSearch(undefined);
@@ -1055,7 +1064,7 @@ function Conversations({
             <ul className="rail" aria-label={t("Conversations")}>
               {sections.flatMap(({ holds }) => inList.filter(holds)).map((r) => (
                 <li key={r.id} data-flip={`rail ${r.id}`}>
-                  <RailRoom client={client} room={r} current={r.id === selected} onSelect={() => setSelected(r.id)} />
+                  <RailRoom client={client} room={r} current={r.id === selected} onSelect={() => openRow(r)} />
                 </li>
               ))}
             </ul>
@@ -1113,7 +1122,7 @@ function Conversations({
                           client={client}
                           room={r}
                           current={r.id === selected}
-                          onSelect={() => setSelected(r.id)}
+                          onSelect={() => openRow(r)}
                           onSaid={overAll.say}
                           onLists={() => setListing(r)}
                           // A room left from the list while it is open is closed with it.

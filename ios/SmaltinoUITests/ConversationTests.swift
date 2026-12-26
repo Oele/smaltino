@@ -109,7 +109,9 @@ struct HeldSends {
     let proxy: String
     let id: Int
 
-    static func start(_ proxy: String, signedInAs name: String) async throws -> HeldSends {
+    /// With `path`, other requests than the messages: those whose path fits that expression.
+    static func start(_ proxy: String, signedInAs name: String, _ method: String = "PUT",
+                      path: String = "/send/m\\.room\\.(message|encrypted)/") async throws -> HeldSends {
         var token: String?
         for select in [["path": name], ["body": name]] where token == nil {
             let entries = try await askProxy(proxy, "POST", "/_proxy/log", select) as? [[String: Any]] ?? []
@@ -117,7 +119,7 @@ struct HeldSends {
         }
         guard let token else { throw LabError(what: "the app's access token, at the lab proxy") }
         let made = try await askProxy(proxy, "POST", "/_proxy/rules", [
-            "action": "stall", "method": "PUT", "path": "/send/m\\.room\\.(message|encrypted)/", "token": token,
+            "action": "stall", "method": method, "path": path, "token": token,
         ]) as? [String: Any]
         guard let id = made?["id"] as? Int else { throw LabError(what: "a rule at the lab proxy") }
         return HeldSends(proxy: proxy, id: id)

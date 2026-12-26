@@ -270,6 +270,7 @@ final class PacksTests: RoomTest {
         let bowl = app.buttons[":bowl:"]
         XCTAssertTrue(bowl.waitForExistence(timeout: 30), "its emoji")
         XCTAssertTrue(app.staticTexts["Clay"].exists, "in its own group")
+        XCTAssertEqual(element("page-title").label, "Emoji of \(name)", "whose they are, whole at the head of the page")
         bowl.tap()
         app.buttons[":gone:"].tap()
         XCTAssertEqual(element("outside-chosen").label, "2 chosen")
@@ -466,6 +467,7 @@ final class PacksTests: RoomTest {
         _ = try await openPicker("signal", tab: "tab-Stickers")
         touch(element("stickers-from-signal"), until: element("signal-link"), "the page for the link")
         XCTAssertFalse(element("signal-link-ask").isEnabled, "no link yet")
+        XCTAssertEqual(element("page-title").label, "Stickers from Signal", "whole at the head of the page")
         writeAtOnce("\(server.address)/addstickers/#pack_id=\(id)&pack_key=\(String(repeating: "a1", count: 32))", in: "signal-link")
         shot("signal-link")
         XCTAssertEqual(server.asked, [], "nothing asked yet")

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -49,6 +51,7 @@ import net.oele.smaltino.core.Person
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
 import net.oele.smaltino.ui.CallDevices
+import net.oele.smaltino.ui.CallOver
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
 import net.oele.smaltino.ui.IncomingCall
@@ -521,6 +524,30 @@ class LargeTextTest {
         compose.runOnIdle { call = call.copy(microphones = emptyList()) }
         compose.onNodeWithTag("call-input-phone").assertDoesNotExist()
         row("output-speaker").assertIsSelected()
+    }
+
+    /**
+     * Hands that are up over a call, at twice the size where little room is left above the
+     * call's bar: none is out of reach, and none is drawn over the edge.
+     */
+    @Test
+    fun everyRaisedHandIsReachedWhereThereIsLittleRoom() {
+        val names = listOf("Annabel van der Berg", "Ben", "Carolien", "Dirk", "Esther", "Femke")
+        val call = CallState("ann", "wheel", "Wheel", connected = true, hands = names)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Box(Modifier.size(320.dp, 200.dp).testTag("call-room")) { CallOver(call, nameOf = { it }) }
+                }
+            }
+        }
+        val room = bounds("call-room")
+        for (name in names + names.first()) {
+            val hand = compose.onNodeWithContentDescription(t("{name} raised a hand", "name" to name), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            val at = hand.getUnclippedBoundsInRoot()
+            assertTrue("$name: $at in $room", at.left >= room.left && at.right <= room.right && at.top >= room.top - 1.dp && at.bottom <= room.bottom + 1.dp)
+        }
+        shot("large-call-hands")
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)

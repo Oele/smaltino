@@ -129,7 +129,9 @@ private struct AskSection: View {
 
 /// Asking and bringing, one thing at a time, how far the bringing is, and what went wrong with
 /// the last. Whoever leaves the page ends it (`stop`), and nothing was written then; but not
-/// once every picture is there, while the pack itself is `writing`.
+/// once every picture is there, while the pack itself is `writing`. The core knows first when
+/// that begins: where it says that leaving comes too late, the page stays (`leave`) until the
+/// pack is there.
 @MainActor @Observable
 private final class Bringer {
     private(set) var busy = false
@@ -171,8 +173,16 @@ private final class Bringer {
 
     /// Ends what goes on (not a pack that is being written), and forgets what went wrong.
     func stop() {
-        if !writing { stopper?.stop() }
+        _ = stopper?.stop()
         over()
+    }
+
+    /// Ends what goes on, and then does `then`; not where that comes too late: the pack is being
+    /// written.
+    func leave(then: () -> Void) {
+        if stopper?.stop() == false { return }
+        over()
+        then()
     }
 
     private func over() {
@@ -228,6 +238,7 @@ struct AddServerEmoji: View {
 
     var body: some View {
         Form {
+            HeadTitle(title)
             if let brought {
                 Section { Text(partly(brought)).accessibilityIdentifier("outside-partly") }.raised()
             } else if let list {
@@ -242,8 +253,7 @@ struct AddServerEmoji: View {
             }
         }
         .surfaces()
-        .navigationTitle(list.map { t("Emoji of {server}", ["server": $0.server]) } ?? t("Emoji of a Mastodon server"))
-        .navigationBarTitleDisplayMode(.inline)
+        .titled(atHead: title)
         .navigationBarBackButtonHidden(bringer.writing)
         .interactiveDismissDisabled(bringer.writing)
         .onDisappear { bringer.stop() }
@@ -260,6 +270,8 @@ struct AddServerEmoji: View {
             }
         }
     }
+
+    private var title: String { list.map { t("Emoji of {server}", ["server": $0.server]) } ?? t("Emoji of a Mastodon server") }
 
     private var note: String {
         guard let server else { return t("The server you name sees your network address. It is asked once you choose Show emoji.") }
@@ -324,10 +336,11 @@ struct AddServerEmoji: View {
         }
         Section {
             Button(t("Another server")) {
-                bringer.stop()
-                self.list = nil
-                chosen = []
-                sought = ""
+                bringer.leave {
+                    self.list = nil
+                    chosen = []
+                    sought = ""
+                }
             }
             .disabled(bringer.writing)
             .accessibilityIdentifier("outside-another")
@@ -399,6 +412,7 @@ struct AddSignalStickers: View {
     var body: some View {
         NavigationStack {
             Form {
+                HeadTitle(t("Stickers from Signal"))
                 if let brought {
                     Section { Text(partly(brought)).accessibilityIdentifier("outside-partly") }.raised()
                 } else if let pack {
@@ -414,11 +428,10 @@ struct AddSignalStickers: View {
                 }
             }
             .surfaces()
-            .navigationTitle(t("Stickers from Signal"))
-            .navigationBarTitleDisplayMode(.inline)
+            .titled(atHead: t("Stickers from Signal"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if brought == nil { Button(t("Cancel")) { dismiss() }.disabled(bringer.writing).onGlass() }
+                    if brought == nil { Button(t("Cancel")) { bringer.leave { dismiss() } }.disabled(bringer.writing).onGlass() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if brought != nil {
@@ -466,8 +479,7 @@ struct AddSignalStickers: View {
         }
         Section {
             Button(t("Another link")) {
-                bringer.stop()
-                self.pack = nil
+                bringer.leave { self.pack = nil }
             }
             .disabled(bringer.writing)
             .accessibilityIdentifier("outside-another")

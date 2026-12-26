@@ -264,8 +264,8 @@ async function handle(request: Request): Promise<unknown> {
       }
     }
     case "stop":
-      stoppers.get(request.listener)?.stop();
-      return undefined;
+      // (Of one that is over: too late.)
+      return stoppers.get(request.listener)?.stop() ?? false;
     case "subscribe": {
       // (Awaited: what is subscribed to may take a moment to begin, as joining a call does.)
       const updates = stream(request.listener);

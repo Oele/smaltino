@@ -63,6 +63,24 @@ final class WideTests: RoomTest {
         shot("wide-ipad-light")
         shot("wide-room")
 
+        // Marked as unread from its row, beside its conversation: it stays so while what comes in
+        // there is read, until its row is chosen again.
+        let marking = app.buttons["room-unread"]
+        for _ in 0..<4 where !marking.exists {
+            kilnRow.press(forDuration: 1)
+            _ = marking.waitForExistence(timeout: 8)
+        }
+        XCTAssertEqual(marking.label, "Mark as unread")
+        marking.tap()
+        try await eventually("marked unread, as the server has it") { try await me.markedUnread(kilnId) }
+        try await pip.send("the kiln cools", to: kilnId)
+        XCTAssertTrue(message("the kiln cools").waitForExistence(timeout: 30), "what came in, in the conversation")
+        try await Task.sleep(for: .seconds(3))
+        let still = try await me.markedUnread(kilnId)
+        XCTAssertTrue(still, "the mark, still there")
+        kilnRow.tap()
+        try await eventually("read, as the server has it") { try await !me.markedUnread(kilnId) }
+
         // A link to the other room: that room beside the list instead, lit there.
         let link = message(toGlaze)
         XCTAssertTrue(link.waitForExistence(timeout: 30), "the message with the link")

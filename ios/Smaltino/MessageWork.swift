@@ -153,8 +153,8 @@ final class MessageWork {
         chosen = now
     }
 
-    /// Sends messages on to other conversations, in the order they were said, to each as
-    /// one written there goes (SendTo.swift). To one, it says so: as one message that was
+    /// Sends messages on to other conversations (or one file of a message: `filesOf`), in the
+    /// order they were said, to each as one written there goes (SendTo.swift). To one, it says so: as one message that was
     /// sent on, or (`together`) as so many that were chosen; to several, or where it did not
     /// go, how it went in each (`sending`). `summed`: so to one as well, where the words said
     /// for a moment would be out of sight (over a picture that is looked at).
@@ -162,9 +162,9 @@ final class MessageWork {
         guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
         let ordered = conversation.items.compactMap(\.message).enumerated()
-            .filter { ids.contains($0.element.id) }
             .sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }
             .map(\.element.id)
+            .flatMap { message in ids.filter { $0 == message || $0.hasPrefix("\(message) ") } }
         guard !ordered.isEmpty else { return }
         let run = SendingTo(rooms: rooms) { [weak self] room, was in
             if !was.waiting.isEmpty, let session = self?.session {

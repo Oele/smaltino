@@ -139,6 +139,10 @@ final class Furniture {
     /// Whether the conversation has been laid out, at its latest message: before that, what
     /// is said to be in sight may be what stood there for a moment as it was laid out.
     private(set) var settled = false
+    /// The message under the line above what is new now, and the one under it when that line was
+    /// seen, by their event IDs.
+    @ObservationIgnored var underLine: (() -> String?)?
+    @ObservationIgnored private var seenUnder: String?
     /// Goes to the room's first message from a moment on (milliseconds), for a day's line;
     /// with none, has a day chosen first.
     @ObservationIgnored var toDate: ((UInt64?) -> Void)?
@@ -155,18 +159,39 @@ final class Furniture {
 
     func sight(ofLine inSight: Bool) {
         if lineInSight != inSight { lineInSight = inSight }
-        if settled && inSight && !seenLine { seenLine = true }
+        if inSight { saw() }
     }
 
     func settle() {
         settled = true
-        if lineInSight { seenLine = true }
+        if lineInSight { saw() }
     }
 
-    /// The reader left the conversation without closing it (the app was put away with it
-    /// open): the line they come back to is a new one, not yet seen.
-    func leftAgain() {
+    private func saw() {
+        guard settled else { return }
+        seenUnder = underLine?()
+        if !seenLine { seenLine = true }
+    }
+
+    /// The line stands over another message than it did, `message`. The reader left the
+    /// conversation without closing it (the app was put away with it open): the line they come
+    /// back to is a new one, not yet seen.
+    func line(over message: String?) {
+        guard let message, message != seenUnder, seenLine else { return }
         seenLine = false
+        // (In sight where it stands now too, it is seen: nothing else tells that.)
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            if lineInSight { saw() }
+        }
+    }
+
+    /// The reader left the conversation without closing it, and the server has that now. On a
+    /// slow connection that is long after they came back: by then they may have seen the line
+    /// where it is, and it may have gone up out of sight. So which line was seen goes by the
+    /// message under it (`line`), and by this only where there is no line.
+    func leftAgain() {
+        if underLine?() == nil { seenLine = false }
     }
 }
 
@@ -233,7 +258,9 @@ struct ConversationFurniture: ViewModifier {
                 if !Task.isCancelled { furniture.settle() }
             }
             .task { await LiveSharing.shared.follow(session) }
+            .onChange(of: conversation.underLine) { furniture.line(over: conversation.underLine) }
             .onAppear {
+                furniture.underLine = { [weak conversation] in conversation?.underLine }
                 furniture.toDate = { from in
                     if let from {
                         go(from: from)

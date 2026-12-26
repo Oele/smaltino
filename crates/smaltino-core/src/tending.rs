@@ -21,7 +21,7 @@ use matrix_sdk_ui::timeline::RoomExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{App, Error, Result};
+use crate::{App, Error, Result, marks};
 
 /// How long the notification settings are waited for when a room's are asked.
 const MODE_WAIT: Duration = Duration::from_secs(5);
@@ -210,10 +210,20 @@ impl App {
     }
 
     /// Marks a room as unread, to come back to; or as read, which also tells the server
-    /// that everything in it has been read.
+    /// that everything in it has been read. Marked as unread, it stays so until its
+    /// conversation is opened (again) or it is marked as read, whatever a conversation of it
+    /// that is open now still says is read (`marks.rs`).
     pub async fn mark_room_unread(&self, room_id: &str, unread: bool) -> Result<()> {
         let room = self.room(room_id)?;
-        room.set_unread_flag(unread).await?;
+        if unread {
+            marks::set(&room);
+        } else {
+            marks::gone(&room);
+        }
+        if let Err(e) = room.set_unread_flag(unread).await {
+            marks::gone(&room);
+            return Err(e.into());
+        }
         if !unread {
             let timeline = room.timeline().await?;
             let receipt = self.presenting.chosen.read_receipt(&self.client).await;
@@ -262,6 +272,7 @@ impl App {
         event: OwnedEventId,
         before: &[OwnedEventId],
     ) -> Result<()> {
+        marks::gone(room);
         let read = room.read_receipts();
         let known_before = |id: &OwnedEventId| id == &event || before.contains(id);
         // An unmatched receipt arriving during the action might already be further.
