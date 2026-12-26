@@ -67,6 +67,7 @@ use crate::{
     App, Callback, Person, Result, Subscription,
     full_rooms::FullRooms,
     parental::Rules,
+    redactions::Named,
     ring_again::goes_on_from,
     rooms::{in_call_as_read, membership_since},
 };
@@ -563,7 +564,7 @@ impl Ears {
             return;
         };
         if kind == "m.room.redaction" {
-            self.redaction(raw);
+            self.redaction(raw, Named::of(room));
             return;
         }
         let own = sender == room.own_user_id();
@@ -639,19 +640,12 @@ impl Ears {
     }
 
     /// Keeps the event a redaction takes away: where it is a word of a call, its ring is given
-    /// up (MSC4075 takes a redacted invitation out of the map of sticky events). Its ID is in
-    /// the content from room version 11 on, and beside it before.
-    fn redaction(&self, raw: &Raw<AnySyncTimelineEvent>) {
+    /// up (MSC4075 takes a redacted invitation out of the map of sticky events).
+    fn redaction(&self, raw: &Raw<AnySyncTimelineEvent>, named: Named) {
         let redacts = raw
-            .get_field::<OwnedEventId>("redacts")
+            .deserialize_as_unchecked::<serde_json::Value>()
             .ok()
-            .flatten()
-            .or_else(|| {
-                raw.get_field::<serde_json::Value>("content")
-                    .ok()
-                    .flatten()
-                    .and_then(|content| OwnedEventId::try_from(content["redacts"].as_str()?).ok())
-            });
+            .and_then(|event| OwnedEventId::try_from(named.event(&event)?).ok());
         if let Some(redacts) = redacts {
             remember(&self.redacted, &redacts);
             self.stirred.send_replace(());

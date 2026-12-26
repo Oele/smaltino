@@ -69,6 +69,7 @@ mod push;
 mod qrlogin;
 mod quotes;
 mod recent_emoji;
+mod redactions;
 mod renewals;
 mod replaced;
 mod restricted;
