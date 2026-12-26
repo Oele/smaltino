@@ -127,6 +127,70 @@ private struct AskSection: View {
     }
 }
 
+/// Asking and bringing, one thing at a time, how far the bringing is, and what went wrong with
+/// the last. Whoever leaves the page ends it (`stop`), and nothing was written then; but not
+/// once every picture is there, while the pack itself is `writing`.
+@MainActor @Observable
+private final class Bringer {
+    private(set) var busy = false
+    private(set) var progress: Bringing?
+    var problem: String?
+
+    var writing: Bool { busy && progress.map { $0.done == $0.all } == true }
+
+    /// Which attempt it is: one that was left says nothing any more.
+    @ObservationIgnored private var turn = 0
+    @ObservationIgnored private var stopper: Stopper?
+
+    /// `what` gets who is told how far it is, and what stops the core's work: the bindings go
+    /// on waiting for a call when the task that asked is cancelled. What it gives back is done
+    /// only if it was not left meanwhile.
+    func attempt(_ what: @escaping @MainActor (_ told: BringingListener, _ stopper: Stopper) async throws -> @MainActor () -> Void) {
+        guard !busy else { return }
+        over()
+        busy = true
+        let mine = turn
+        let stopper = Stopper()
+        self.stopper = stopper
+        let told = BringingHeard { [weak self] progress in
+            onMain { if let self, self.turn == mine { self.progress = progress } }
+        }
+        Task {
+            do {
+                let done = try await what(told, stopper)
+                guard turn == mine else { return }
+                over()
+                done()
+            } catch {
+                guard turn == mine else { return }
+                over()
+                problem = said(error)
+            }
+        }
+    }
+
+    /// Ends what goes on (not a pack that is being written), and forgets what went wrong.
+    func stop() {
+        if !writing { stopper?.stop() }
+        over()
+    }
+
+    private func over() {
+        turn += 1
+        stopper = nil
+        busy = false
+        progress = nil
+        problem = nil
+    }
+}
+
+/// The core tells how far it is on a thread of its own.
+private final class BringingHeard: BringingListener, @unchecked Sendable {
+    private let heard: @Sendable (Bringing) -> Void
+    init(_ heard: @escaping @Sendable (Bringing) -> Void) { self.heard = heard }
+    func onProgress(progress: Bringing) { heard(progress) }
+}
+
 /// The sentence about what came to stand in the pack, where not every picture could be had.
 private func partly(_ brought: Brought) -> String {
     t("Added {added}. {left} could not be had or used.", ["added": brought.added, "left": brought.leftOut])
@@ -145,8 +209,7 @@ struct AddServerEmoji: View {
     @State private var chosen: Set<String> = []
     @State private var sought = ""
     @State private var target = Target(name: "")
-    @State private var busy = false
-    @State private var problem: String?
+    @State private var bringer = Bringer()
     @State private var brought: Brought?
 
     /// The server that is meant, as the core reads it: named before it is asked.
@@ -170,28 +233,29 @@ struct AddServerEmoji: View {
             } else if let list {
                 choosing(list)
             } else {
-                AskSection(label: t("Name of the server"), prompt: "example.social", note: note, id: "emoji-server", busy: busy,
+                AskSection(label: t("Name of the server"), prompt: "example.social", note: note, id: "emoji-server", busy: bringer.busy,
                            typed: $typed, ask: ask)
-                    .onChange(of: typed) { problem = nil }
+                    .onChange(of: typed) { bringer.problem = nil }
             }
-            if let problem {
+            if let problem = bringer.problem {
                 Section { ErrorText(problem, id: "outside-problem") }.raised()
             }
         }
         .surfaces()
         .navigationTitle(list.map { t("Emoji of {server}", ["server": $0.server]) } ?? t("Emoji of a Mastodon server"))
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(busy && list != nil)
-        .interactiveDismissDisabled(busy && list != nil)
+        .navigationBarBackButtonHidden(bringer.writing)
+        .interactiveDismissDisabled(bringer.writing)
+        .onDisappear { bringer.stop() }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 if brought != nil {
                     SheetAnswer(title: t("Close"), id: "outside-close", action: added)
                 } else if list != nil {
                     SheetAnswer(title: t("Add"), id: "outside-add",
-                                enabled: !busy && !chosen.isEmpty && chosen.count <= takenAtMost && target.ready, action: bring)
+                                enabled: !bringer.busy && !chosen.isEmpty && chosen.count <= takenAtMost && target.ready, action: bring)
                 } else {
-                    SheetAnswer(title: t("Show emoji"), id: "emoji-server-ask", enabled: server != nil && !busy, action: ask)
+                    SheetAnswer(title: t("Show emoji"), id: "emoji-server-ask", enabled: server != nil && !bringer.busy, action: ask)
                 }
             }
         }
@@ -220,7 +284,7 @@ struct AddServerEmoji: View {
                         if wholly { chosen.subtract(inSight) } else { chosen.formUnion(inSight) }
                     } label: { Text(wholly ? t("Choose none") : t("Choose all")).touchArea() }
                         .buttonStyle(.borderless)
-                        .disabled(inSight.isEmpty || busy)
+                        .disabled(inSight.isEmpty || bringer.busy)
                         .accessibilityIdentifier("outside-all")
                 }
                 ScrollView {
@@ -250,17 +314,22 @@ struct AddServerEmoji: View {
                 }
             }
             .raised()
-            TargetSections(session: session, roomId: roomId, disabled: busy, target: $target)
+            TargetSections(session: session, roomId: roomId, disabled: bringer.busy, target: $target)
         }
-        if busy { Section { LoadingInline(words: t("Importing emoji…")) }.raised() }
+        if bringer.busy {
+            Section {
+                LoadingInline(words: bringer.progress.map { t("Importing emoji, {n} of {total}…", ["n": $0.done, "total": $0.all]) } ?? t("Importing emoji…"))
+            }
+            .raised()
+        }
         Section {
             Button(t("Another server")) {
+                bringer.stop()
                 self.list = nil
                 chosen = []
                 sought = ""
-                problem = nil
             }
-            .disabled(busy)
+            .disabled(bringer.writing)
             .accessibilityIdentifier("outside-another")
         }
         .raised()
@@ -281,29 +350,21 @@ struct AddServerEmoji: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .disabled(busy)
+        .disabled(bringer.busy)
         .accessibilityLabel(":\(emoji.name):")
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("server-emoji")
     }
 
-    private func attempt(_ what: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        problem = nil
-        Task {
-            do { try await what() } catch { problem = said(error) }
-            busy = false
-        }
-    }
-
     private func ask() {
         guard server != nil else { return }
         let asked = typed
-        attempt {
+        bringer.attempt { _, _ in
             let told = try await session.client.serverEmoji(server: asked)
-            target.name = told.server
-            list = told
+            return {
+                target.name = told.server
+                list = told
+            }
         }
     }
 
@@ -312,10 +373,10 @@ struct AddServerEmoji: View {
         // (One picture under two names goes along once.)
         var left = chosen
         let emoji = list.groups.flatMap(\.emoji).filter { left.remove($0.url) != nil }
-        attempt {
+        bringer.attempt { told, stopper in
             let done = try await session.client.bringServerEmoji(roomId: target.inRoom ? roomId : nil, title: target.title,
-                                                                 server: list.server, emoji: emoji)
-            if done.leftOut > 0 { brought = done } else { added() }
+                                                                 server: list.server, emoji: emoji, listener: told, stopper: stopper)
+            return { if done.leftOut > 0 { brought = done } else { added() } }
         }
     }
 }
@@ -332,8 +393,7 @@ struct AddSignalStickers: View {
     /// The link `pack` was asked by: the field may say another by the time it comes.
     @State private var from = ""
     @State private var target = Target(name: "")
-    @State private var busy = false
-    @State private var problem: String?
+    @State private var bringer = Bringer()
     @State private var brought: Brought?
 
     var body: some View {
@@ -346,10 +406,10 @@ struct AddSignalStickers: View {
                 } else {
                     AskSection(label: t("Link to a sticker pack"), prompt: "https://signal.art/addstickers/#pack_id=…",
                                note: t("Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers."),
-                               id: "signal-link", busy: busy, typed: $link, ask: ask)
-                        .onChange(of: link) { problem = nil }
+                               id: "signal-link", busy: bringer.busy, typed: $link, ask: ask)
+                        .onChange(of: link) { bringer.problem = nil }
                 }
-                if let problem {
+                if let problem = bringer.problem {
                     Section { ErrorText(problem, id: "outside-problem") }.raised()
                 }
             }
@@ -358,20 +418,21 @@ struct AddSignalStickers: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if brought == nil { Button(t("Cancel")) { dismiss() }.disabled(busy && pack != nil).onGlass() }
+                    if brought == nil { Button(t("Cancel")) { dismiss() }.disabled(bringer.writing).onGlass() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if brought != nil {
                         SheetAnswer(title: t("Close"), id: "outside-close") { dismiss() }
                     } else if pack != nil {
-                        SheetAnswer(title: t("Add"), id: "outside-add", enabled: !busy && target.ready, action: bring)
+                        SheetAnswer(title: t("Add"), id: "outside-add", enabled: !bringer.busy && target.ready, action: bring)
                     } else {
-                        SheetAnswer(title: t("Show stickers"), id: "signal-link-ask", enabled: !link.trimmed.isEmpty && !busy, action: ask)
+                        SheetAnswer(title: t("Show stickers"), id: "signal-link-ask", enabled: !link.trimmed.isEmpty && !bringer.busy, action: ask)
                     }
                 }
             }
         }
-        .interactiveDismissDisabled(busy && pack != nil)
+        .interactiveDismissDisabled(bringer.writing)
+        .onDisappear { bringer.stop() }
     }
 
     @ViewBuilder private func seen(_ pack: SignalPack) -> some View {
@@ -396,44 +457,42 @@ struct AddSignalStickers: View {
             .frame(height: listHeight)
         }
         .raised()
-        TargetSections(session: session, roomId: roomId, disabled: busy, target: $target)
-        if busy { Section { LoadingInline(words: t("Importing stickers…")) }.raised() }
+        TargetSections(session: session, roomId: roomId, disabled: bringer.busy, target: $target)
+        if bringer.busy {
+            Section {
+                LoadingInline(words: bringer.progress.map { t("Importing stickers, {n} of {total}…", ["n": $0.done, "total": $0.all]) } ?? t("Importing stickers…"))
+            }
+            .raised()
+        }
         Section {
             Button(t("Another link")) {
+                bringer.stop()
                 self.pack = nil
-                problem = nil
             }
-            .disabled(busy)
+            .disabled(bringer.writing)
             .accessibilityIdentifier("outside-another")
         }
         .raised()
     }
 
-    private func attempt(_ what: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
-        busy = true
-        problem = nil
-        Task {
-            do { try await what() } catch { problem = said(error) }
-            busy = false
-        }
-    }
-
     private func ask() {
         guard !link.trimmed.isEmpty else { return }
         let asked = link
-        attempt {
+        bringer.attempt { _, _ in
             let told = try await session.client.signalPack(link: asked)
-            target.name = told.title ?? t("Stickers")
-            from = asked
-            pack = told
+            return {
+                target.name = told.title ?? t("Stickers")
+                from = asked
+                pack = told
+            }
         }
     }
 
     private func bring() {
-        attempt {
-            let done = try await session.client.bringSignalPack(roomId: target.inRoom ? roomId : nil, title: target.title, link: from)
-            if done.leftOut > 0 { brought = done } else { dismiss() }
+        bringer.attempt { told, stopper in
+            let done = try await session.client.bringSignalPack(roomId: target.inRoom ? roomId : nil, title: target.title, link: from,
+                                                                listener: told, stopper: stopper)
+            return { if done.leftOut > 0 { brought = done } else { dismiss() } }
         }
     }
 }
