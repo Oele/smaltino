@@ -5067,8 +5067,8 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  // limitations under the License.
 +//
 +// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
-+// vendor/matrix-sdk.patch.
++// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and an attachment is sent as the
++// kind of file its info is of. See vendor/README.md and vendor/matrix-sdk.patch.
  
  //! High-level room API
  
@@ -5089,7 +5089,26 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      executor::{JoinHandle, spawn},
      timeout::timeout,
  };
-@@ -397,6 +402,16 @@
+@@ -316,7 +321,17 @@
+ 
+         let (thumbnail_source, thumbnail_info) = $thumbnail.unzip();
+ 
+-        match $content_type.type_() {
++        // (smaltino) The info says what the file is sent as; the media type only
++        // where there is none.
++        let kind = match &$info {
++            Some(AttachmentInfo::Image(_)) => mime::IMAGE,
++            Some(AttachmentInfo::Video(_)) => mime::VIDEO,
++            Some(AttachmentInfo::Audio(_) | AttachmentInfo::Voice(_)) => mime::AUDIO,
++            Some(AttachmentInfo::File(_)) => mime::APPLICATION,
++            None => $content_type.type_(),
++        };
++
++        match kind {
+             mime::IMAGE => {
+                 let info = assign!($info.map(ImageInfo::from).unwrap_or_default(), {
+                     mimetype: Some($content_type.as_ref().to_owned()),
+@@ -397,6 +412,16 @@
      }};
  }
  
@@ -5106,7 +5125,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  impl Room {
      /// Create a new `Room`
      ///
-@@ -911,6 +926,67 @@
+@@ -911,6 +936,67 @@
          // comment pointing to this comment to avoid duplicated explanations.
      }
  
@@ -5174,7 +5193,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      /// Try to load the event and its relations from the
      /// [`EventCache`][crate::event_cache], if it's enabled, or fetch it from
      /// the homeserver.
-@@ -1940,6 +2016,7 @@
+@@ -1940,6 +2026,7 @@
          let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
  
          self.client.send(request).await?;
