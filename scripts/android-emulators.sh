@@ -217,8 +217,9 @@ launch() {
                 "smaltino-netsimd-$pid.scope" fail 3 PIDs au 1 "$pid" Slice s smaltino.slice \
                 CollectMode s inactive-or-failed 0 || true
         done < "/sys/fs/cgroup$group/cgroup.procs"
-        # (The unit goes once it is empty.)
-        for _ in $(seq 20); do [ "$(systemctl --user show -P LoadState "$unit")" = loaded ] || break; sleep 0.2; done
+        # (The unit goes once it is empty: after a crash that takes a while, and 4 seconds were
+        # too few on 26 December 2026.)
+        for _ in $(seq 150); do [ "$(systemctl --user show -P LoadState "$unit")" = loaded ] || break; sleep 0.2; done
     fi
     # In smaltino.slice with the other lab units, so that a machine shared with other work can
     # cap them all at once (`systemctl --user set-property smaltino.slice MemoryHigh=…`).
