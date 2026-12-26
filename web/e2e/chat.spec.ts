@@ -14604,6 +14604,86 @@ test("the way to what is new leads to where an open conversation was left", asyn
   await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("night 1 of forty");
 });
 
+// That the page went out of sight is told to the server, and the place where the reader left
+// comes back once it has it: on a slow connection long after she is back. What she has seen by
+// then is not offered to her as new again.
+test("what was seen after coming back is not offered as new once the server has heard", async ({ browser }) => {
+  const run = runId();
+  const bas = await register(`bas${run}`);
+  const uma = await register(`umb${run}`);
+  const token = await apiToken(bas);
+  const roomId = await createPlainRoom(token, `Slow ${run}`, [uma]);
+  const umaToken = await apiToken(uma);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "the glaze is mixed" });
+  await joinRoom(umaToken, roomId);
+  const u = await openPage(browser);
+  await signIn(u, uma);
+  await attention(u, true);
+  await openRow(u, `Slow ${run}`);
+  await expect(messages(u).getByText("the glaze is mixed")).toBeInViewport();
+
+  // Up to where she has read is kept from the server until she has been back for a while.
+  let release = () => {};
+  const gate = new Promise<void>((done) => { release = done; });
+  let told = 0;
+  await u.context().route((url) => decodeURIComponent(url.pathname).includes(`/rooms/${roomId}/receipt/m.fully_read/`), async (route) => {
+    told++;
+    await gate;
+    await route.continue().catch(() => undefined);
+  });
+  const seen = (visible: boolean) =>
+    u.evaluate((visible) => {
+      Object.defineProperty(document, "visibilityState", { value: visible ? "visible" : "hidden", configurable: true });
+      Object.defineProperty(document, "hasFocus", { value: () => visible, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, visible);
+  const line = messages(u).locator("li.divider.unread");
+  const jump = u.getByRole("button", { name: /Jump to first unread/ });
+  try {
+    // (Come in before her eyes: nothing here is new to her as she leaves.)
+    await sendRaw(token, roomId, { msgtype: "m.text", body: "before the break" });
+    await expect(messages(u).getByText("before the break")).toBeInViewport();
+    await expect.poll(() => told, "that she saw it come in").toBe(1);
+    await seen(false);
+    await expect.poll(() => told, "that she left").toBe(2);
+    for (let n = 1; n <= 3; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `during ${n} of three` });
+    await expect(messages(u).getByText("during 3 of three")).toBeAttached();
+
+    // Back, she sees the line with the three under it, and then twenty more come before her
+    // eyes: the line goes up out of sight, and no button leads to it.
+    await seen(true);
+    await expect(line).toBeInViewport();
+    await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("during 1 of three");
+    for (let n = 1; n <= 20; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `after ${n} of twenty` });
+    await expect(messages(u).getByText("after 20 of twenty")).toBeInViewport();
+    await expect(line).not.toBeInViewport();
+    await expect(jump).toHaveCount(0);
+  } finally {
+    release();
+  }
+  // Nor once the server has it.
+  await expect.poll(async () => {
+    const answer = await fetch(
+      `${LAB}/_matrix/client/v3/user/${encodeURIComponent(uma.userId)}/rooms/${encodeURIComponent(roomId)}/account_data/m.fully_read`,
+      { headers: { authorization: `Bearer ${umaToken}` } },
+    );
+    return answer.ok;
+  }).toBe(true);
+  await u.waitForTimeout(1500);
+  await expect(line).toHaveCount(1);
+  await expect(jump).toHaveCount(0);
+
+  // Left again, with more than a view's height said meanwhile: that is new, and offered.
+  await seen(false);
+  for (let n = 1; n <= 20; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `later ${n} of twenty` });
+  await expect(messages(u).getByText("later 20 of twenty")).toBeAttached();
+  await seen(true);
+  await jump.click();
+  await expect(line).toBeInViewport();
+  await expect(line.locator("xpath=following-sibling::li[1]")).toContainText("later 1 of twenty");
+  await expect(jump).toHaveCount(0);
+});
+
 test("signed in anew, the line over what is new stands under what one wrote last", async ({ browser }) => {
   // Bo asks, Ada answers from elsewhere, and Bo says five more before she signs in here. The
   // room keeps no place where she left it (m.fully_read): what she wrote is where she had

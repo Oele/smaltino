@@ -2269,6 +2269,13 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
   return to || lost ? null : <ChooseRooms client={client} rooms={elsewhere} onChosen={setTo} onClose={onDone} />;
 }
 
+/** The first message under the line above what is new, by its ID; none where there is no line. */
+function eventUnderLine(items: TimelineItem[]): string | undefined {
+  const line = items.findIndex((i) => i.kind === "read_marker");
+  const under = line < 0 ? undefined : items.slice(line + 1).find((i) => i.kind === "event");
+  return under?.kind === "event" ? under.event_id ?? under.id : undefined;
+}
+
 function Messages({
   client,
   items,
@@ -2962,13 +2969,17 @@ function Messages({
   // Once the line has been on screen, what is under it has been seen: the button is not
   // offered again as the conversation moves on and the line goes up out of sight. Until
   // the reader leaves the conversation without closing it (the page out of sight): the
-  // core moves the line to where they left then, and that one is new.
+  // core moves the line to where they left then, and that one is new. That they left there is
+  // told (`leftAt`) once the server has it, which on a slow connection is long after they are
+  // back: by then they may have seen the line where it is now, and it may have gone up out of
+  // sight. So which line was seen goes by the message under it (`seenUnder`), and by `leftAt`
+  // only where there is no line.
   const seenLine = useRef(false);
+  const seenUnder = useRef<string>(undefined);
   const seenFor = useRef(leftAt);
-  if (seenFor.current !== leftAt) {
-    seenFor.current = leftAt;
-    seenLine.current = false;
-  }
+  const under = eventUnderLine(events);
+  if (under ? seenUnder.current !== under : seenFor.current !== leftAt) seenLine.current = false;
+  seenFor.current = leftAt;
   const newLine = () => scroller.current?.querySelector<HTMLElement>("li.divider.unread");
   // The line where it is loaded and drawn (as it is unless it is the last item), but above what
   // is drawn (WINDOW): then it is above what is on screen, too.
@@ -3007,7 +3018,10 @@ function Messages({
     const line = newLine();
     // (Seen only on a page in sight: what comes in under the line while it is not moves the
     // line up out of view unseen.)
-    if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) seenLine.current = true;
+    if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) {
+      seenLine.current = true;
+      seenUnder.current = under;
+    }
     // With much that is new, the place the reader left at is further back than what is
     // loaded: no line yet, and all the more reason for the button.
     const notLoaded = Boolean(leftAt) && !around && Boolean(leftFar);
