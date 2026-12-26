@@ -199,6 +199,10 @@ At those sizes:
   theirs; held, the name is shown large and whole. (The name and the line under it wrapped,
   in a band under the bar on iOS and Android and on a line of their own in the bar on the
   web: bar and band took a third of a device's screen.) Other bars' titles keep one line.
+  On iOS, where a sheet's bar also holds its answer, a title that has no room beside it
+  (“Add packs from a link” beside “Join and add”; in Dutch at the usual size already) stands
+  whole at the head of the page instead (`HeadTitle`), as the question over leaving a space
+  does.
 - A conversation of two has two buttons for a call, by voice (the receiver) and by video (the
   camera), in the place of the one: in its bar, in its “More” and at the head of its info, and
   the same two on a person's page. Where the bar has no room for them beside the picture and

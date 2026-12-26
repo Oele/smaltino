@@ -228,6 +228,7 @@ struct AddServerEmoji: View {
 
     var body: some View {
         Form {
+            HeadTitle(title)
             if let brought {
                 Section { Text(partly(brought)).accessibilityIdentifier("outside-partly") }.raised()
             } else if let list {
@@ -242,8 +243,7 @@ struct AddServerEmoji: View {
             }
         }
         .surfaces()
-        .navigationTitle(list.map { t("Emoji of {server}", ["server": $0.server]) } ?? t("Emoji of a Mastodon server"))
-        .navigationBarTitleDisplayMode(.inline)
+        .titled(atHead: title)
         .navigationBarBackButtonHidden(bringer.writing)
         .interactiveDismissDisabled(bringer.writing)
         .onDisappear { bringer.stop() }
@@ -260,6 +260,8 @@ struct AddServerEmoji: View {
             }
         }
     }
+
+    private var title: String { list.map { t("Emoji of {server}", ["server": $0.server]) } ?? t("Emoji of a Mastodon server") }
 
     private var note: String {
         guard let server else { return t("The server you name sees your network address. It is asked once you choose Show emoji.") }
@@ -399,6 +401,7 @@ struct AddSignalStickers: View {
     var body: some View {
         NavigationStack {
             Form {
+                HeadTitle(t("Stickers from Signal"))
                 if let brought {
                     Section { Text(partly(brought)).accessibilityIdentifier("outside-partly") }.raised()
                 } else if let pack {
@@ -414,8 +417,7 @@ struct AddSignalStickers: View {
                 }
             }
             .surfaces()
-            .navigationTitle(t("Stickers from Signal"))
-            .navigationBarTitleDisplayMode(.inline)
+            .titled(atHead: t("Stickers from Signal"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if brought == nil { Button(t("Cancel")) { dismiss() }.disabled(bringer.writing).onGlass() }

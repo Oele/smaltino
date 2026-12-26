@@ -250,6 +250,7 @@ struct EmojiZipImport: View {
 
     var body: some View {
         Form {
+            HeadTitle(source.title)
             if let problem {
                 Section { ErrorText(problem, id: "emoji-zip-problem") }
                     .raised()
@@ -290,8 +291,7 @@ struct EmojiZipImport: View {
             }
         }
         .surfaces()
-        .navigationTitle(source.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .titled(atHead: source.title)
         .navigationBarBackButtonHidden(importing)
         .interactiveDismissDisabled(importing)
         .toolbar {
