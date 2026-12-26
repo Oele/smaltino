@@ -1143,9 +1143,11 @@ button.room-info-address {
 }
 button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
-   on a ground of its own, in the muted words that hold on it. */
+   on a ground of its own, in the muted words that hold on it; one that is wrong now as an
+   error banner is. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
 .room-info-marks > .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark.wrong { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 /* What is done at once, under the name, as Element X has it: round buttons with their names
    under them, the attach panel's (below), side by side in equal shares of the panel's width, as
    many as there are, centred. Editing and copying the link are at the header's end. */

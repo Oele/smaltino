@@ -431,6 +431,18 @@ class RoomHeadTest : AppTest() {
         waitFor("the notice", hasText(t("{name}'s identity has changed since you verified them.", "name" to "jan$run"), substring = true))
         waitUntil("no check any more") { app.onAllNodes(hasTestTag("room-title") and hasContentDescription(t("Verified"))).fetchSemanticsNodes().isEmpty() }
         shot("identity-notice-verified")
+        // Said in the info too, whose row asks to verify him again, and on the page about him.
+        openInfo("the conversation")
+        waitFor("the changed identity, under the name", hasTestTag("mark-lost") and hasText(t("Identity changed")))
+        waitFor("the row to verify him again", hasTestTag("verify-direct") and hasText(t("Verify again"), substring = true))
+        shot("identity-changed-info")
+        app.onNodeWithTag("direct-person").performClick()
+        waitFor("the changed identity, on the page about him", hasTestTag("person-lost") and hasText(t("Identity changed")))
+        shot("identity-changed-person")
+        back()
+        waitUntil("the page about him gone") { app.onAllNodesWithTag("person-lost").fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the notice again", hasTestTag("identity-verify"))
         app.onNodeWithTag("identity-verify").performClick()
         waitUntil("the second request at jan") { hisVerification.get() is Verification.Requested }
         runBlocking { jan.acceptVerification() }

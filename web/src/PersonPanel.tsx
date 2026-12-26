@@ -13,6 +13,7 @@ import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import type { PersonAsk } from "./PersonMenu";
 import { PersonShared, usePersonShare } from "./personShare";
 import { ErrorText } from "./ErrorText";
+import { LostMark, useLostVerification } from "./LostVerification";
 import { LoadingInline } from "./Loading";
 import { TextInput } from "./TextInput";
 import { Segmented } from "./Choices";
@@ -54,6 +55,7 @@ export function PersonPanel({
   const [details, setDetails] = useState<RoomDetails>();
   useEffect(() => client.onRoomDetails(room.id, setDetails), [client, room.id]);
   const member = details?.members.find((m) => m.user_id === userId);
+  const lost = useLostVerification(client, room.id, userId);
   const presence = presenceLine(usePresence(client, userId));
   const status = statusLine(useStatus(client, userId));
 
@@ -224,12 +226,16 @@ export function PersonPanel({
       {status && <p className="person-status">{status}</p>}
       {presence && <p className="small person-presence">{presence}</p>}
       {marks.length > 0 && <p className="person-marks">{marks.join(" · ")}</p>}
-      {/* Verified, in the mark that the info of a conversation of two has for it. */}
-      {member?.verified && (
+      {/* Verified, or no longer, in the mark that the info of a conversation of two has for it. */}
+      {(member?.verified || lost) && (
         <p className="room-info-marks">
-          <span className="mark good">
-            <Icon name="verified" /> {t("Verified")}
-          </span>
+          {member?.verified ? (
+            <span className="mark good">
+              <Icon name="verified" /> {t("Verified")}
+            </span>
+          ) : (
+            lost && <LostMark change={lost} />
+          )}
         </p>
       )}
       {details && !member && (
@@ -281,7 +287,7 @@ export function PersonPanel({
         {/* Someone whose keys are known and who has not been verified yet. What follows is in a dialog of its own. */}
         {member?.verified === false && !isOwn && !isInvited && (
           <button className="outlined" disabled={busy !== undefined} onClick={() => attempt("verify", client.requestVerificationOfPerson(userId))}>
-            {busy === "verify" ? t("Asking…") : t("Verify")}
+            {busy === "verify" ? t("Asking…") : lost ? t("Verify again") : t("Verify")}
           </button>
         )}
       </div>

@@ -96,8 +96,8 @@ final class IdentityChangesHeard: IdentityChangesListener, @unchecked Sendable {
     func onUpdate(changed: [IdentityChange]) { heard(changed) }
 }
 
-/// The people in a room whose identity changed, kept up to date while its conversation is
-/// on screen.
+/// The people in a room whose identity changed, kept up to date while its conversation, its
+/// info or the page about one of them is on screen.
 @Observable @MainActor
 final class IdentityChanges {
     private(set) var changed: [IdentityChange] = []
@@ -110,9 +110,29 @@ final class IdentityChanges {
         })
     }
 
+    /// (Forgotten too: opened again, nothing is said of whom it was settled with meanwhile.)
     func close() {
         heard?.cancel()
         heard = nil
+        changed = []
+    }
+
+    /// Someone whom the user had verified and whose verification no longer holds, as their
+    /// identity changed since, or the user's own; nil where there is nothing to say.
+    func lost(_ userId: String?) -> IdentityChange? {
+        changed.first { $0.wasVerified && $0.person.userId == userId }
+    }
+}
+
+/// The mark of a verification that no longer holds, under someone's name: in the error colour,
+/// unless it is the user who has a new identity.
+struct LostMark: View {
+    let change: IdentityChange
+    let id: String
+
+    var body: some View {
+        RoomMark(words: change.ownIsNew ? t("No longer verified") : t("Identity changed"), symbol: "exclamationmark.shield",
+                 id: id, wrong: !change.ownIsNew)
     }
 }
 

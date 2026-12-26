@@ -339,6 +339,21 @@ final class RoomHeadTests: RoomTest {
             try await jan.client.confirmIdentityReset(password: "jan-secret-1")
         }
         XCTAssertTrue(element("identity-notice").waitForExistence(timeout: 60), "the notice above the box")
+        // Said in the info too, whose row asks to verify him again, and on the page about him.
+        touch(title, until: element("people-row"), "the info")
+        XCTAssertTrue(element("mark-lost").waitForExistence(timeout: 30), "the changed identity, under the name")
+        XCTAssertEqual(element("mark-lost").label, "Identity changed")
+        XCTAssertFalse(element("mark-verified").exists, "verified no more")
+        XCTAssertTrue(verify.waitForExistence(timeout: 30), "the row to verify him again")
+        XCTAssertTrue(verify.label.contains("Verify again"), verify.label)
+        shot("identity-changed-info")
+        touch(element("direct-person"), until: element("person-name"), "the page about him")
+        XCTAssertTrue(element("person-lost").waitForExistence(timeout: 30), "the changed identity, on the page about him")
+        shot("identity-changed-person")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        back()
+        XCTAssertTrue(app.buttons["identity-verify"].waitForExistence(timeout: 30), "the notice again")
         app.buttons["identity-verify"].tap()
         XCTAssertTrue(showing("Waiting for jan\(run) to accept").waitForExistence(timeout: 60), "word that jan is asked again")
         try await eventually("the second request at jan", seconds: 60) {

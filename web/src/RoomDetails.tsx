@@ -21,6 +21,7 @@ import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
+import { LostMark, useLostVerification } from "./LostVerification";
 import { LoadingInline, LoadingRows } from "./Loading";
 import { MessageText } from "./MessageText";
 import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, ReportRoomDialog, unmute } from "./RoomMenu";
@@ -180,6 +181,7 @@ export function RoomInfoPanel({
   // under the name, where a room has its address, and a row to them.
   const other = room.is_direct ? (room.direct_with ?? undefined) : undefined;
   const otherMember = other ? details?.members.find((m) => m.user_id === other) : undefined;
+  const lost = useLostVerification(client, room.id, other);
   const under = other ?? details?.address ?? undefined;
   // Whether it is among the favourites: as chosen here, until the list says the same.
   const [favouriteNow, setFavouriteNow] = useState<boolean>();
@@ -327,11 +329,13 @@ export function RoomInfoPanel({
                 </span>
               )}
               {/* In a conversation of two, whether the other person is verified, as Element X's
-                  profile has it under their name. */}
-              {otherMember?.verified && (
+                  profile has it under their name; or that they were, until an identity changed. */}
+              {otherMember?.verified ? (
                 <span className="mark good">
                   <Icon name="verified" /> {t("Verified")}
                 </span>
+              ) : (
+                lost && <LostMark change={lost} />
               )}
             </span>
           </div>
@@ -376,7 +380,7 @@ export function RoomInfoPanel({
                 here, compared in a dialog of its own (Security.tsx), as from their page. */}
             {other && otherMember?.verified === false && otherMember.membership === "joined" && (
               <ListRow
-                headline={verifying ? t("Asking…") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
+                headline={verifying ? t("Asking…") : lost ? t("Verify again") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
                 leading={{ icon: "unverified" }}
                 disabled={verifying}
                 onClick={() => {

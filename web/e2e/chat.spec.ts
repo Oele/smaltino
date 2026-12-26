@@ -28118,9 +28118,10 @@ test("someone is invited from the info of a conversation of two", async ({ brows
 // The other person of a conversation of two is verified from its info, as from Element X's
 // profile: a row "Verify NAME" under the one about them, while they are not; the emoji
 // compared on both screens, as from their page; afterwards a "Verified" mark under the
-// name, and no row to verify them.
+// name, and no row to verify them. Once their identity has changed the mark says that, and
+// the row is "Verify again".
 test("the other person of a conversation of two is verified from its info", async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const run = runId();
   const ines = await register(`vfines${run}`);
   const otto = await register(`vfotto${run}`);
@@ -28216,6 +28217,42 @@ test("the other person of a conversation of two is verified from its info", asyn
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();
   await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
   await expect(verify).toHaveCount(0);
+
+  // Otto starts over with a new identity on another device: that is said in the info, where the
+  // row to verify him is there again, and on the page about him.
+  const o2 = await openPage(browser);
+  await signInWithoutConfirming(o2, otto);
+  await o2.getByRole("button", { name: "Verify", exact: true }).click();
+  await o2.getByRole("button", { name: "Start over with a new identity" }).click();
+  await o2.getByRole("alertdialog", { name: "Start over with a new identity?" }).getByRole("button", { name: "Start over" }).click();
+  const confirming = o2.getByRole("dialog", { name: "Start over with a new identity" });
+  await confirming.getByLabel("Password").fill(otto.password);
+  await confirming.getByRole("button", { name: "Continue" }).click();
+  await expect(confirming).toHaveCount(0);
+  const lost = info.locator(".room-info-head .mark.wrong");
+  await expect(lost).toHaveText("Identity changed", { timeout: 30_000 });
+  await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText("Verify again");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-info.png" });
+  await info.getByRole("button", { name: `About ${otto.name}` }).click();
+  const about = i.getByRole("complementary", { name: `About ${otto.name}` });
+  await expect(about.locator(".mark.wrong")).toHaveText("Identity changed");
+  if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-person.png" });
+
+  // Verified again from there, on the device that has the new identity: "Verified" again.
+  await about.getByRole("button", { name: "Verify again" }).click();
+  await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
+  await o2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  const again = o2.getByRole("dialog", { name: `Verify ${ines.name}` });
+  await again.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(emoji(i)).toHaveCount(7);
+  await i.getByRole("button", { name: "They match" }).click();
+  await o2.getByRole("button", { name: "They match" }).click();
+  await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
+  await iDialog.getByRole("button", { name: "Continue" }).click();
+  await expect(about.locator(".mark.good")).toHaveText("Verified");
+  await expect(about.locator(".mark.wrong")).toHaveCount(0);
+  await expect(about.getByRole("button", { name: "Verify again" })).toHaveCount(0);
 });
 
 // The room's own emoji and stickers (MSC2545) are reached from its info: a row "Emoji and

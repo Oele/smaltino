@@ -1,0 +1,28 @@
+import { t } from "./i18n";
+import { useEffect, useState } from "react";
+import type { Client, IdentityChange } from "./core";
+import { Icon } from "./Icon";
+
+/**
+ * Someone whom the user had verified and whose verification no longer holds, as their identity
+ * changed since, or the user's own; kept up to date, undefined where there is nothing to say.
+ * The notice above the box (RoomView.tsx) says the same, and takes it from there.
+ */
+export function useLostVerification(client: Client, roomId: string, userId: string | undefined): IdentityChange | undefined {
+  const [changed, setChanged] = useState<IdentityChange[]>([]);
+  useEffect(() => {
+    setChanged([]);
+    if (!userId) return;
+    return client.onIdentityChanges(roomId, setChanged);
+  }, [client, roomId, userId]);
+  return changed.find((c) => c.was_verified && c.person.user_id === userId);
+}
+
+/** That, in a mark under their name: in the error colours, unless it is the user who has a new identity. */
+export function LostMark({ change }: { change: IdentityChange }) {
+  return (
+    <span className={change.own_is_new ? "mark" : "mark wrong"}>
+      <Icon name="unverified" /> {change.own_is_new ? t("No longer verified") : t("Identity changed")}
+    </span>
+  );
+}

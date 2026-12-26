@@ -90,6 +90,8 @@ struct RoomMark: View {
     let words: String
     let symbol: String
     let id: String
+    /// Whether it says that something is wrong now: in the error colour.
+    var wrong = false
 
     var body: some View {
         HStack(spacing: Space.xs) {
@@ -97,7 +99,7 @@ struct RoomMark: View {
             Text(words)
         }
         .font(.bodySmall)
-        .foregroundStyle(Theme.onSurfaceVariant)
+        .foregroundStyle(wrong ? Theme.error : Theme.onSurfaceVariant)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(id)
     }
@@ -290,6 +292,8 @@ struct RoomInfoView: View {
     /// Whether the other person of a conversation of two was asked to verify from here: the
     /// comparing of emoji is shown over the info for as long as it goes on.
     @State private var verifying = false
+    /// Whose identity changed: said of the other person of a conversation of two.
+    @State private var changes = IdentityChanges()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -496,9 +500,11 @@ struct RoomInfoView: View {
             mark(t("New members see history"), "clock.arrow.circlepath", id: "mark-history")
         }
         // In a conversation of two, whether the other person is verified, as Element X's
-        // profile has it under their name.
+        // profile has it under their name; or that they were, until an identity changed.
         if let other, info.details?.members.first(where: { $0.userId == other })?.verified == true {
             mark(t("Verified"), "checkmark.shield.fill", id: "mark-verified")
+        } else if let lost = changes.lost(other) {
+            LostMark(change: lost, id: "mark-lost")
         }
     }
 
@@ -543,7 +549,9 @@ struct RoomInfoView: View {
                 .buttonStyle(RoomBarButtonStyle())
             }
         }
+        .onAppear { changes.open(session, roomId: roomId) }
         .onDisappear {
+            changes.close()
             pendingCall?.cancel()
             pendingCall = nil
         }
@@ -641,7 +649,7 @@ struct RoomInfoView: View {
                 // vouch for them), the way to verify them, as Element X's profile has it: asked
                 // here, compared over the info, as from their page (PersonPage.swift).
                 if let them, them.verified == false, them.membership == .joined {
-                    row(t("Verify {name}", ["name": them.displayName ?? localpart(other)]), "checkmark.shield") {
+                    row(changes.lost(other) != nil ? t("Verify again") : t("Verify {name}", ["name": them.displayName ?? localpart(other)]), "checkmark.shield") {
                         attempt(nil) {
                             try await client.requestVerificationOfPerson(userId: other)
                             verifying = true

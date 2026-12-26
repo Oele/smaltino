@@ -123,6 +123,7 @@ import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.Hearing
 import net.oele.smaltino.core.History
+import net.oele.smaltino.core.IdentityChange
 import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.RoomDetailsListener
 import net.oele.smaltino.core.Member
@@ -236,6 +237,7 @@ fun RoomDetailsScreen(
     // A conversation of two is about the other person, as Element X has it: their Matrix ID
     // under the name, where a room has its address, and a row to them.
     val other = room.directWith?.takeIf { room.isDirect }
+    val lost = other?.let { lostVerification(client, room.id, it) }
     // How much is heard of it: chosen at the head of the info (Mute, Unmute) and in its rows.
     val heard = rememberHeardOfRoom(client, room)
     // The call this app is in, if any, and the way into this room's, as over the conversation.
@@ -471,9 +473,12 @@ fun RoomDetailsScreen(
                             RoomMark(Drawing.History, t("New members see history"), "mark-history")
                         }
                         // In a conversation of two, whether the other person is verified, as
-                        // Element X's profile has it under their name.
+                        // Element X's profile has it under their name; or that they were, until
+                        // an identity changed.
                         if (other != null && details?.members?.find { it.userId == other }?.verified == true) {
                             RoomMark(Drawing.Verified, t("Verified"), "mark-verified", good = true)
+                        } else {
+                            lost?.let { LostMark(it, "mark-lost") }
                         }
                     }
                     problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
@@ -533,7 +538,7 @@ fun RoomDetailsScreen(
                     if (member?.verified == false && member.membership == Membership.JOINED) {
                         Action(
                             Drawing.Unverified,
-                            t("Verify {name}", "name" to (member.displayName ?: localpart(them))),
+                            if (lost != null) t("Verify again") else t("Verify {name}", "name" to (member.displayName ?: localpart(them))),
                             modifier = Modifier.testTag("verify-direct"),
                         ) { attempt(then = onVerifying) { client.requestVerificationOfPerson(them) } }
                     }
@@ -1186,7 +1191,12 @@ private fun PersonDialog(
                 }
                 member.marks(trust = false)?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
                 // In the mark that the info of a conversation of two has for it.
-                if (member.verified == true) RoomMark(Drawing.Verified, t("Verified"), "person-verified", good = true)
+                val lost = lostVerification(client, roomId, member.userId)
+                if (member.verified == true) {
+                    RoomMark(Drawing.Verified, t("Verified"), "person-verified", good = true)
+                } else {
+                    lost?.let { LostMark(it, "person-lost") }
+                }
                 if (absent) {
                     Text(
                         notHere(inSpace, banned, stood?.reason),
@@ -1234,7 +1244,7 @@ private fun PersonDialog(
                 }
                 // Someone whose keys are known and who has not been verified yet.
                 if (member.verified == false && !member.isOwn && !invited) {
-                    OutlinedButton(onClick = onVerify) { Text(t("Verify")) }
+                    OutlinedButton(onClick = onVerify) { Text(if (lost != null) t("Verify again") else t("Verify")) }
                 }
                 // What else can be done about them, as their menu has it (PersonMenu.kt): rows of
                 // one line, one under the other, each with the menu's drawing, reaching out over
@@ -1534,13 +1544,15 @@ fun OwnPicture(client: Client, id: String, url: String?, name: String, size: Dp 
 
 /**
  * A small mark under a room's name of what kind of room it is: on the primary where it is good
- * news (encrypted), on the highest container in the muted words that hold there where it is not.
+ * news (encrypted), on the highest container in the muted words that hold there where it is not,
+ * and in an error banner's colours where something is wrong now.
  */
 @Composable
-private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean = false) {
+private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean = false, wrong: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
-        color = if (good) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = if (good) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (good) scheme.primary else if (wrong) scheme.errorContainer else scheme.surfaceContainerHighest,
+        contentColor = if (good) scheme.onPrimary else if (wrong) scheme.onErrorContainer else scheme.onSurfaceVariant,
         shape = RoundedCornerShape(Radius.full),
         // (One thing, read as its words: the drawing says nothing of its own.)
         modifier = Modifier.testTag(tag).semantics(mergeDescendants = true) {},
@@ -1555,6 +1567,11 @@ private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean
         }
     }
 }
+
+/** The mark of a verification that no longer holds: wrong now, unless it is the user who has a new identity. */
+@Composable
+private fun LostMark(change: IdentityChange, tag: String) =
+    RoomMark(Drawing.Unverified, if (change.ownIsNew) t("No longer verified") else t("Identity changed"), tag, wrong = !change.ownIsNew)
 
 /** One of the round buttons at the head of a room's info: see [HeadActions]. */
 internal class HeadAction(val drawing: Drawing, val label: String, val tag: String, val enabled: Boolean = true, val act: () -> Unit)
