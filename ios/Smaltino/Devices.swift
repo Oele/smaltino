@@ -89,6 +89,10 @@ struct DevicesView: View {
                 chosenBar(picked.count)
                     .padding(Space.m)
                     .background(.bar)
+                    // (A thing of its own to VoiceOver: the page's identifier, AccountView, took
+                    // the place of those of what stands in this bar.)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("devices-chosen")
             }
         }
         .sheet(isPresented: $asking) {

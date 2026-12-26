@@ -456,7 +456,7 @@ final class AccountTests: AppTest {
                     let row = element("settings-\(id)")
                     reach(row, "\(what): the way \(id)")
                     XCTAssertTrue(row.label.hasPrefix(way), "\(what): \(id) says \(row.label.debugDescription), not \(way)")
-                    let read = recognised(in: row.frame)
+                    let read = asWords(recognised(in: row.frame))
                     note("\(what): \(id) read on the screen as \(read.debugDescription)")
                     XCTAssertTrue(read.contains(way) && !read.contains("…") && !read.contains("..."),
                                   "\(what): \(way) whole on the screen, read as \(read.debugDescription)")
@@ -531,6 +531,14 @@ extension AppTest {
         // (Vision's boxes are from 0 to 1, from the foot up.)
         return (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
             .compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+
+    /// What was recognised as words on one line: a name can stand on two lines between its words,
+    /// the row's picture can be read as a "?" between them, and the Spanish "y" alone is now and
+    /// then read as the Cyrillic letter of that shape.
+    fileprivate func asWords(_ read: String) -> String {
+        read.split(separator: "\n").filter { $0 != "?" }.joined(separator: " ")
+            .replacingOccurrences(of: "\u{443}", with: "y")
     }
 
     /// Opens the settings from the person over the rooms: their list, or behind it the page of
