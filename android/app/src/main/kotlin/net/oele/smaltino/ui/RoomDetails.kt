@@ -161,8 +161,8 @@ private fun Member.asPerson() = Person(userId, displayName, avatarUrl)
  * it, its people, the files sent into it, and how it is run. Only what the core says the user may do is offered.
  *
  * `onOpenRoom` goes to another room, such as the conversation with one of the people;
- * `onVerifying` is called when someone was asked to verify, which the account's screen
- * then follows; `onJump` goes to the message a file came with, in the conversation.
+ * `onVerifying` is called when someone was asked to verify, which the settings
+ * then follow; `onJump` goes to the message a file came with, in the conversation.
  * It opens on the info, from the room's name in the conversation's bar.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -534,7 +534,7 @@ fun RoomDetailsScreen(
                     ) { looking = them }
                     // And, where they are not verified yet (their keys known, and this device
                     // able to vouch for them), the way to verify them, as Element X's profile
-                    // has it: asked here, compared on the account's screen, as from their page.
+                    // has it: asked here, compared in the settings, as from their page.
                     if (member?.verified == false && member.membership == Membership.JOINED) {
                         Action(
                             Drawing.Unverified,

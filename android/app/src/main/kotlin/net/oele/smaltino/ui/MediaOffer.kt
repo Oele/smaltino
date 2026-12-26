@@ -41,7 +41,7 @@ import net.oele.smaltino.t
 // waits to be asked for, until it is made. As the web's MediaOffer.tsx and iOS's
 // MediaOffer.swift.
 
-/** The way to the setting of when pictures show (the account's screen, at it); given by the chat (MainActivity). */
+/** The way to the setting of when pictures show (the settings' page of conversations, at it); given by the chat (MainActivity). */
 val LocalPictureSetting = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**

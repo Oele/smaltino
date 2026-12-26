@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -17,6 +16,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -167,8 +167,7 @@ class GooglePushTest : AppTest() {
 
         // Turned off in the settings: the homeserver forgets the token, and Google forgets
         // the token and then the installation, so that nothing of the device is left with it.
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         app.onNodeWithTag("notify-off").performScrollTo().performClick()
         waitFor("notifications, off", hasTestTag("notify-on"))
         waitForPushkeys("the pusher gone", client) { it.isEmpty() }

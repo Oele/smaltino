@@ -130,6 +130,8 @@ enum class Drawing(private val lines: String) {
     // A shield: the account vouches for a device, or does not.
     Verified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4"),
     Unverified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM12 8v4M12 16h.01"),
+    // A painter's palette: how the app looks, in the settings.
+    Palette("M12 3a9 9 0 0 0 0 18c1.4 0 2.2-1 2.2-2.1 0-1.5-1.2-1.8-1.2-3 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.2 17 3 12 3ZM7.5 12h.01M9.5 7.8h.01M14.5 7.5h.01"),
     // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
     // number sign, for what a room is called by the server (its ID).
     Shield("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"),

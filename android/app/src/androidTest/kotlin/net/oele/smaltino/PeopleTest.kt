@@ -31,6 +31,7 @@ import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.TimelineItem
 import kotlin.math.abs
+import net.oele.smaltino.ui.SettingsPage
 import net.oele.smaltino.ui.clock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -538,14 +539,12 @@ class PeopleTest : AppTest() {
 
         // A further account: the first is then among the others.
         waitFor("the list", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signIn("pim$run", "pim-secret-1")
         waitFor("pim's empty list", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("pia among the accounts", hasText(pia))
         waitFor("by her name", hasText("Pia Vermeer"))
         app.onNodeWithTag("add-account").performScrollTo()

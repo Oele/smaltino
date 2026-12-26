@@ -125,6 +125,7 @@ import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1003,12 +1004,11 @@ class FilesTest : AppTest() {
 
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.CONVERSATIONS)
         waitFor("the choice", hasTestTag("send-smaller-off"))
         app.onNodeWithTag("send-smaller-off").performScrollTo().performClick()
         waitFor("switched off", hasTestTag("send-smaller-on"))
-        back()
+        leaveSettings()
         waitFor("the list", hasText("Photos"))
         app.onNodeWithText("Photos").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -2714,14 +2714,13 @@ class FilesTest : AppTest() {
 
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room list", hasContentDescription(t("Account")))
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.CONVERSATIONS)
         waitFor("the choice", hasTestTag("show-media-never"))
         waitFor("in private rooms, as an account comes", hasTestTag("show-media-private_rooms") and isSelected())
         app.onNodeWithTag("show-media-never").performScrollTo().performClick()
         waitFor("never chosen", hasTestTag("show-media-never") and isSelected())
         shot("show-media")
-        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        leaveSettings()
         app.onNodeWithText("Kiln photos").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
 
@@ -2790,11 +2789,10 @@ class FilesTest : AppTest() {
         // In private rooms only: this one is private, so the next shows by itself.
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room list", hasContentDescription(t("Account")))
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.CONVERSATIONS)
         app.onNodeWithTag("show-media-private_rooms").performScrollTo().performClick()
         waitFor("private rooms chosen", hasTestTag("show-media-private_rooms") and isSelected())
-        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        leaveSettings()
         app.onNodeWithText("Kiln photos").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         runBlocking { beas.sendFile(Attachment("slip.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
@@ -2911,8 +2909,7 @@ class FilesTest : AppTest() {
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = (account.stage.value as Stage.SignedIn).client
 
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("the offer to change the name", hasText(t("Change name")))
         app.onNodeWithText(t("Change name")).performClick()
         waitFor("the field for the name", hasTestTag("own-name"))

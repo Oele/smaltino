@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import net.oele.smaltino.ui.Emojis
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -165,8 +166,7 @@ class QuickReactionsTest : AppTest() {
 
         // Ben, added beside her: the usual six, for all that Ann picked here; and among all
         // the emoji, none picked.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signIn("ben$run", "ben-secret-1")
@@ -194,14 +194,11 @@ class QuickReactionsTest : AppTest() {
         toTheList()
 
         // Ann signed out: her list goes with her; Ben is on screen, with his.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("ann among the accounts", hasText(ann))
         app.onNodeWithTag("switch-account").performScrollTo().performClick()
         waitUntil("ann on screen") { (account.stage.value as? Stage.SignedIn)?.client?.userId() == ann }
         waitFor("ann's room", hasText("Glazes"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
         signOutHere()
         waitUntil("ben on screen") { (account.stage.value as? Stage.SignedIn)?.client?.userId() == ben }
         assertEquals(listOf(ben), account.accounts.value)

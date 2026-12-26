@@ -924,26 +924,14 @@ private fun Me(client: Client, onClick: () -> Unit, compact: Boolean = false) {
  * account's safety (to verify this device, or to set up recovery), and from Android 13 on the
  * offer to be told of new messages. Over the conversation instead where the list is compact or
  * hidden beside it on a wide window ([listFoldedAway]), as the web has them there; never over
- * both. [onAccount] leads to the account's screen, where each is answered: at a page of it
- * ([DEVICES_PAGE]) where one is given.
+ * both. [onAccount] leads to the settings, where each is answered: at the page of it, by its key
+ * ([SettingsPage]), or [VERIFYING_PAGE].
  */
 @Composable
 fun ListNotices(trust: Trust, onAccount: (String?) -> Unit) {
     val security by trust.security.collectAsStateWithLifecycle()
     VerificationNotice(trust, onAccount)
-    // The account's identity was replaced on another device: was that the user?
-    BandOf(security?.replaced) { replaced ->
-        ReplacedBanner(replaced, onYes = { onAccount(null) }, onNo = { onAccount(DEVICES_PAGE) })
-    }
-    // What the user should do about the account's safety: something to act on.
-    BandOf(security?.takeIf { it.replaced == null }?.let(::advice)) { advised ->
-        Banner(
-            Tone.Warning,
-            advised.text,
-            icon = advised.drawing,
-            actions = listOf(BannerAction(advised.action, { onAccount(null) }, main = true)),
-        )
-    }
+    SafetyNotices(security) { onAccount(it.key) }
     // From Android 13 on, notifications have to be asked for. Asked once, here.
     val asking = LocalContext.current
     val notifier = (asking.applicationContext as SmaltinoApplication).notifier

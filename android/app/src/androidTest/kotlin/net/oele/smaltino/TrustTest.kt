@@ -34,6 +34,7 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Verification
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -93,7 +94,7 @@ class TrustTest : AppTest() {
         signInUnverified("eva$run", "eva-secret-1")
         // Two more sign-ins, which nothing vouches for.
         val more = List(2) { peer("eva$run", "eva-secret-1") }
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("the three groups") {
             inGroup("current", hasText(t("Not verified"))) &&
                 inGroup("verified", hasText("test peer")) &&
@@ -162,8 +163,7 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("device-check-continue").performClick()
         waitFor("the encrypted room", hasText("Kiln"))
         app.onAllNodesWithTag("device-check").assertCountEquals(0)
-        app.onNodeWithTag("me").performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device verified") { inGroup("current", hasText(t("Verified"))) }
     }
 
@@ -211,8 +211,7 @@ class TrustTest : AppTest() {
         waitFor("what is left to do", hasText(t("Confirm it is you to read your message history on this device.")))
         startAgain()
         waitFor("the conversations after a start", hasText("Glazes"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device not verified yet") { inGroup("current", hasText(t("Not verified"))) }
     }
 
@@ -252,13 +251,12 @@ class TrustTest : AppTest() {
         app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
         waitFor("this device verified", hasText(t("This device is verified.").removeSuffix("."), substring = true))
         // Both devices are listed, and both are vouched for now.
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("both devices verified in the list") {
             inGroup("current", hasText(t("Verified"))) && inGroup("verified", hasText("test peer"))
         }
         shot("verified")
 
-        accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText(t("Sign in")))
     }
@@ -271,10 +269,9 @@ class TrustTest : AppTest() {
         waitFor("the room in the list", hasText(room))
     }
 
-    /** Opens the account at its profile and touches "Sign out". */
+    /** Opens the settings and touches "Sign out", at the foot of their list. */
     private fun askToSignOut() {
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings()
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
     }
 
@@ -479,10 +476,10 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("reset-start").assertExists()
         shotInEach("identity-replaced-start-over")
         app.onNodeWithText(t("Cancel")).performClick()
-        waitFor("the Security tab under it", hasTestTag("replaced-note"))
+        waitFor("the Security page under it", hasTestTag("replaced-note"))
 
         // (Still asked: signing it out settles nothing by itself.)
-        back()
+        leaveSettings()
         waitFor("the question once more", question)
         app.onNodeWithText(t("Yes")).performClick()
         waitFor("what happened, in full", hasTestTag("replaced-note"))
@@ -579,12 +576,11 @@ class TrustTest : AppTest() {
         waitFor("the outcome", hasText(t("Done: the two devices have verified each other.")))
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
         waitFor("the conversations", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
         // Vouched for now, as its line among the devices says. The account has no recovery
         // key, so what the screen offers next is to make one.
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device verified") { inGroup("current", hasText(t("Verified"))) }
-        accountTab("security")
+        openSettings(SettingsPage.SECURITY)
         waitFor("the offer of a recovery key", hasText(t("Create recovery key")))
     }
 

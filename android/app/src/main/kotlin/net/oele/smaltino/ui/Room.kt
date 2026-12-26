@@ -310,7 +310,7 @@ fun RoomScreen(
     onSearch: () -> Unit,
     /** Called to go to another room, such as the conversation with someone looked at here. */
     onOpenRoom: (String) -> Unit,
-    /** Called when someone was asked to verify, which the account's screen then follows. */
+    /** Called when someone was asked to verify, which the settings then follow. */
     onVerifying: () -> Unit,
     /** A thread asked for from elsewhere (the room's info), by the message it hangs under. */
     threadAsked: String? = null,

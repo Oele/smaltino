@@ -6,7 +6,6 @@ import android.os.Build
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -17,6 +16,7 @@ import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -290,8 +290,7 @@ class UnifiedPushTest : AppTest() {
         waitForPushers("the device registered through Google", client) { it == listOf(Push.APP_ID to firebase.token) }
 
         // The distributor chosen in the settings: its pusher in the place of Google's.
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         app.onNodeWithTag("woken-$DISTRIBUTOR").performScrollTo().performClick()
         waitForPushers("the distributor's pusher", client, ::distributorsOnly)
         assertTrue("registered through the distributor", UnifiedPushing.registered.value)

@@ -21,6 +21,7 @@ import java.io.File
 import java.net.URLEncoder
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -241,8 +242,7 @@ class RoomBarTest : AppTest() {
         // the account's own page as in ListRowTest's rows (ListRow.kt).
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         waitFor("the rooms", hasContentDescription(t("Account")))
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         val receipts = hasTestTag("read-receipts-off") or hasTestTag("read-receipts-on")
         waitFor("the switch of read receipts", receipts)
         app.onNode(receipts).performScrollTo()

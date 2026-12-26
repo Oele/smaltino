@@ -19,6 +19,7 @@ import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -125,8 +126,7 @@ class SettingsExtrasTest : AppTest() {
 
         // Off: nothing reaches him.
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the typing switch, on", hasTestTag("typing-notices-off"))
         app.onNodeWithTag("typing-notices-off").performScrollTo()
         waitFor("what it means, on", hasText(t("On: others in a room see when you are typing.")))
@@ -137,7 +137,7 @@ class SettingsExtrasTest : AppTest() {
         waitUntil("the choice kept with the account") {
             runCatching { !accountData(ann, token, "net.oele.smaltino.privacy").getBoolean("typing_notices") }.getOrDefault(false)
         }
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
         app.onNodeWithText("Quiet keys").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         for (letter in "hello") {
@@ -153,8 +153,7 @@ class SettingsExtrasTest : AppTest() {
         waitFor("the reopened conversation", hasTestTag("composer"))
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the typing switch, still off", hasTestTag("typing-notices-on"))
     }
 
@@ -175,8 +174,7 @@ class SettingsExtrasTest : AppTest() {
         )
         signIn("igida$run", "igida-secret-1")
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the way to the ignored", hasTestTag("ignored-people"))
         app.onNodeWithTag("ignored-people").performScrollTo().performClick()
         waitFor("the page", hasTestTag("ignored-page"))
@@ -204,8 +202,7 @@ class SettingsExtrasTest : AppTest() {
         register("abo$run", "abo-secret-1")
         signIn("abo$run", "abo-secret-1")
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ABOUT)
         app.onNodeWithTag("about-privacy").performScrollTo()
         waitFor("the privacy policy", hasTestTag("about-privacy") and hasText(t("Privacy policy")) and hasText("smaltino.org/privacy"))
         app.onNodeWithTag("about-licences").performScrollTo().performClick()

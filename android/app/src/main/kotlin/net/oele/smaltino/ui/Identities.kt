@@ -206,7 +206,7 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
                 enabled = !busy,
                 tag = "identity-settle",
             ),
-            // (What follows is on the account's screen, as from their page; verified, the notice goes.)
+            // (What follows is in the settings, under Security, as from their page; verified, the notice goes.)
             BannerAction(
                 t("Verify again"),
                 {

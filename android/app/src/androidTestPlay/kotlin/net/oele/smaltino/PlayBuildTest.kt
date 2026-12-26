@@ -4,13 +4,13 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.UiDevice
 import net.oele.smaltino.ui.Here
+import net.oele.smaltino.ui.SettingsPage
 import net.oele.smaltino.ui.Whereabouts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -85,8 +85,7 @@ class PlayBuildTest : PanelTest() {
         signIn("ana$run", "ana-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         nothingThere("new-version", "new-version-fetching", "new-version-fetched", "new-version-asking")
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         waitFor("what push does here", hasTestTag("push"))
         waitFor("no push in this build", hasText(t("This version of Smaltino has no push: nothing is announced while it is not on screen.")))
         nothingThere("stay-on", "stay-off")

@@ -59,6 +59,7 @@ import net.oele.smaltino.core.SyncState
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import androidx.compose.ui.semantics.getOrNull
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1254,8 +1255,7 @@ class NotifyTest : AppTest() {
         signIn("ole$run", "ole-secret-1")
         fun settings() {
             waitFor("the Wheel in the list", hasText("Wheel"))
-            app.onNodeWithContentDescription(t("Account")).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.NOTIFICATIONS)
             waitFor("the sounds", hasTestTag("call-ringtone"))
         }
         settings()
@@ -1348,8 +1348,7 @@ class NotifyTest : AppTest() {
         try {
             // As it comes, until chosen otherwise: who, where and what.
             assertEquals(NotificationShows.ALL, notifier.shows())
-            app.onNodeWithContentDescription(t("Account")).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.NOTIFICATIONS)
             waitFor("the choice", hasTestTag("notification-shows"))
             waitFor("what it means as it comes", hasText(t("Notifications on this device say who wrote, where, and what.")))
             app.onNodeWithTag("notification-shows-all").performScrollTo().assertIsSelected()
@@ -1460,8 +1459,7 @@ class NotifyTest : AppTest() {
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         assertFalse("not asked for, not there", running() || saysSo())
 
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         // Whether push works, said plainly: a test build has none, and so no test of it.
         waitFor("what push does here", hasTestTag("push"))
         if (staying != null) {
@@ -1513,6 +1511,7 @@ class NotifyTest : AppTest() {
         }
         // A typeface of one's choice for conversations, from the list that drops down: put
         // to use at once and kept; then Roboto, and back to Inter, which they come in.
+        openSettings(SettingsPage.APPEARANCE)
         fun canExpand() = app.onNodeWithTag("font-chat").fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsActions.Expand)
         assertTrue("closed, to a screen reader", canExpand())
         app.onNodeWithTag("font-chat").performScrollTo().performClick()
@@ -1568,6 +1567,7 @@ class NotifyTest : AppTest() {
         waitUntil("as it comes") { kotlin.math.abs(titleHeight() - asItComes) < 1f }
         // Notifications switched on bring staying connected with them, which they need;
         // that can then be switched off by itself.
+        openSettings(SettingsPage.NOTIFICATIONS)
         app.onNodeWithTag("notify-off").performScrollTo().performClick()
         waitFor("notifications, off", hasTestTag("notify-on"))
         assertFalse("still not staying connected", running())
@@ -1597,7 +1597,6 @@ class NotifyTest : AppTest() {
         // Signing out ends it too: there is nobody left to stay connected for.
         app.onNodeWithTag("stay-on").performScrollTo().performClick()
         waitUntil("the service again") { running() }
-        accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText(t("Sign in")))
         waitUntil("the service gone with the account") { !running() }

@@ -13,6 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,8 +33,7 @@ class AccountsTest : AppTest() {
         register("olav$run", "olav-secret-1")
         signIn("olav$run", "olav-secret-1")
         waitFor("an empty list", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("change-password").performScrollTo().performClick()
         // (The current one's field ready to type in, untouched, as the dialog opens.)
         typeAtOnce("password-old", "not the password")
@@ -82,8 +82,7 @@ class AccountsTest : AppTest() {
             register("rhoda$run", "rhoda-secret-1")
             signIn("rhoda$run", "rhoda-secret-1", server = proxy!!)
             waitFor("an empty list", hasText(t("No conversations yet.")))
-            app.onNodeWithTag("me").performClick()
-            accountTab("profile")
+            openSettings(SettingsPage.ACCOUNT)
 
             cutOnce("/account/password$")
             app.onNodeWithTag("change-password").performScrollTo().performClick()
@@ -131,8 +130,7 @@ class AccountsTest : AppTest() {
         val address = "ezra$run@example.org"
         signIn("ezra$run", "ezra-secret-1")
         waitFor("an empty list", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-email").performScrollTo().performClick()
         app.onNodeWithTag("email-address").performTextReplacement(address)
         app.onNodeWithTag("email-send").performClick()
@@ -189,14 +187,12 @@ class AccountsTest : AppTest() {
         waitFor("ann's empty list", hasText(t("No conversations yet.")))
 
         // A further account: the form, with a way back, taken once.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the way back to ann", hasText(t("Back to {name}", "name" to ann)))
         app.onNodeWithTag("back-to-account").performClick()
         waitFor("ann's list again", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signIn("ben$run", "ben-secret-1")
@@ -207,8 +203,7 @@ class AccountsTest : AppTest() {
         // Both hear from the server: what arrived for the one that was not on screen is
         // there when it is put on screen.
         runBlocking { cas.createRoom("For Ann", listOf(ann), false, null) }
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("ann among the accounts", hasText(ann))
         app.onNodeWithTag("switch-account").performScrollTo().performClick()
         waitFor("ann's invitation", hasText(t("Invitation from {name}", "name" to "cas$run")))
@@ -219,8 +214,6 @@ class AccountsTest : AppTest() {
         waitFor("ann's invitation after a new start", hasText(t("Invitation from {name}", "name" to "cas$run")))
 
         // Signed out of ann, the app is ben's, and knows nobody else.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
         signOutHere()
         waitFor("ben's list", hasText(t("No conversations yet.")))
         assertEquals(listOf(ben), account.accounts.value)

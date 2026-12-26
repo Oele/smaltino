@@ -25,6 +25,7 @@ import net.oele.smaltino.core.QrStep
 import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.ui.QrScanning
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -173,8 +174,7 @@ class QrTest : AppTest() {
         var approveAt: String? = null
         QrScanning.approveForTests = { approveAt = it }
 
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("the way to link one", hasTestTag("link-device-open"))
         app.onNodeWithTag("link-device-open").performClick()
         waitFor("the way to scan", hasTestTag("link-scan"))

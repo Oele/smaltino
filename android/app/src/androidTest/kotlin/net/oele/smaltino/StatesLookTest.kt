@@ -28,6 +28,7 @@ import kotlinx.coroutines.withTimeout
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -232,8 +233,7 @@ class StatesLookTest : AppTest() {
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasText(bare))
         held = hold("/devices$")
-        app.onNodeWithTag("me").performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         placeholdersGiveWay("devices", held, "Loading devices…", 3, 72, null)
         waitFor("this device", hasTestTag("devices current"))
     }
@@ -423,8 +423,7 @@ class StatesLookTest : AppTest() {
         register("ivo$run", "ivo-secret-1")
         signIn("ivo$run", "ivo-secret-1")
         waitFor("an empty list", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("change-password").performScrollTo().performClick()
         app.onNodeWithTag("password-old").performTextReplacement("not the password")
         app.onNodeWithTag("password-new").performTextReplacement("ivo-secret-2")

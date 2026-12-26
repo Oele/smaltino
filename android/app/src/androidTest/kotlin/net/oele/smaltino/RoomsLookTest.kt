@@ -53,6 +53,7 @@ import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.LightColors
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -239,8 +240,7 @@ class RoomsLookTest : AppTest() {
         val context = instrumentation.targetContext
         val preferences = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
         fun showCounts(on: Boolean) {
-            app.onNodeWithContentDescription("Account").performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.CONVERSATIONS)
             val setting = hasText(t("Show unread counts")) and hasText(t("Turn off to show dots in the conversation list.")) and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
             waitFor("the unread counts switch", setting)
@@ -250,7 +250,7 @@ class RoomsLookTest : AppTest() {
             if (on) row.assertIsOn() else row.assertIsOff()
             assertTrue("kept on this device", preferences.getBoolean("unread-counts", !on) == on)
             if (!on) shot("unread-switch")
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            leaveSettings()
             waitFor("the list again", hasTestTag("conversation-list"))
         }
         fun dots(where: SemanticsMatcher) {
