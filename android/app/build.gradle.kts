@@ -216,7 +216,13 @@ abstract class KeptForTests : DefaultTask() {
         if (ended.exitValue != 0) throw GradleException("what the tests use of the app could not be read:\n$words")
         val kept = traced.readText()
         check("-keep class net.oele.smaltino." in kept) { "the tests use nothing of the app? What the tool wrote is not read right" }
-        rules.get().asFile.writeText("# What the tests use of the app (KeptForTests in build.gradle.kts): for the build type `minified` alone.\n$kept")
+        // (Each may be made public, as R8 does with whatever no rule keeps: it gives what extends
+        // one of Kotlin's own, that only their package may see, another package.)
+        val rule = Regex("^-keep ", RegexOption.MULTILINE)
+        rules.get().asFile.writeText(
+            "# What the tests use of the app (KeptForTests in build.gradle.kts): for the build type `minified` alone.\n" +
+                kept.replace(rule, "-keep,allowaccessmodification "),
+        )
     }
 }
 

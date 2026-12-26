@@ -22,6 +22,10 @@ Nothing is listed by hand; what has to be there is read out of the build itself:
   natives    the other way around: every native method in the package has the class and the
              name it was written with, by which its function in the library is found.
 
+And whether every class may still be made: R8 gives classes other packages, and one that
+extends or implements a class that only its old package may see stops the app where it is
+first used (December 2026, in the build that the tests run against, at its start).
+
 It says what is missing, where it was looked up from, and ends with 1.
 """
 
@@ -34,8 +38,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-STATIC, NATIVE = 0x0008, 0x0100
+PUBLIC, STATIC, NATIVE = 0x0001, 0x0008, 0x0100
 JNA = "com/sun/jna/"
+NONE = 0xFFFFFFFF
 # What of JNA a class of the bindings can be.
 KINDS = {JNA + "Structure", JNA + "Structure$ByValue", JNA + "Structure$ByReference", JNA + "Callback"}
 
@@ -146,6 +151,11 @@ class Dex:
         for index in range(sizes[10]):
             definition = struct.unpack_from("<8I", data, sizes[11] + 32 * index)
             self.where[self.type(definition[0])[1:-1]] = definition
+
+    def above(self, name: str) -> list[str]:
+        """What a class extends and implements."""
+        parent, interfaces = self.where[name][2:4]
+        return [kind[1:-1] for kind in ([self.type(parent)] if parent != NONE else []) + self.types(interfaces)]
 
     def number(self, at: int) -> tuple[int, int]:
         """An unsigned LEB128, and where it ends."""
@@ -280,8 +290,8 @@ def read(where: tuple) -> bytes:
     return archive.read(name) if archive else name.read_bytes()
 
 
-def look(package: Path, classes: dict[str, tuple], mention: set[str]) -> tuple[list[str], str]:
-    """What is missing in one APK or bundle, and what was looked at."""
+def look(package: Path, classes: dict[str, tuple], mention: set[str]) -> tuple[list[str], list[str], str]:
+    """What is missing in one APK or bundle, what may not be extended, and what was looked at."""
     archive = zipfile.ZipFile(package)
     names = archive.namelist()
     dexes = [Dex(archive.read(n)) for n in names if re.fullmatch(r"(base/dex/)?classes\d*\.dex", n)]
@@ -365,10 +375,24 @@ def look(package: Path, classes: dict[str, tuple], mention: set[str]) -> tuple[l
                 if name not in classes or method not in original(name).natives:
                     missing[f"{name.replace('/', '.')}: native {method}"] = "not the name its function has in the library"
 
+    # And what each class extends: public, or of its own package.
+    unreachable = []
+    for name, dex in there.items():
+        for parent in dex.above(name):
+            if parent in there and not there[parent].where[parent][1] & PUBLIC and parent.rpartition("/")[0] != name.rpartition("/")[0]:
+                unreachable.append(f"{parent.replace('/', '.')}   (that {name.replace('/', '.')} extends)")
+
     if not looked or not bindings or not natives:
         sys.exit(f"check-minified: nothing to look for in {package} ({len(bindings)} bindings, {looked} lookups, {natives} native methods): it is not read as it is written")
     said = f"{package.name}: {len(bindings)} classes of the bindings, {looked} looked up by libraries, {natives} native methods: all there"
-    return [f"{what}   ({who})" for what, who in sorted(missing.items())], said
+    return [f"{what}   ({who})" for what, who in sorted(missing.items())], sorted(unreachable), said
+
+
+def tell(lines: list[str]):
+    for line in lines[:40]:
+        print(f"  {line}")
+    if len(lines) > 40:
+        print(f"  … and {len(lines) - 40} more")
 
 
 def main() -> int:
@@ -379,17 +403,19 @@ def main() -> int:
     classes, mention = before([Path(line) for line in arguments.classes.read_text().splitlines() if line])
     ended = 0
     for package in arguments.packages:
-        missing, said = look(package, classes, mention)
-        if not missing:
+        missing, unreachable, said = look(package, classes, mention)
+        if not missing and not unreachable:
             print(said)
             continue
         ended = 1
-        print(f"{package.name}: R8 took out or renamed what native code finds by name. The app would stop where it is looked for.")
-        print("Keep it with a rule in android/app/minify.pro:")
-        for line in missing[:40]:
-            print(f"  {line}")
-        if len(missing) > 40:
-            print(f"  … and {len(missing) - 40} more")
+        if missing:
+            print(f"{package.name}: R8 took out or renamed what native code finds by name. The app would stop where it is looked for.")
+            print("Keep it with a rule in android/app/minify.pro:")
+            tell(missing)
+        if unreachable:
+            print(f"{package.name}: R8 moved a class away from one that only its old package may see. The app would stop where it is first used.")
+            print("Whatever rule keeps these is to say -keep,allowaccessmodification:")
+            tell(unreachable)
     return ended
 
 
