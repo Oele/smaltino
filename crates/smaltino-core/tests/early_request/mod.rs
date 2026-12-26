@@ -610,6 +610,73 @@ async fn a_verification_done_on_another_device_does_not_come_up() {
     assert_eq!(saw.borrow().clone(), [Verification::Idle]);
 }
 
+/// A third person in the room knows the ID of the request too. What they say of it, read late,
+/// ends nothing between the two; nor does it have one of them ask again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_is_not_ended_by_somebody_else() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let mut pair = pair(&lab, &proxy, &dirs[0], ["fenna", "gideon"], BOTH).await;
+    let eve = format!("thirdeve{}", common::run());
+    let eve_id = register(&lab, &eve, ADAS).await;
+    let (eve, _eve_sub, mut eve_rooms) = syncing(&store_in(&dirs[1]), &lab, &eve, ADAS).await;
+
+    pair.wanda
+        .request_verification_of_person(&pair.yusuf_id)
+        .await
+        .unwrap();
+    let room = pair.joined().await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = pair.wanda.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut pair.yusuf_stage, "the request", |stage| {
+        matches!(stage, Verification::Requested { is_self: false, .. }).then_some(())
+    })
+    .await;
+    let flow = wait_for(&mut items, "the request's ID", |items| {
+        requests(items).first().cloned()
+    })
+    .await;
+    pair.wanda.invite(&room, eve_id.as_str()).await.unwrap();
+    wait_for(&mut eve_rooms, "the third's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    eve.join_room(&room).await.unwrap();
+    for app in [&pair.wanda, &pair.yusuf] {
+        wait_until_known(&eve, app).await;
+        wait_until_known(app, &eve).await;
+    }
+
+    // Her word for its end comes before its key.
+    let key = brings_a_key(&pair.yusuf);
+    let held = proxy
+        .add(&with(&key, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let kind = "m.key.verification.cancel";
+    let said = send_raw(&eve, &room, kind, cancellation(&flow, "m.user")).await;
+    proxy.wait_for("its key, kept", &key, one_held).await;
+    heard(&proxy, &pair.yusuf, &said).await;
+    proxy.release(held).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let stage = pair.yusuf_stage.borrow().clone();
+    assert!(matches!(stage, Verification::Requested { .. }), "{stage:?}");
+
+    // He declines, and she says that it was for something he could not read.
+    pair.yusuf.end_verification().await;
+    wait_for(&mut pair.wanda_stage, "declined", |stage| {
+        matches!(stage, Verification::Cancelled { by_us: false, .. }).then_some(())
+    })
+    .await;
+    let unread = cancellation(&flow, "net.oele.smaltino.unread");
+    let said = send_raw(&eve, &room, kind, unread).await;
+    heard(&proxy, &pair.wanda, &said).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let stage = pair.wanda_stage.borrow().clone();
+    assert!(matches!(stage, Verification::Cancelled { .. }), "{stage:?}");
+    assert_eq!(requests(&items.borrow()).len(), 1, "asked again");
+}
+
 /// Both ask at once: hers waits on his new device for her keys while he asks her himself. His
 /// goes on, and the two verify each other. (Fetching her keys for his took hers up, the SDK
 /// ended both, and he was left waiting for an answer to nothing.)

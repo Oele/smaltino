@@ -484,6 +484,12 @@ pub(crate) struct Verifier {
     scans: AtomicBool,
 }
 
+/// Whether what `sender` says in `room` can be about `request`: it is with them, and there.
+/// Others in the room can name it as well, and so can anybody in another room.
+fn is_theirs(request: &VerificationRequest, room: &RoomId, sender: &UserId) -> bool {
+    request.other_user_id() == sender && request.room_id() == Some(room)
+}
+
 /// Whether `message` is a request to verify.
 fn asks(message: &AnySyncMessageLikeEvent) -> bool {
     matches!(
@@ -592,7 +598,7 @@ impl Verifier {
                     return;
                 }
                 let Some(verifier) = weak.upgrade() else { return };
-                verifier.hear_reason(&event);
+                verifier.hear_reason(&room, &event);
                 verifier.hear_start_in_room(&event).await;
                 let in_this_room = verifier
                     .flow()
@@ -616,7 +622,7 @@ impl Verifier {
     /// the flow it is about has ended as a plain "no" a moment before: the two can come
     /// in either order (from a Smaltino of before 26 December 2026 that turned a request
     /// away), and the SDK looks at the first alone.
-    fn hear_reason(self: &Arc<Self>, event: &AnySyncMessageLikeEvent) {
+    fn hear_reason(self: &Arc<Self>, room: &Room, event: &AnySyncMessageLikeEvent) {
         let AnySyncMessageLikeEvent::KeyVerificationCancel(SyncMessageLikeEvent::Original(said)) =
             event
         else {
@@ -627,9 +633,11 @@ impl Verifier {
         }
         let about = said.content.relates_to.event_id.as_str();
         let request = self.flow().request.clone();
-        if let Some(request) =
-            request.filter(|request| request.flow_id() == about && request.is_cancelled())
-        {
+        if let Some(request) = request.filter(|request| {
+            request.flow_id() == about
+                && request.is_cancelled()
+                && is_theirs(request, room.room_id(), &said.sender)
+        }) {
             tracing::debug!(
                 flow_id = about,
                 "why the verification was called off came after its end"
@@ -1288,13 +1296,10 @@ impl Verifier {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let on_screen = {
-            let flow = self.flow();
-            let flow_id = flow.request.as_ref().map(VerificationRequest::flow_id);
-            message.sender() != own
-                && flow_id.is_some()
-                && flow_id == content["m.relates_to"]["event_id"].as_str()
-        };
+        let about = content["m.relates_to"]["event_id"].as_str();
+        let on_screen = self.flow().request.as_ref().is_some_and(|request| {
+            about == Some(request.flow_id()) && is_theirs(request, room.room_id(), message.sender())
+        });
         if on_screen {
             self.read_late_step(room, &event_id, &kind, &content).await;
         } else {
@@ -1313,8 +1318,8 @@ impl Verifier {
         }
     }
 
-    /// [`Self::read_late`] for a message that follows a request: `kind` is its type and
-    /// `content` what it says.
+    /// [`Self::read_late`] for a message that follows the request on screen, from who that is
+    /// with ([`is_theirs`]): `kind` is its type and `content` what it says.
     async fn read_late_step(
         self: &Arc<Self>,
         room: &Room,
