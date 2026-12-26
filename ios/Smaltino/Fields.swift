@@ -315,7 +315,9 @@ struct Field: View {
     /// Outside a form: the field in its outline, with its label and what is under it. Given
     /// the keyboard, it is brought into sight whole once the keyboard is up, where it stands in
     /// something that scrolls: the system brings only the words into sight, and the outline
-    /// under them stayed under the keyboard (a place's words).
+    /// under them stayed under the keyboard (a place's words). Where the keyboard is up already,
+    /// a moment after the field has it; on a busy device the keyboard is later than that moment,
+    /// so again when it is there; and when the field has grown by a line.
     private var outlined: some View {
         ScrollViewReader { scroller in
             whole
@@ -324,14 +326,24 @@ struct Field: View {
                     guard now else { return }
                     Task { @MainActor in
                         try? await Task.sleep(for: .seconds(Motion.long))
-                        withAnimation(reduced ? nil : Motion.standard()) { scroller.scrollTo(wholeId) }
+                        bringIntoSight(scroller)
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    bringIntoSight(scroller)
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in bringIntoSight(scroller) }
         }
     }
 
     /// What the whole field is known by, to be brought into sight.
     private var wholeId: String { "field \(id)" }
+
+    /// Scrolls to the whole of the field, while it has the keyboard.
+    private func bringIntoSight(_ scroller: ScrollViewProxy) {
+        guard focused.wrappedValue else { return }
+        withAnimation(reduced ? nil : Motion.standard()) { scroller.scrollTo(wholeId) }
+    }
 
     private var whole: some View {
         let focused = focused.wrappedValue
