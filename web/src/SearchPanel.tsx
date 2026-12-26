@@ -1,7 +1,7 @@
 import { locale, t } from "./i18n";
 import { type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Client, Person, RoomSummary, SearchAbilities, SearchFilter, SearchKind, SearchResults } from "./core";
-import { clockTime, dayLabel, localpart } from "./format";
+import { clockTime, dayLabel, localpart, machineTime } from "./format";
 import { IconButton } from "./Icon";
 import { PeoplePicker } from "./PeoplePicker";
 import { RoomRow } from "./RoomRow";
@@ -457,7 +457,7 @@ export function SearchPanel({
                 {everywhere && <span className="hit-room">{hit.room_name || t("Unnamed room")}</span>}
                 <span className="hit-from">
                   <strong>{hit.sender.display_name ?? localpart(hit.sender.user_id)}</strong>
-                  <time dateTime={new Date(hit.timestamp).toISOString()}>
+                  <time dateTime={machineTime(hit.timestamp)}>
                     {dayLabel(hit.timestamp)}, {clockTime(hit.timestamp)}
                   </time>
                 </span>

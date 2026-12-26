@@ -19,33 +19,49 @@ const shortDateAndTime = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month
 
 const DAY = 24 * 60 * 60 * 1000;
 
+const LATEST = Date.UTC(9999, 11, 30);
+
+/**
+ * When something happened, as a date. An event's time is what its sender's server says it is,
+ * any whole number, and beyond the year 275760 there is no date: to write one threw, which took
+ * the page down. No later than the last days of the year 9999, therefore.
+ */
+export function dateOf(timestamp: number): Date {
+  return new Date(Math.min(timestamp, LATEST));
+}
+
+/** The same for a machine to read (`<time dateTime>`). */
+export function machineTime(timestamp: number): string {
+  return dateOf(timestamp).toISOString();
+}
+
 export function clockTime(timestamp: number): string {
-  return time.format(timestamp);
+  return time.format(dateOf(timestamp));
 }
 
 /** The month something was sent in, as the clock of this device has it ("January 2024"). */
 export function monthOf(timestamp: number): string {
-  return monthAndYear.format(timestamp);
+  return monthAndYear.format(dateOf(timestamp));
 }
 
 /** The day something happened, with its year, as the user's language writes it shortly ("3 Mar 2024"). */
 export function dayOf(timestamp: number): string {
-  return mediumDate.format(timestamp);
+  return mediumDate.format(dateOf(timestamp));
 }
 
 /** The day and the time something happened, shortly ("1 Dec 2026, 19:52"): a forward's original. */
 export function dayAndTime(timestamp: number): string {
-  return dayAndClock.format(timestamp);
+  return dayAndClock.format(dateOf(timestamp));
 }
 
 /** All of when something happened, to the second: for when the pointer rests on its time. */
 export function fullTime(timestamp: number): string {
-  return dateAndTime.format(timestamp);
+  return dateAndTime.format(dateOf(timestamp));
 }
 
 /** Compact "when" for the room list: a time today, a weekday this week, else a date. */
 export function recency(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return time.format(then);
   if (now - timestamp < 6 * DAY) return weekday.format(then);
   return shortDate.format(then);
@@ -59,7 +75,7 @@ function yesterday(now: number): string {
 }
 
 export function dayLabel(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return t("Today");
   if (then.toDateString() === yesterday(now)) return t("Yesterday");
   return then.getFullYear() === new Date(now).getFullYear() ? longDate.format(then) : fullDate.format(then);
@@ -72,7 +88,7 @@ export function dayLabel(timestamp: number, now = Date.now()): string {
  * where that is another year's. As on Android and iOS.
  */
 export function readAt(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return time.format(then);
   if (then.toDateString() === yesterday(now)) return `${t("Yesterday")}, ${time.format(then)}`;
   return then.getFullYear() === new Date(now).getFullYear() ? shortDateAndTime.format(then) : dayAndClock.format(then);

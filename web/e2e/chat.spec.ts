@@ -4378,6 +4378,43 @@ test("a message or state named like what every object has is only words", async 
   await expect(messages(a).getByText("[object Object]")).toHaveCount(0);
 });
 
+// When a message was sent is what its sender's server says: any whole number, also one there is
+// no date for in JavaScript. The page shows the message, in the conversation and in the list
+// of rooms, and goes on. (Here the answers of one's own server are changed on their way.)
+test("a message from a time there is no date for is shown as any other", async ({ browser }) => {
+  const run = runId();
+  const token = await apiToken(await register(`timesol${run}`));
+  const ria = await register(`timeria${run}`);
+  const name = `Far away ${run}`;
+  const roomId = await createPlainRoom(token, name, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "hello" });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "from far away" });
+  const a = await openPage(browser);
+  let changed = 0;
+  await a.context().route(/\/(sync|messages)(\?|$)/, async (route) => {
+    const response = await route.fetch().catch(() => undefined);
+    if (!response) return route.abort().catch(() => undefined); // (given up by the page meanwhile)
+    const text = await response.text();
+    if (!text.includes("from far away")) return route.fulfill({ response, body: text }).catch(() => undefined);
+    const body = JSON.stringify(JSON.parse(text), (_key, value) => {
+      if (value?.content?.body !== "from far away") return value;
+      changed += 1;
+      return { ...value, origin_server_ts: Number.MAX_SAFE_INTEGER };
+    });
+    return route.fulfill({ response, body }).catch(() => undefined);
+  });
+  await signIn(a, ria);
+  await expect(row(a, name)).toContainText("from far away");
+  await row(a, name).click();
+  const far = messages(a).locator("li.message").filter({ hasText: "from far away" });
+  await expect(far).toBeVisible();
+  await expect(far.locator("time")).toHaveAttribute("datetime", /^9999-12-/);
+  expect(changed).toBeGreaterThan(0);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "and from here" });
+  await expect(messages(a).locator("li.message").filter({ hasText: "and from here" })).toBeVisible();
+});
+
 /** Gives `user` the display name `name`, as another client could. */
 async function nameAs(token: string, user: User, name: string): Promise<void> {
   const answer = await fetch(`${LAB}/_matrix/client/v3/profile/${encodeURIComponent(user.userId)}/displayname`, {
