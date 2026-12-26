@@ -419,7 +419,7 @@ mod tests {
     /// The rules hold for the client itself, not only for the address it starts from.
     #[tokio::test]
     async fn a_name_that_leads_home_is_not_gone_to() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(false).unwrap();
         // (Looked up by the system, `localhost` is this device.)
         let home = Url::parse(&format!("http://localhost:{}/", server.address().port())).unwrap();
@@ -433,7 +433,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_is_read_up_to_a_size_and_for_a_time() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(true).unwrap();
         answers(
             &server,
@@ -488,7 +488,7 @@ mod tests {
 
     #[tokio::test]
     async fn redirects_are_few_and_go_only_where_may_be_asked() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(true).unwrap();
         for n in 0..5 {
             let on = ResponseTemplate::new(302).insert_header("location", format!("/{}", n + 1));
@@ -525,7 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_of_the_user_goes_along_and_what_came_is_kept_a_while() {
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let outside = Outside::new(true).unwrap();
         let cookie = ResponseTemplate::new(200)
             .insert_header("set-cookie", "who=me")

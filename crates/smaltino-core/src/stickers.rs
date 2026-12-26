@@ -1106,7 +1106,7 @@ mod tests {
             authentication::matrix::MatrixSession,
             ruma::{api::MatrixVersion, owned_user_id},
         };
-        let server = MockServer::start().await;
+        let server = MockServer::builder().start().await;
         let client = Client::builder()
             .homeserver_url(server.uri())
             .server_versions([MatrixVersion::V1_11])

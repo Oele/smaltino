@@ -21,7 +21,7 @@ const OTHER: &str = "@other:example.org";
 const ROOM: &str = "!talk:example.org";
 
 async fn old_room() -> (MockServer, Room) {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let client = Client::builder()
         .homeserver_url(server.uri())
         .server_versions([MatrixVersion::V1_11])
