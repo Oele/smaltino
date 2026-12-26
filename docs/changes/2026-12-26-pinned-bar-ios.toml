@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Pinned messages show one by one in the bar over the conversation: touch it to go to each. “View all” lists them."
+nl = "Vastgemaakte berichten staan een voor een in de balk boven het gesprek: raak hem aan om erheen te gaan. “Alles bekijken” toont de lijst."
+es = "Los mensajes fijados aparecen uno a uno en la barra sobre la conversación: tócala para ir a cada uno. «Ver todos» los lista."

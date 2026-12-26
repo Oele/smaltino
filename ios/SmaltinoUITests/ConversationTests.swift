@@ -700,7 +700,7 @@ final class ConversationTests: FurnitureTest {
         XCTAssertTrue(window.contains(bar) && window.contains(up))
         XCTAssertGreaterThanOrEqual(bar.height, 44, "the pinned bar as high as its touch area")
         XCTAssertGreaterThanOrEqual(gap, -0.1, "the two touch areas apart")
-        XCTAssertEqual(pin.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "the one pinned message in the bar")
         XCTAssertEqual(jump.label, "Jump to first unread")
 
         // A point inside the foot of the bar's touch area.
@@ -866,7 +866,7 @@ final class ConversationTests: FurnitureTest {
         guard let ready = try await settled() else {
             return XCTFail("not within 30 s: the unread row below the pin and above the conversation")
         }
-        XCTAssertEqual(pinned.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "the one pinned message in the bar")
         XCTAssertEqual(jump.label, "Jump to first unread")
         let top = jump.frame.minY
         shot("jump-ax2-ready")

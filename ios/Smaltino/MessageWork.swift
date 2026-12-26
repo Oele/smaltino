@@ -481,6 +481,7 @@ private struct MessageWorking: ViewModifier {
     let close: () -> Void
     @Environment(Furniture.self) private var furniture: Furniture?
     @Environment(\.showPerson) private var showPerson
+    @Environment(\.roomStay) private var stay
     /// The way into a thread: none in a thread, which leads into none.
     @Environment(\.openThread) private var openThread
 
@@ -601,7 +602,7 @@ private struct MessageWorking: ViewModifier {
             .navigationDestination(item: $work.inThread) { ThreadView(session: session, roomId: roomId, thread: $0) }
             // (As what a search found is shown, opened at the message from the start.)
             .navigationDestination(item: $work.part) { wanted in
-                FoundRoom(session: session, roomId: roomId, sought: wanted.id) {
+                FoundRoom(session: session, roomId: roomId, sought: wanted.id, pinWalk: stay?.pinWalk) {
                     work.part = nil
                     close()
                 }

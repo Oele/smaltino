@@ -454,8 +454,10 @@ final class MessageActionTests: RoomTest {
         try await eventually("hidden again") { hidden() }
         app.buttons["pinned-close"].tap()
         XCTAssertTrue(listed.waitForNonExistence(timeout: 15))
-        try await eventually("the room still has one pin") { bar.exists && bar.label == "1 pinned message" }
-        touch(bar, until: listed, "the list again")
+        // Nothing the bar could show: no bar, and the room's info still leads to the list.
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 15), "no bar for what cannot be shown")
+        touch(app.buttons["room-title"], until: element("pinned-row"), "the room's info")
+        touch(element("pinned-row"), until: listed, "the list again")
         try await eventually("only a placeholder after reopening") { hidden() }
         shot("pinned-ignored")
         app.buttons["pinned-unpin"].tap()
@@ -478,7 +480,7 @@ final class MessageActionTests: RoomTest {
         signIn(lab, "eve\(run)", "eve-secret-1")
         touch(app.buttons["room \(name)"], until: message("the kiln is cooling"), "the conversation")
         let bar = app.buttons["pinned-open"]
-        try await eventually("two of them") { bar.exists && bar.label == "2 pinned messages" }
+        try await eventually("two of them") { pinnedBarCounts(2) }
         let listed = app.buttons.matching(identifier: "pinned-message")
         touch(bar, until: listed.firstMatch, "the list of pinned messages")
         try await eventually("both listed") { listed.count == 2 }
@@ -486,7 +488,7 @@ final class MessageActionTests: RoomTest {
         try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
         app.buttons["pinned-close"].tap()
         XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
-        try await eventually("one of them") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one of them") { pinnedBarCounts(1) }
         try await me.delete(rule, in: roomId)
         XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
         XCTAssertTrue(message("the kiln is cooling").isHittable, "the conversation as it was")
@@ -507,7 +509,7 @@ final class MessageActionTests: RoomTest {
         signIn(lab, "fay\(run)", "fay-secret-1")
         touch(app.buttons["room \(name)"], until: message("day 60 of the diary"), "the conversation")
         let bar = app.buttons["pinned-open"]
-        try await eventually("two of them") { bar.exists && bar.label == "2 pinned messages" }
+        try await eventually("two of them") { pinnedBarCounts(2) }
         let listed = app.buttons.matching(identifier: "pinned-message")
         touch(bar, until: listed.firstMatch, "the list of pinned messages")
         try await eventually("both listed") { listed.count == 2 }
@@ -517,9 +519,77 @@ final class MessageActionTests: RoomTest {
         try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
         app.buttons["pinned-close"].tap()
         XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
-        try await eventually("one of them") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one of them") { pinnedBarCounts(1) }
         try await me.delete(rule, in: roomId)
         XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+    }
+
+    /// The bar shows the pinned messages one at a time, the one pinned last first: a touch goes
+    /// to the one it shows, and the one before it is next, also over a part of the room that
+    /// was opened at one far back; around again after the oldest. As Android's PinnedBarTest.
+    func testTheBarGoesThroughWhatIsPinned() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("lia\(run)", "lia-secret-1", signedIn: true)
+        let name = "Firing \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let rule = try await me.send("never open it hot", to: roomId)
+        for day in 1...120 { try await me.send("day \(day) of the diary", to: roomId) }
+        let monday = try await me.send("Monday at noon", to: roomId)
+        let friday = try await me.send("Friday at six", to: roomId)
+        try await me.send("see you on Tuesday", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [rule, monday, friday]], in: roomId)
+        signIn(lab, "lia\(run)", "lia-secret-1")
+        touch(app.buttons["room \(name)"], until: message("see you on Tuesday"), "the conversation")
+        let preview = app.buttons["pinned-preview"]
+        func shows(_ number: Int, _ words: String) async throws {
+            try await eventually("\(words) in the bar, \(number) of 3") {
+                preview.exists && preview.label.hasPrefix("Pinned message \(number) of 3") && preview.label.contains(words)
+            }
+        }
+        func visit(_ words: String) async throws {
+            preview.tap()
+            try await eventually("\(words) marked in the conversation, alone") {
+                let marked = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "identifier == 'message' AND label CONTAINS 'Linked message'"))
+                return marked.count == 1 && marked.firstMatch.label.contains(words) && marked.firstMatch.isHittable
+            }
+        }
+        try await shows(1, "Friday at six")
+        XCTAssertTrue(preview.label.contains("lia\(run)"), "and whose it is: \(preview.label)")
+        shot("pinned-bar-first")
+        try await visit("Friday at six")
+        try await shows(2, "Monday at noon")
+        // What is said in the room does not move it back.
+        try await me.send("both noted", to: roomId)
+        XCTAssertTrue(message("both noted").waitForExistence(timeout: 30), "the new message")
+        try await shows(2, "Monday at noon")
+        try await visit("Monday at noon")
+        try await shows(3, "never open it hot")
+        // Far back: a part of the room opens at it, whose bar goes on with the first again.
+        try await visit("never open it hot")
+        XCTAssertTrue(app.buttons["to-latest"].waitForExistence(timeout: 30), "an older part of the room")
+        try await shows(1, "Friday at six")
+        shot("pinned-bar-far-back")
+        app.buttons["to-latest"].tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation as it goes on")
+        try await shows(1, "Friday at six")
+
+        // All of them, from its end; the first unpinned while the bar stands at another.
+        try await visit("Friday at six")
+        try await shows(2, "Monday at noon")
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(app.buttons["pinned-open"], until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("all three listed") { listed.count == 3 }
+        app.buttons.matching(identifier: "pinned-unpin").firstMatch.tap()
+        try await eventually("two left") { listed.count == 2 }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("from the one pinned last again") {
+            preview.exists && preview.label.hasPrefix("Pinned message 1 of 2") && preview.label.contains("Monday at noon")
+        }
+        try await me.setState("m.room.pinned_events", ["pinned": [String]()], in: roomId)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 30), "the bar gone with the last of them")
     }
 
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however
@@ -551,7 +621,7 @@ final class MessageActionTests: RoomTest {
         // Listed for everyone: a bar over the conversation says how many, a touch lists them.
         let bar = app.buttons["pinned-open"]
         XCTAssertTrue(bar.waitForExistence(timeout: 60), "the bar of what is pinned")
-        XCTAssertEqual(bar.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "how many")
         shot("pinned-bar")
         bar.tap()
         let listed = app.buttons.matching(identifier: "pinned-message")
@@ -614,7 +684,7 @@ final class MessageActionTests: RoomTest {
         // Fay pins another: the bar counts both, and the list has the one pinned last first.
         try await fay.setState("m.room.pinned_events", ["pinned": [green, blue]], in: shelfId)
         try await fay.send("two are pinned now", to: shelfId)
-        try await eventually("both counted") { bar.exists && bar.label == "2 pinned messages" }
+        try await eventually("both counted") { pinnedBarCounts(2) }
         XCTAssertFalse(message("glaze the blue ones first").isHittable, "the first message is out of sight")
         bar.tap()
         try await eventually("both listed") { listed.count == 2 }
@@ -634,7 +704,7 @@ final class MessageActionTests: RoomTest {
         press(message("glaze the blue ones first"), until: element("action-pin"), "unpinning offered")
         XCTAssertEqual(element("action-pin").label, "Unpin")
         element("action-pin").tap()
-        try await eventually("one left") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one left") { pinnedBarCounts(1) }
         try await eventually("the room keeps one pinned") { try await fay.pinnedEvents(in: shelfId) == [green] }
         // And the last one from the list: then nothing is, and the bar goes.
         bar.tap()
@@ -1045,7 +1115,7 @@ final class MessageActionTests: RoomTest {
         }
         XCTAssertTrue(shot("pin-refresh-ready"))
         close.tap()
-        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one pin in the conversation") { pinnedBarCounts(1) }
         let done = try await write()
         XCTAssertEqual(done, change, "no other pin change")
     }
@@ -1155,7 +1225,7 @@ final class MessageActionTests: RoomTest {
         try await eventually("Pin available in the same menu") { menu.exists && menu.isEnabled && menu.isHittable }
         XCTAssertEqual(menu.label, "Pin")
         putAway(menu)
-        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one pin in the conversation") { pinnedBarCounts(1) }
         touch(bar, until: buttons.firstMatch, "the remaining pin")
         try await eventually("only blue left, ready to change") {
             rows.count == 1 && rows.firstMatch.label.contains("the blue pots")

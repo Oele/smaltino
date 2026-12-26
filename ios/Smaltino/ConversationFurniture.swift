@@ -115,6 +115,10 @@ final class RoomStay {
     /// Whether the reader is going to an older part of the room, or is in one: that is not
     /// leaving the conversation, and what they had read up to stays as it was noted.
     var inOlderPart = false
+    /// Which of the pinned messages the bar over the conversation shows.
+    let pinWalk: PinWalk
+
+    init(pinWalk: PinWalk) { self.pinWalk = pinWalk }
 }
 
 private struct RoomStayKey: EnvironmentKey {
@@ -218,6 +222,8 @@ struct ConversationFurniture: ViewModifier {
     @State private var furniture = Furniture()
     @Environment(\.scenePhase) private var phase
     @Environment(\.roomStay) private var stay
+    /// (Where the conversation is not part of a stay in the room.)
+    @State private var pinWalk = PinWalk()
     @Environment(\.dynamicTypeSize) private var size
     /// Whether the system is asked for less motion: the ways to the line above what is new and
     /// to a day then lead there at once.
@@ -243,8 +249,9 @@ struct ConversationFurniture: ViewModifier {
             // Keep the day and unread button below the pin bar, even when it arrives
             // after the conversation opens or grows with the size of the text.
             .safeAreaInset(edge: .top, spacing: 0) {
-                BarOf(.top, work.pins.map(\.messages.count).flatMap { $0 > 0 ? $0 : nil }) { count in
-                    PinnedBar(count: count) { work.showingPinned = true }
+                let walk = stay?.pinWalk ?? pinWalk
+                BarOf(.top, work.pins.flatMap { walk.next(in: $0) == nil ? nil : $0 }) { pins in
+                    PinnedBar(pins: pins, walk: walk, go: { work.go(to: $0) }, viewAll: { work.showingPinned = true })
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { SharingHereBar(session: session, roomId: roomId) }

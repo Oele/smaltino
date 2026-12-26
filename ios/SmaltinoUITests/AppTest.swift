@@ -446,6 +446,14 @@ class AppTest: XCTestCase {
         return row
     }
 
+    /// Whether the bar over the conversation shows one of `count` pinned messages (PinnedPage.swift).
+    func pinnedBarCounts(_ count: Int) -> Bool {
+        let preview = app.buttons["pinned-preview"]
+        guard preview.exists else { return false }
+        let label = preview.label
+        return count == 1 ? label.hasPrefix("1 pinned message") : label.hasPrefix("Pinned message ") && label.contains(" of \(count)")
+    }
+
     /// Asks `check` again until it holds, for up to `seconds`. iOS's offer to keep the
     /// password is answered whenever it is found standing over the app meanwhile: it comes
     /// when it likes (40 seconds after a sign-in, once), dims the screen and takes every
