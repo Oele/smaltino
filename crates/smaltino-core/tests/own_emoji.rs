@@ -1297,21 +1297,25 @@ async fn the_own_pack_holds_a_thousand() {
 /// What a user puts into a pack by hand, a room's or their own: a photo goes up made smaller, and
 /// the pack says of it what is there; one that moves goes up as it is, and is in the pack's ZIP;
 /// what not every app can show does not go up, and is said by its file's name.
-/// A GIF of two frames, 64 by 48, of about `length` bytes: with more in its last frame than is
-/// needed to draw that.
+/// A GIF that moves, 64 by 48, of at least `length` bytes: as many frames of noise as that takes.
+/// (All of it is picture: what stands behind the pixels does not go up.)
 fn moving_gif(length: usize) -> Vec<u8> {
     let mut gif = Vec::new();
     let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
-    for colour in [[250, 0, 0, 255], [0, 0, 250, 255]] {
-        let shown = image::RgbaImage::from_pixel(64, 48, image::Rgba(colour));
+    let mut noise = 1_u32;
+    // A frame takes more than a byte for each of its dots, whose greys follow no pattern.
+    for _ in 0..length.div_ceil(64 * 48) {
+        let shown = image::RgbaImage::from_fn(64, 48, |_, _| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            let grey = noise.to_le_bytes()[1];
+            image::Rgba([grey, grey, grey, 255])
+        });
         encoder.encode_frame(image::Frame::new(shown)).unwrap();
     }
     drop(encoder);
-    assert!(gif.ends_with(&[0, 0x3B]));
-    let block = [&[255][..], &[7; 255]].concat();
-    let more = block.repeat((length - gif.len()) / block.len());
-    let at = gif.len() - 2;
-    gif.splice(at..at, more);
+    assert!(gif.len() >= length, "{}", gif.len());
     gif
 }
 

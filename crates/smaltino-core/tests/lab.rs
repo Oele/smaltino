@@ -16965,11 +16965,27 @@ async fn email_addresses_are_added_by_code_or_link_and_taken_off() {
         std::slice::from_ref(&first)
     );
 
-    // An address is on one account only.
-    assert!(matches!(
-        other.send_email_code(&first).await,
-        Err(Error::EmailInUse)
-    ));
+    // An address is on one account only. A server says so to whoever asks, or in the mail alone,
+    // which then has no code.
+    match other.send_email_code(&first).await {
+        Err(Error::EmailInUse) => {}
+        Ok(()) => {
+            let mail = common::mail_to(&first).await;
+            assert!(mail.contains("already on an account"), "{mail}");
+            for guess in [None, Some("123456".to_owned())] {
+                let guessed = guess.is_some();
+                let added = other.add_email(&first, guess, "mailother-secret-1").await;
+                match added {
+                    Err(Error::WrongEmailCode) if guessed => {}
+                    Err(Error::EmailNotConfirmed) if !guessed => {}
+                    more => panic!("{more:?}"),
+                }
+            }
+            let none = other.email_addresses().await.unwrap().addresses;
+            assert_eq!(none, Vec::<String>::new());
+        }
+        Err(e) => panic!("{e:?}"),
+    }
 
     // By the link, opened as from the mail.
     app.send_email_code(&second).await.unwrap();
