@@ -4669,6 +4669,49 @@ impl TimelineHandle {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod cache_tests;
 
+/// What `made` gives, on a stack as small as an app's thread may have one.
+#[cfg(test)]
+fn on_a_small_stack<T: Send + 'static>(made: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(made)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// What `made` gives, on a small stack, of "a deep kiln" whose formatting is without end: too
+/// deep, and then repeated in every paragraph; each as a message and as a correction of one.
+#[cfg(test)]
+pub(crate) fn formatted_without_end<T: Send + 'static>(
+    made: fn(&matrix_sdk::ruma::events::AnySyncTimelineEvent) -> T,
+) -> Vec<T> {
+    let deep = "<b>".repeat(15_000);
+    let many: String = (0..400).map(|n| format!("<i a={n}>")).collect();
+    let repeated = format!("<p>{many}{}", "<p>x".repeat(5_000));
+    on_a_small_stack(move || {
+        let mut all = Vec::new();
+        for html in [deep, repeated] {
+            let said = serde_json::json!({
+                "msgtype": "m.text", "body": "a deep kiln",
+                "format": "org.matrix.custom.html", "formatted_body": html,
+            });
+            let correction = serde_json::json!({
+                "msgtype": "m.text", "body": "* a deep kiln", "m.new_content": said,
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$first" },
+            });
+            for content in [said, correction] {
+                let event = serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message", "sender": "@hana:example.org", "event_id": "$kiln",
+                    "origin_server_ts": 1, "content": content,
+                }));
+                all.push(made(&event.unwrap()));
+            }
+        }
+        all
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::{EventId, events::room::message::FormattedBody};
@@ -4682,12 +4725,7 @@ mod tests {
 
     /// What `safe_html` makes of `html`, on a stack as small as an app's thread may have one.
     fn safe_on_a_small_stack(html: String) -> Option<String> {
-        std::thread::Builder::new()
-            .stack_size(512 * 1024)
-            .spawn(move || safe_html(Some(&FormattedBody::html(html))))
-            .unwrap()
-            .join()
-            .unwrap()
+        super::on_a_small_stack(move || safe_html(Some(&FormattedBody::html(html))))
     }
 
     #[test]

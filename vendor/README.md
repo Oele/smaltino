@@ -2056,8 +2056,8 @@ million.
 
 What it does: where the number of tags cannot say that it is all right, the same parser is run
 once without making the tree, and what is deeper than five hundred or larger than an event can be
-by itself is dropped: the message has its plain text. The core asks the same before it reads the
-HTML of a caption (`safe_html`).
+by itself is dropped: the message has its plain text. The core asks the same wherever it reads the
+HTML of a message itself: for what is shown (`safe_html`: a caption too), searched and announced.
 
 `crates/smaltino-core/src/timeline.rs` has it (`a_message_too_deep_to_be_read_has_no_formatting`
 and its neighbours), and `tests/faults.rs`

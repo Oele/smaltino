@@ -20,6 +20,7 @@ use matrix_sdk::{
     sleep::sleep,
     sync::Notification as SdkNotification,
 };
+use matrix_sdk_ui::html_bounds::drop_unbounded;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{self, error::RecvError};
 
@@ -391,6 +392,8 @@ pub(crate) fn preview(event: &AnySyncTimelineEvent) -> String {
             SyncMessageLikeEvent::Original(message),
         )) => {
             let mut content = message.content.clone();
+            // (Reading formatting without end takes the app out of its stack, or its memory.)
+            drop_unbounded(&mut content.msgtype);
             content.sanitize(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
             describe_msgtype(&content.msgtype, content.body().to_owned()).preview()
         }
@@ -695,6 +698,16 @@ mod tests {
             }))),
             "Fin"
         );
+    }
+
+    /// One whose formatting is without end is announced in its plain text (reading it ran the
+    /// app out of its stack, or of its memory).
+    #[test]
+    fn a_message_formatted_without_end_is_announced_in_its_plain_text() {
+        let said = crate::timeline::formatted_without_end(|event| {
+            correction(event).map_or_else(|| preview(event), |(_, words)| words)
+        });
+        assert_eq!(said, ["a deep kiln"; 4]);
     }
 
     /// What is announced, and what a correction makes of it, are the words the message shows,

@@ -45,6 +45,7 @@ use matrix_sdk::{
         html::{HtmlSanitizerMode, RemoveReplyFallback},
     },
 };
+use matrix_sdk_ui::html_bounds::drop_unbounded;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -395,6 +396,8 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
         return None;
     };
     let seen = |mut content: RoomMessageEventContentWithoutRelation| {
+        // (Reading formatting without end takes the app out of its stack, or its memory.)
+        drop_unbounded(&mut content.msgtype);
         content
             .msgtype
             .sanitize(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
@@ -1253,6 +1256,14 @@ mod tests {
             encrypted: true,
             ..found
         }
+    }
+
+    /// One whose formatting is without end is found by its plain text (reading it ran the app
+    /// out of its stack, or of its memory).
+    #[test]
+    fn a_message_formatted_without_end_is_found_by_its_plain_text() {
+        let words = crate::timeline::formatted_without_end(|event| found(event).unwrap().text);
+        assert_eq!(words, ["a deep kiln"; 4]);
     }
 
     /// A formatted message is found by the words it shows, a phrase that is partly bold
