@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.runtime.rememberUpdatedState
 import net.oele.smaltino.t
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenuItem
@@ -260,7 +261,7 @@ fun AccountScreen(
             }
             // (The keyboard takes room from what is under the tabs, never from the tabs.)
             Column(
-                Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(Space.l),
+                Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).pageWide().padding(Space.l),
                 verticalArrangement = Arrangement.spacedBy(Space.l),
             ) {
                 attempt.problem?.let { ErrorText(it, urgent = true) }

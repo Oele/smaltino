@@ -1612,6 +1612,7 @@ struct RoomView: View {
                         ComposerPicker(
                             session: session, roomId: roomId, onlyEmoji: !draft.isNew,
                             emoji: { hand.insert($0) },
+                            erase: { hand.erase() },
                             sticker: {
                                 pickedStickers.append(PickedSticker(image: $0))
                                 picking = false

@@ -15,7 +15,9 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -29,8 +31,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +95,30 @@ fun wideWindow(): Boolean {
     val size = LocalWindowInfo.current.containerSize
     val (width, height) = with(LocalDensity.current) { size.width.toDp() to size.height.toDp() }
     return width >= WIDE_FROM && height >= LOW_UNDER
+}
+
+/** Whether the window is of Material's "compact" height: a device held sideways. */
+@Composable
+fun lowWindow(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < LOW_UNDER
+
+/** How wide a page of rows, settings or words is at most: as wide as Material's sheets. */
+private val PAGE_WIDEST = 640.dp
+
+/**
+ * What a page that scrolls holds, in its middle and no wider than [PAGE_WIDEST]: on a tablet its
+ * rows ran from side to side, their words at one end and their buttons at the other. Put it
+ * after `verticalScroll`: the page itself is as wide as it is given, so that it is scrolled
+ * from its sides too. A list that scrolls is a [PageList].
+ */
+fun Modifier.pageWide(): Modifier = fillMaxWidth().wrapContentWidth().widthIn(max = PAGE_WIDEST).fillMaxWidth()
+
+/** A page's list, its rows no wider than a page ([pageWide]) and scrolled over its whole width. */
+@Composable
+fun PageList(modifier: Modifier, top: Dp = 0.dp, bottom: Dp = Space.xl, content: LazyListScope.() -> Unit) {
+    BoxWithConstraints(propagateMinConstraints = true) {
+        val sides = ((maxWidth - PAGE_WIDEST) / 2).coerceAtLeast(0.dp)
+        LazyColumn(modifier, contentPadding = PaddingValues(start = sides, end = sides, top = top, bottom = bottom), content = content)
+    }
 }
 
 /** Material's "expanded" window, from this width on. */

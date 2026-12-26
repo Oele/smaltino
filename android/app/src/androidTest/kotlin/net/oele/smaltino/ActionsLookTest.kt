@@ -440,14 +440,14 @@ class ActionsLookTest : AppTest() {
             plain("exporting", hasText(t("Export conversation")))
         }
 
-        // Its files: each a row with its picture, and the way to its message under its words.
+        // Its files: each a row with its picture, and the way to its message at its end.
         app.onNodeWithTag("files-row").performScrollTo().performClick()
         waitFor("the file", hasText("glaze.png"))
         still("files")
         if (checking) {
             row("a file", hasTestTag("room-file"), 72)
             words("a file", "glaze.png", 88f)
-            words("the way to its message", "Show in conversation", 88f)
+            row("the way to its message", hasContentDescription(t("Show in conversation")), 48)
         }
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("threads-row"))

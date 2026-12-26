@@ -53,6 +53,8 @@ enum class Drawing(private val lines: String) {
     Public(circle(12f, 12f, 9f) + "M3 12h18M12 3c2.3 2.4 3.5 5.4 3.5 9s-1.2 6.6-3.5 9c-2.3-2.4-3.5-5.4-3.5-9s1.2-6.6 3.5-9Z"),
     Edit("M13 20h8M16.5 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"),
     Close("M18 6 6 18M6 6l12 12"),
+    // The key that takes away what stands before the cursor.
+    Backspace("M21 5H8.5L2 12l6.5 7H21a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1ZM17 9.5l-5 5M12 9.5l5 5"),
     // A paper clip, as Material's "attach file" but upright.
     Microphone("M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3ZM5 11a7 7 0 0 0 14 0M12 18v4"),
     MicrophoneOff("M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3ZM5 11a7 7 0 0 0 14 0M12 18v4M4 3l16 18"),

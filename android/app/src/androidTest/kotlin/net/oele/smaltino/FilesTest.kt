@@ -2692,7 +2692,7 @@ class FilesTest : AppTest() {
         waitUntil("back to the files") { app.onAllNodes(hasContentDescription(t("{name}, full size", "name" to "hidden.png"))).fetchSemanticsNodes().isEmpty() }
         waitUntil("its small picture now") { thumbnailShown("hidden.png") }
         // In the conversation it shows by itself now, and the first one's viewer goes on to it.
-        app.onAllNodes(hasText(t("Show in conversation")))[1].performClick()
+        app.onAllNodes(hasContentDescription(t("Show in conversation")))[1].performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("the other picture, shown", hasContentDescription(t("Picture: {name}", "name" to "hidden.png")))
         assertTrue("nothing waits", app.onAllNodes(hasTestTag("media-hidden")).fetchSemanticsNodes().isEmpty())
@@ -2776,7 +2776,7 @@ class FilesTest : AppTest() {
             app.onAllNodes(hasContentDescription(t("{name}, full size", "name" to "slip.png"))).fetchSemanticsNodes().isEmpty()
         }
         // From there to its message in the conversation.
-        app.onAllNodes(hasText(t("Show in conversation")))[1].performClick()
+        app.onAllNodes(hasContentDescription(t("Show in conversation")))[1].performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("the picture's message", hasContentDescription(t("Picture: {name}", "name" to "slip.png")))
         // Something laid ready in it is kept on the device ([LaidReadyKept]), until the room is left.

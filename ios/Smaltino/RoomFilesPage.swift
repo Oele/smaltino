@@ -76,7 +76,7 @@ private struct Detailing: Identifiable {
 /// Every picture, video, sound and file sent into the room, latest first, as the core finds
 /// them (in an encrypted room it looks through what the device holds): a page of history at
 /// a time, and further back when asked. A touch opens the same viewer as the conversation.
-/// "Show in conversation" under a file goes to the message it came with. As on
+/// "Show in conversation" beside a file goes to the message it came with. As on
 /// Android (ui/RoomDetails.kt, RoomFiles): by the month they were sent in, all of them in a flat
 /// list, as the room's people are, each file a row of two lines (`ListRow`) with its thumbnail,
 /// and the way to its message under its words; or the pictures and videos alone, as squares. A
@@ -310,31 +310,26 @@ struct RoomFilesPage: View {
     }
 
     /// One file: a row of two lines, with its thumbnail and what is known of it (what it is,
-    /// how large, who sent it and when); a touch shows it by itself. Under its words the way to
+    /// how large, who sent it and when); a touch shows it by itself. At its end the way to
     /// the message it came with, in the conversation, as on Android.
     private func row(_ shared: Shared) -> some View {
         let file = shared.file
         let sender = file.sender.displayName ?? localpart(file.sender.userId)
         let size = shared.size.map { ", \(fileSize($0))" } ?? ""
-        return VStack(alignment: .leading, spacing: 0) {
-            ListRow(shared.filename, supporting: "\(shared.called)\(size) · \(sender) · \(dayLabel(file.timestamp))",
-                    leading: .thumbnail(AnyView(thumbnail(shared))), density: .twoLine) { look(at: shared) }
-                .accessibilityHint(t("Look at it by itself"))
-                .accessibilityIdentifier("room-file")
-                // A picture's or a video's details, after a long press (as from its message).
-                .contextMenu {
-                    if shared.seen { details(shared) }
-                }
-            if let showInConversation {
-                Button { showInConversation(file.eventId) } label: { Text(t("Show in conversation")).touchArea(rising: Space.xxs) }
-                    .buttonStyle(.borderless)
-                    .font(.labelLarge)
-                    .padding(.leading, Space.l + Leading.thumbnailSize + Space.l)
-                    .padding(.bottom, Space.s)
-                    .accessibilityLabel("\(t("Show in conversation")): \(shared.filename)")
-                    .accessibilityIdentifier("file-in-conversation")
-            }
+        let way = showInConversation.map { show in
+            AnyView(Button { show(file.eventId) } label: { Image(systemName: "text.bubble").touchArea() }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(t("Show in conversation")): \(shared.filename)")
+                .accessibilityIdentifier("file-in-conversation"))
         }
+        return ListRow(shared.filename, supporting: "\(shared.called)\(size) · \(sender) · \(dayLabel(file.timestamp))",
+                       leading: .thumbnail(AnyView(thumbnail(shared))), trailing: way.map { .control($0) } ?? .none, density: .twoLine) { look(at: shared) }
+            .accessibilityHint(t("Look at it by itself"))
+            .accessibilityIdentifier("room-file")
+            // A picture's or a video's details, after a long press (as from its message).
+            .contextMenu {
+                if shared.seen { details(shared) }
+            }
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
     }

@@ -439,11 +439,11 @@ class RoomHeadTest : AppTest() {
                     override fun onChange(verification: Verification) = hisVerification.set(verification)
                 },
             ),
-            jan.subscribeRooms(
-                object : RoomListListener {
-                    override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
-                },
-            ),
+        )
+        val watching = jan.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
+            },
         )
         waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
         val talk = runBlocking { jan.startDirectChat(ida) }
@@ -475,6 +475,7 @@ class RoomHeadTest : AppTest() {
         shot("verify-line-in-conversation")
         waitUntil("the request in jan's list") { hisRooms.get().any { it.id == talk && it.latest?.text == "Verification request" } }
         subscriptions.forEach { it.cancel() }
+        watching.cancel()
     }
 
     /** Signs in over the API as another device of `name`'s: its access token. */

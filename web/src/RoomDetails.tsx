@@ -1072,7 +1072,7 @@ function FileEntry({ client, file, grid, hidden, onView, onJump }: {
     );
   }
   return (
-    <>
+    <div className="room-file-row">
       <ListRow
         title={label}
         headline={body.filename}
@@ -1090,12 +1090,8 @@ function FileEntry({ client, file, grid, hidden, onView, onJump }: {
         }}
         onClick={open}
       />
-      <div className="list-row-under thumbnail">
-        <button type="button" className="link" onClick={() => onJump(file.event_id)}>
-          {t("Show in conversation")}
-        </button>
-      </div>
-    </>
+      <IconButton icon="thread" label={t("Show in conversation")} onClick={() => onJump(file.event_id)} />
+    </div>
   );
 }
 

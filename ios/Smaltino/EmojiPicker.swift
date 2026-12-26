@@ -317,6 +317,8 @@ struct EmojiBody: View {
     let pick: (String) -> Void
     /// One of the room's own was picked.
     var pickOwn: (PackImage) -> Void = { _ in }
+    /// Takes away what is before the cursor: where it stands in the keyboard's place.
+    var erase: (() -> Void)?
     /// Told while the search has the keyboard.
     var searching: (Bool) -> Void = { _ in }
 
@@ -361,12 +363,18 @@ struct EmojiBody: View {
             HStack(spacing: Space.s) {
                 SearchField(t("Search emoji"), text: $sought, id: "emoji-search", size: .compact, focus: $seeking)
                 if home != nil {
-                    // (A drawing, not words: kept outside the type roles.)
                     Button { adding = true } label: {
-                        Image(systemName: "plus").font(.title3).frame(width: 36, height: 36).touchArea()
+                        keyDrawing("plus")
                     }
                     .accessibilityLabel(t("Add emoji"))
                     .accessibilityIdentifier("add-emoji")
+                }
+                if let erase {
+                    Button(action: erase) {
+                        keyDrawing("delete.left")
+                    }
+                    .accessibilityLabel(t("Erase"))
+                    .accessibilityIdentifier("erase")
                 }
             }
             if let problem { ErrorText(problem, id: "emoji-problem") }
@@ -402,6 +410,11 @@ struct EmojiBody: View {
                     .id(home.roomId).id(ObjectIdentifier(home.session))
             }
         }
+    }
+
+    /// What a key beside the search shows. (A drawing, not words: kept outside the type roles.)
+    private func keyDrawing(_ name: String) -> some View {
+        Image(systemName: name).font(.title3).frame(width: 36, height: 36).touchArea()
     }
 
     /// The room's own emoji, pack by pack, where there are any; asked again once one was added.

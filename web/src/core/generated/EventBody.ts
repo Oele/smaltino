@@ -55,4 +55,4 @@ shows_votes: boolean,
 /**
  * Whether the poll has ended; no more votes are taken then.
  */
-ended: boolean, } | { "type": "unsupported", event_type: string | null, };
+ended: boolean, } | { "type": "verification_request" } | { "type": "unsupported", event_type: string | null, };

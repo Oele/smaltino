@@ -190,6 +190,12 @@ final class PacksTests: RoomTest {
         XCTAssertEqual(from.label, "From the space Kiln")
         XCTAssertTrue(app.buttons[":celadon:"].waitForExistence(timeout: 30), "its emoji")
         shot("packs-of-space")
+        // Into the box, and out of it again, a character at a time: the keyboard is not there for that.
+        app.buttons[":celadon:"].tap()
+        let box = element("composer")
+        try await eventually("its name in the box") { (box.value as? String)?.hasSuffix(":celadon:") == true }
+        element("erase").tap()
+        try await eventually("its last character gone") { (box.value as? String)?.hasSuffix(":celadon") == true }
         element("tab-Stickers").tap()
         XCTAssertTrue(from.waitForExistence(timeout: 30), "the same among the stickers")
         element("pack-everywhere").tap()
