@@ -2072,9 +2072,10 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
   font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); text-align: end; overflow-wrap: anywhere;
 }
 /* Beside a preview of what was said last, when that was stands on the headline's line, with a
-   badge under it or without. (The words stand where they do without it: in the middle of 72px.) */
+   badge under it or without. (The words stand where they do without it: in the middle of 72px;
+   those of a row of three lines, a thread's, where every such row's do, at the top.) */
 .list-row.preview > :is(.list-row-text, .list-row-meta) { align-self: baseline; }
-:root:not([data-large-text]) .list-row.preview > .list-row-text { padding-top: calc(var(--space-s) - var(--space-xxs)); }
+:root:not([data-large-text]) .list-row.preview:not(.tall) > .list-row-text { padding-top: calc(var(--space-s) - var(--space-xxs)); }
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }

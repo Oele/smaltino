@@ -16772,10 +16772,11 @@ test("room list: invitations answered in their row and opened with what the room
     expect(Math.abs(one.y + one.height / 2 - (next.y + next.height / 2)), "on one line").toBeLessThan(1.01);
   }
   await expect(b.getByRole("button", { name: /^Decline and/ })).toHaveCount(0);
-  await others.click();
+  // (By the keys: put away without an answer, the question gives the focus back to the dots.)
+  await others.press("Enter");
   await expect(b.getByRole("menuitem")).toHaveText(["Decline and ignore", "Decline and report"]);
   if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/invitation-row-menu.png" });
-  await b.getByRole("menuitem", { name: "Decline and ignore" }).click();
+  await b.getByRole("menuitem", { name: "Decline and ignore" }).press("Enter");
   const ignoring = b.getByRole("alertdialog", { name: `Decline and ignore ${ada.name}?` });
   await ignoring.getByRole("button", { name: "Cancel" }).click();
   await expect(ignoring).toHaveCount(0);
@@ -21446,10 +21447,16 @@ test("banners are one band in three tones", async ({ browser }) => {
   expect(short, "words under 4.5:1").toEqual([]);
   expect(await missed(changed.getByRole("button", { name: "Withdraw verification" })), "Withdraw verification: 48 px to a finger").toEqual([]);
 
-  // Verified again from there, on the device that has the new identity: the notice goes.
+  // Verified again from there, on the device that has the new identity: the notice goes. (Its
+  // account's window, which lies over the request, put away; and Una looked at there, until
+  // "Verify" says that her keys are known: a request from a device not known yet is lost.)
+  await v2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await row(v2, `Glazes ${run}`).click();
+  await (await roomInfo(v2, "People")).getByRole("listitem").filter({ hasText: una.userId }).click();
+  await expect(v2.getByRole("complementary", { name: `About ${una.name}` }).getByRole("button", { name: "Verify", exact: true })).toBeVisible({ timeout: 30_000 });
   await changed.getByRole("button", { name: "Verify again" }).click();
   await expect(mine).toContainText(`Waiting for ${vic.name} to accept`);
-  await v2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  await v2.getByRole("button", { name: "Respond" }).click();
   const again = v2.getByRole("dialog", { name: `Verify ${una.name}` });
   await again.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(u.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem")).toHaveCount(7);
@@ -28207,8 +28214,8 @@ test("the other person of a conversation of two is verified from its info", asyn
 
   // Back in the conversation, which says in a line of its own who asked; so does the list.
   await expect(oDialog).toHaveCount(0);
-  await expect(messages(o).getByText(`${ines.name} asked to verify`, { exact: true })).toBeVisible();
-  await expect(messages(i).getByText("You asked to verify", { exact: true })).toBeVisible();
+  await expect(messages(o).getByRole("button", { name: `${ines.name} asked to verify`, exact: true })).toBeVisible();
+  await expect(messages(i).getByRole("button", { name: "You asked to verify", exact: true })).toBeVisible();
   await expect(messages(o).getByText("Unsupported message")).toHaveCount(0);
   if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
   await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
@@ -28259,10 +28266,15 @@ test("the other person of a conversation of two is verified from its info", asyn
   await expect(about.locator(".mark.wrong")).toHaveText("Identity changed");
   if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-person.png" });
 
-  // Verified again from there, on the device that has the new identity: "Verified" again.
+  // Verified again from there, on the device that has the new identity: "Verified" again. (Its
+  // account's window, which lies over the request, put away; and the conversation opened, until
+  // its info can verify Ines: a request from a device not known yet is lost.)
+  await o2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await row(o2, new RegExp(ines.name)).click();
+  await expect((await roomInfo(o2)).getByRole("button", { name: `Verify ${ines.name}` })).toBeVisible({ timeout: 30_000 });
   await about.getByRole("button", { name: "Verify again" }).click();
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
-  await o2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  await o2.getByRole("button", { name: "Respond" }).click();
   const again = o2.getByRole("dialog", { name: `Verify ${ines.name}` });
   await again.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(emoji(i)).toHaveCount(7);
