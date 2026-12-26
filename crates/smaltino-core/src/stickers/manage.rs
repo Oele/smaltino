@@ -177,8 +177,8 @@ impl App {
     /// is larger than one; not encrypted, as nothing in a pack is.
     pub async fn upload_pack_picture(&self, room_id: &str, bytes: Vec<u8>) -> Result<String> {
         self.room_to_change_packs(room_id).await?;
-        let picture = by_hand::face(bytes)?;
-        self.put_up(picture.mime, picture.bytes).await
+        let picture = by_hand::face(&bytes)?;
+        self.put_up(picture).await
     }
 
     /// Uploads a picture into a pack of a room, beside those that are there: a name that is
@@ -193,7 +193,7 @@ impl App {
     ) -> Result<String> {
         let room = self.room_to_change_packs(room_id).await?;
         let found = self.packs().pack_of(room.room_id(), key).await?;
-        let picture = by_hand::for_pack(bytes)?;
+        let picture = by_hand::for_pack(&bytes)?;
         let name = free_name(name, found.as_ref().map(|(_, content)| content));
         self.put_in_pack(room_id, key, &name, picture, PackUse::Both)
             .await

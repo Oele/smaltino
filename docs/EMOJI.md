@@ -94,12 +94,29 @@ moves, and then no longer does.
 
 ## Pictures in a pack
 
+Pictures in a pack are not encrypted. Whichever way one comes into a pack, added
+by hand, imported or taken from another service, only the picture is uploaded, and
+nothing else that its file holds: not where a photo was taken, when and with which
+camera, no comments, and no video or second picture behind it. The picture itself
+stays as it was, with its colours and all of its frames. Two kinds of files are
+different:
+
+- **A photo that its camera marked to be turned** is turned upright and saved
+  again, because not every app reads that mark. One that moves keeps the mark, and
+  nothing beside it.
+- **A file that is damaged** is saved again if Smaltino can still read the picture
+  in it. If it can't, or if the picture moves, it is refused, or skipped in an
+  import.
+
+Pictures that an older version of Smaltino or another app uploaded stay as they
+are on the server. To clean them, remove them from the pack and add them again.
+
 Other people see the pictures of a pack in their own apps. What you add by hand,
 an emoji, a sticker or pictures for a room's pack, is therefore uploaded as every
 app can show it:
 
 - A PNG, JPEG, GIF or WebP of at most 1 MiB, and 1,024 pixels on each side, is
-  uploaded as it is, without private metadata such as where a photo was taken.
+  uploaded as it is.
 - A larger one, up to 16 MiB and 10,000 pixels on a side, is made smaller: at most
   512 pixels on its longer side. It stands upright, and what is see-through in it
   stays so.
@@ -231,13 +248,14 @@ For a room pack, open **Room info → Emoji and stickers** and choose
 packs, also without permission to change them. For your own pack, use the
 download button beside the pack in the emoji or sticker picker.
 
-The ZIP contains the original pictures, including stickers, and two files
-that match emoji names to pictures: `pack.json`, as Pleroma and Akkoma read
-it, and `meta.json`, as Misskey reads it. Smaltino opens the ZIP again with
-the same names. It is always called `emoji.zip`: neither the room nor your
-account is named in it. Check the images before you share the ZIP, as they
-keep any details embedded in them. Smaltino may adjust names to keep file
-names unique and usable on different systems.
+The ZIP contains the pictures as they are in the pack, including stickers, and
+two files that match emoji names to pictures: `pack.json`, as Pleroma and
+Akkoma read it, and `meta.json`, as Misskey reads it. Smaltino opens the ZIP
+again with the same names. It is always called `emoji.zip`: neither the room
+nor your account is named in it. The pictures are saved without details that
+another app or an older Smaltino left in their files, such as where a photo was
+taken. Smaltino may adjust names to keep file names unique and usable on
+different systems.
 
 A pack is saved whole or not at all. Every picture that Smaltino puts into a pack
 fits, also a large one that moves. Saving fails if a picture is missing or

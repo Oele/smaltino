@@ -255,7 +255,7 @@ impl App {
             .await
             .map_err(said_of)?;
         let picture = link.open(&locked).ok_or(Error::BadEmojiZip)?;
-        Ok(emoji_zip::one_picture(picture)?.bytes)
+        Ok(emoji_zip::one_picture(&picture)?.bytes)
     }
 
     /// Makes a pack of all its stickers: a new one of a room, called `title`, for those who
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(pack.author.as_deref(), Some("Ada Potter"));
         assert_eq!(pack.stickers.len(), 3);
         let first = include_bytes!("../../../../tests/fixtures/signal/0");
-        let picture = emoji_zip::one_picture(link.open(first).unwrap()).unwrap();
+        let picture = emoji_zip::one_picture(&link.open(first).unwrap()).unwrap();
         assert_eq!((picture.width, picture.height), (32, 32));
     }
 

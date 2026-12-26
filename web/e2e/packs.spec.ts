@@ -292,6 +292,67 @@ test("a pack with a large picture that moves is saved as a ZIP, and read again f
   expect(Buffer.from(shown, "base64").equals(spin)).toBe(true);
 });
 
+/** 52° 22' 12.3", as a camera writes it. */
+const PLACE = Buffer.from("00000034000000010000001600000001000004ce00000064", "hex");
+
+/** A photo's file with what a camera writes: where it was taken, in EXIF; and to be turned, if `turn` is 6. */
+function withPlace(photo: Buffer, turn: number): Buffer {
+  const notes = Buffer.concat([
+    Buffer.from("Exif\0\0MM\0*\0\0\0\x08\0\x02", "latin1"),
+    Buffer.from([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0]),
+    Buffer.from([0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0x26, 0, 0, 0, 0]),
+    Buffer.from([0, 2, 0, 1, 0, 2, 0, 0, 0, 2, 0x4e, 0, 0, 0]),
+    Buffer.from([0, 2, 0, 5, 0, 0, 0, 3, 0, 0, 0, 0x44, 0, 0, 0, 0]),
+    PLACE,
+  ]);
+  const part = Buffer.concat([Buffer.from([0xff, 0xe1, 0, notes.length + 2]), notes]);
+  return Buffer.concat([photo.subarray(0, 2), part, photo.subarray(2)]);
+}
+
+test("where a photo was taken does not go up with imported pictures", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packplaceada${run}`);
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const room = await createPlainRoom(token, name, []);
+  const page = await signIn(browser, ada);
+  await openRoom(page, name);
+  const plain = Buffer.from(
+    await page.evaluate(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 80, height: 60 });
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#3a6";
+      ctx.fillRect(0, 0, 80, 60);
+      const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), "image/jpeg", 0.9));
+      return btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer())));
+    }),
+    "base64",
+  );
+  const [lying, standing] = [withPlace(plain, 1), withPlace(plain, 6)];
+  for (const photo of [lying, standing]) expect(photo.includes(PLACE)).toBe(true);
+
+  const adding = await addEmoji(page);
+  await adding.getByRole("button", { name: "Import pictures" }).click();
+  const importing = page.getByRole("dialog", { name: "Import pictures" });
+  await importing.getByLabel("Picture files").setInputFiles([
+    { name: "lying.jpg", mimeType: "image/jpeg", buffer: lying },
+    { name: "standing.jpg", mimeType: "image/jpeg", buffer: standing },
+  ]);
+  await expect(importing).toContainText("Ready to import 2 emoji. Skipped 0.");
+  await importing.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(importing).toHaveCount(0);
+  const held = await heldPictures(token, room);
+  expect(Object.keys(held).sort()).toEqual(["lying", "standing"]);
+  for (const { info, bytes } of Object.values(held)) {
+    expect(bytes.includes(PLACE)).toBe(false);
+    expect(bytes.includes("Exif")).toBe(false);
+    expect(bytes.length).toBe(info.size);
+  }
+  // The one is as it was besides, and the other stands upright, without a note that says to turn it.
+  expect(held.lying!.bytes.equals(plain)).toBe(true);
+  expect([held.lying!.info.w, held.lying!.info.h, held.standing!.info.w, held.standing!.info.h]).toEqual([80, 60, 60, 80]);
+});
+
 test("the emoji of a Mastodon server are looked through, and those chosen go into a pack", async ({ browser }) => {
   const run = runId();
   const [ada, ben] = [await register(`packstootada${run}`), await register(`packstootben${run}`)];

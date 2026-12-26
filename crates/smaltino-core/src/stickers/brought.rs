@@ -27,7 +27,7 @@ use url::Url;
 
 use super::{
     CREDIT_CHARS, EMOTICON, NAME_CHARS, PACK, PackImage, PackUse, WAITED_FOR, emoji_zip, own,
-    pack_name, shown_line,
+    pack_name, picture::Picture, shown_line,
 };
 use crate::{
     App, Callback, Error, Result,
@@ -161,11 +161,13 @@ impl App {
     /// Puts a picture at the user's homeserver, which may ask to wait a while: an import is
     /// many at once. (The SDK waits by itself, but not in a browser. And it goes on for a
     /// quarter of an hour where the server is broken: here a few times is enough.)
-    async fn offer(&self, mime: &str, bytes: Vec<u8>) -> Result<String> {
+    async fn offer(&self, picture: Picture) -> Result<String> {
+        let mime = picture.mime;
         let kind = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
         for _ in 1..OFFERED_AT_MOST {
             let once = RequestConfig::short_retry().timeout(UPLOADED_WITHIN);
-            let sent = self.client.media().upload(&kind, bytes.clone(), Some(once));
+            let bytes = picture.bytes.clone();
+            let sent = self.client.media().upload(&kind, bytes, Some(once));
             let refused = match sent.await {
                 Ok(sent) => return Ok(sent.content_uri.to_string()),
                 Err(e) => Error::from(e),
@@ -179,7 +181,7 @@ impl App {
             };
             sleep(wait.min(WAITED_AT_MOST)).await;
         }
-        self.put_up(mime, bytes).await
+        self.put_up(picture).await
     }
 
     /// Fetches what is `wanted`, and puts what is a picture at the user's homeserver. One
@@ -222,12 +224,13 @@ impl App {
                         .filter(|b| {
                             size.fetch_add(b.len(), Ordering::Relaxed) + b.len() <= ALL_AT_MOST
                         })
-                        .and_then(|bytes| emoji_zip::one_picture(bytes).ok())
+                        .and_then(|bytes| emoji_zip::one_picture(&bytes).ok())
                     else {
                         return Ok(None);
                     };
-                    let bytes = picture.bytes.len() as u64;
-                    let url = match self.offer(picture.mime, picture.bytes).await {
+                    let (mime, size) = (picture.mime, picture.bytes.len() as u64);
+                    let (width, height) = (picture.width, picture.height);
+                    let url = match self.offer(picture).await {
                         Ok(url) => url,
                         // Signed out: nothing else will be taken either.
                         Err(e)
@@ -251,10 +254,10 @@ impl App {
                         body: one.body.unwrap_or_else(|| one.name.clone()),
                         name: one.name,
                         url,
-                        mime: Some(picture.mime.to_owned()),
-                        width: Some(picture.width),
-                        height: Some(picture.height),
-                        size: Some(bytes),
+                        mime: Some(mime.to_owned()),
+                        width: Some(width),
+                        height: Some(height),
+                        size: Some(size),
                     }))
                 }
                 .await;
