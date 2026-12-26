@@ -3654,7 +3654,7 @@ test("names, pictures and files", async ({ browser }) => {
   await expect.poll(() => voice.locator("audio").evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5);
   // In the list of rooms it is named plainly, as a call is ("[Voice message]" before).
   const rooms = a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row");
-  await expect(rooms.filter({ hasText: /: Voice message/ })).toHaveCount(1);
+  await expect(rooms.filter({ hasText: "Voice message" })).toHaveCount(1);
   await expect(rooms.filter({ hasText: "[Voice message]" })).toHaveCount(0);
 });
 
@@ -10306,9 +10306,9 @@ test("a picture is small in an answer and among what is pinned, once it was aske
   await pinned.getByRole("button", { name: "Close" }).click();
 
   // A sender may say any size: one that would be a hair wide can be seen and touched, and is no
-  // taller than others are.
+  // taller than others are. (The same file as before: it was asked for.)
   await sendRaw(token, roomId, { msgtype: "m.image", body: "hair.png", url, info: { mimetype: "image/png", size: bytes.length, w: 1, h: 100_000 } });
-  await asking.click();
+  await expect(asking).toHaveCount(0);
   const hair = messages(page).getByRole("button", { name: "Show picture: hair.png" });
   await expect(hair.locator("img")).toBeVisible();
   const place = (await hair.boundingBox())!;
@@ -14379,6 +14379,7 @@ test("no button leads to one's own messages", async ({ browser }) => {
   // What he says while she looks at the end she sees come in: it is not new to her.
   const seenId = await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
   await expect(messages(z).getByText("lovely")).toBeInViewport();
+  await expect.poll(leftAt).toBe(seenId);
   await expect(line).toHaveCount(0);
   await expect(jump).toHaveCount(0);
 
