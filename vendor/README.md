@@ -2278,6 +2278,38 @@ every function that holds a guard too long: the next one would be forgotten.
 
 When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.
 
+## matrix-sdk-crypto and matrix-sdk-base 0.21.0 + a new OlmMachine takes over who listened to the old one
+
+Ours, 2026-12-26: in matrix-sdk-crypto `src/store/crypto_store_wrapper.rs` (`News`,
+`take_over_news`), `src/store/mod.rs` and `src/machine/mod.rs` (`OlmMachine::take_over_news`),
+and in matrix-sdk-base two lines of `BaseClient::regenerate_olm` in `src/client.rs`; about a
+hundred lines. Not reported upstream yet.
+
+Why it is needed: where another process had the key store (on iOS the extension that is woken for
+a notification), the app makes its `OlmMachine` anew. Those who listen to the machine are to
+notice by the end of their stream: the redecryptor then tries what is unreadable once more, for the
+other process can have fetched its key, and listens to the new machine. A stream ends when the old
+machine's store is gone. But `Store::devices_stream` and `Store::user_identities_stream` hold on to
+it themselves (each has the machine's `VerificationMachine`), so for as long as anybody follows
+devices or identities (the account's security, an open conversation, whoever waits for the keys of
+who asks to verify) no stream ended, and none told anything any more. The app heard of no key from
+then on: a message whose key came after it stayed "Waiting for this message" until the app was
+started again. And of the identities and devices it heard nothing either.
+
+What it does: the new machine tells its news of identities, devices, secrets and key bundles where
+the old one told it, so that who listens goes on listening; and the old one's streams of room keys
+end at once, whoever holds on to it, for their readers are made for that. (Key bundles: the SDK's
+own task that takes them in listens once and for all; a note there says that this is not enough on
+iOS.) What a followed device or identity can do itself (`Device::request_verification`, say) still
+goes by the machine it was asked of; the core uses none of that.
+
+`src/machine_anew_tests.rs` of the core tests it on two machines, and
+`a_key_that_comes_late_is_heard_of_after_another_process_had_the_store` in
+`crates/smaltino-core/tests/lab.rs` with an app, a server and another process.
+
+When it can go: when a release of the SDK has those streams end, or go on, by itself where the
+machine is made anew.
+
 ## matrix-sdk and matrix-sdk-base 0.21.0 + a correction deleted with its message says so
 
 Ours, 2026-12-26: `matrix-sdk.patch` (`src/room/redact_correction.rs`, which is new, and

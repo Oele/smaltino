@@ -215,7 +215,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +// goes into the changes it is stored with as soon as its message is
 +// decrypted. And on 2026-12-26: requests to verify that waited for the keys of
 +// their device are taken up when keys come in, and handed over to a machine
-+// that comes in the place of this one. See vendor/README.md and
++// that comes in the place of this one, as is its news. See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  #[cfg(feature = "experimental-encrypted-state-events")]
@@ -278,7 +278,7 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      pub async fn receive_verification_event(&self, event: &AnyMessageLikeEvent) -> StoreResult<()> {
          self.inner.verification_machine.receive_any_event(event).await
      }
-@@ -1601,6 +1637,31 @@
+@@ -1601,6 +1637,45 @@
          self.inner.verification_machine.get_request(user_id, flow_id)
      }
  
@@ -307,10 +307,24 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +            .take_over_requests(&previous.inner.verification_machine);
 +    }
 +
++    /// (smaltino) Goes on where `previous` told its news, in whose place this
++    /// machine comes: the streams of identities, devices, secrets and key
++    /// bundles that it gave out tell what this machine learns from now on. Its
++    /// streams of room keys end, for their readers to look again and to listen
++    /// here.
++    ///
++    /// Without this none of them would do either for as long as somebody holds
++    /// a part of `previous`; and a stream of identities or devices is one that
++    /// does. To be called before anybody listens to this machine for more than
++    /// room keys.
++    pub fn take_over_news(&self, previous: &OlmMachine) {
++        self.store().take_over_news(previous.store());
++    }
++
      /// Get all the verification requests of a given user.
      pub fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
          self.inner.verification_machine.get_requests(user_id)
-@@ -1767,10 +1828,10 @@
+@@ -1767,10 +1842,10 @@
          };
  
          // New sessions modify the account so we need to save that one as well.
@@ -947,15 +961,154 @@ diff -ruN a/src/olm/group_sessions/mod.rs b/src/olm/group_sessions/mod.rs
 diff -ruN a/src/store/crypto_store_wrapper.rs b/src/store/crypto_store_wrapper.rs
 --- a/src/store/crypto_store_wrapper.rs
 +++ b/src/store/crypto_store_wrapper.rs
-@@ -1,3 +1,7 @@
+@@ -1,8 +1,16 @@
 +// Changed for smaltino on 2026-12-22: `cache_session`, which puts a new Olm
-+// session in the cache without storing it. See vendor/README.md and
++// session in the cache without storing it. And on 2026-12-26: `take_over_news`,
++// for a machine that comes in the place of another. See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
  use std::{future, ops::Deref, sync::Arc};
  
  use futures_core::Stream;
-@@ -273,6 +277,13 @@
+ use futures_util::StreamExt;
+-use matrix_sdk_common::cross_process_lock::{CrossProcessLock, CrossProcessLockConfig};
++use matrix_sdk_common::{
++    cross_process_lock::{CrossProcessLock, CrossProcessLockConfig},
++    locks::RwLock as StdRwLock,
++};
+ use ruma::{DeviceId, OwnedDeviceId, OwnedUserId, UserId};
+ use tokio::sync::{Mutex, broadcast};
+ use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+@@ -36,6 +44,13 @@
+     /// A cache for the Olm Sessions.
+     sessions: SessionStore,
+ 
++    /// (smaltino) Where the news goes, which another wrapper can take over.
++    news: StdRwLock<News>,
++}
++
++/// (smaltino) Who is told what is stored.
++#[derive(Clone, Debug)]
++struct News {
+     /// The sender side of a broadcast stream that is notified whenever we get
+     /// an update to an inbound group session.
+     room_keys_received_sender: broadcast::Sender<Vec<RoomKeyInfo>>,
+@@ -69,11 +84,20 @@
+ /// Capacity of the historic room key bundle broadcast channel.
+ pub const HISTORIC_ROOM_KEY_BUNDLES_BROADCASTER_CAPACITY: usize = 10;
+ 
++impl News {
++    fn of_room_keys() -> broadcast::Sender<Vec<RoomKeyInfo>> {
++        broadcast::Sender::new(ROOM_KEYS_RECEIVED_CAPACITY)
++    }
++
++    fn of_withheld_room_keys() -> broadcast::Sender<Vec<RoomKeyWithheldInfo>> {
++        broadcast::Sender::new(ROOM_KEYS_WITHHELD_RECEIVED_CAPACITY)
++    }
++}
++
+ impl CryptoStoreWrapper {
+     pub(crate) fn new(user_id: &UserId, device_id: &DeviceId, store: impl IntoCryptoStore) -> Self {
+-        let room_keys_received_sender = broadcast::Sender::new(ROOM_KEYS_RECEIVED_CAPACITY);
+-        let room_keys_withheld_received_sender =
+-            broadcast::Sender::new(ROOM_KEYS_WITHHELD_RECEIVED_CAPACITY);
++        let room_keys_received_sender = News::of_room_keys();
++        let room_keys_withheld_received_sender = News::of_withheld_room_keys();
+         let secrets_broadcaster = broadcast::Sender::new(SECRETS_BROADCASTER_CAPACITY);
+         // The identities broadcaster is responsible for user identities as well
+         // as devices, that's why we increase the capacity here.
+@@ -86,14 +110,38 @@
+             device_id: device_id.to_owned(),
+             store: store.into_crypto_store(),
+             sessions: SessionStore::new(),
+-            room_keys_received_sender,
+-            room_keys_withheld_received_sender,
+-            secrets_broadcaster,
+-            identities_broadcaster,
+-            historic_room_key_bundles_broadcaster,
++            news: StdRwLock::new(News {
++                room_keys_received_sender,
++                room_keys_withheld_received_sender,
++                secrets_broadcaster,
++                identities_broadcaster,
++                historic_room_key_bundles_broadcaster,
++            }),
+         }
+     }
+ 
++    /// (smaltino) Goes on where `previous` told its news, a wrapper around the
++    /// same store in whose place this one comes: who listens there to
++    /// identities, devices, secrets or key bundles hears of them from here from
++    /// now on. (Not who listened here to those already. To be called before
++    /// anybody does.)
++    ///
++    /// The streams of room keys that `previous` gave out end, whoever holds on
++    /// to it: that is how their readers know that keys can have come by another
++    /// process.
++    pub(crate) fn take_over_news(&self, previous: &Self) {
++        let theirs = {
++            let mut theirs = previous.news.write();
++            theirs.room_keys_received_sender = News::of_room_keys();
++            theirs.room_keys_withheld_received_sender = News::of_withheld_room_keys();
++            theirs.clone()
++        };
++        let mut ours = self.news.write();
++        ours.secrets_broadcaster = theirs.secrets_broadcaster;
++        ours.identities_broadcaster = theirs.identities_broadcaster;
++        ours.historic_room_key_bundles_broadcaster = theirs.historic_room_key_bundles_broadcaster;
++    }
++
+     /// Save the set of changes to the store.
+     ///
+     /// Also responsible for sending updates to the broadcast streams such as
+@@ -174,19 +222,20 @@
+ 
+         if !room_key_updates.is_empty() {
+             // Ignore the result. It can only fail if there are no listeners.
+-            let _ = self.room_keys_received_sender.send(room_key_updates);
++            let _ = self.news.read().room_keys_received_sender.send(room_key_updates);
+         }
+ 
+         if !withheld_session_updates.is_empty() {
+-            let _ = self.room_keys_withheld_received_sender.send(withheld_session_updates);
++            let _ =
++                self.news.read().room_keys_withheld_received_sender.send(withheld_session_updates);
+         }
+ 
+         for secret in secrets {
+-            let _ = self.secrets_broadcaster.send(secret);
++            let _ = self.news.read().secrets_broadcaster.send(secret);
+         }
+ 
+         for bundle_info in room_key_bundle_updates {
+-            let _ = self.historic_room_key_bundles_broadcaster.send(bundle_info);
++            let _ = self.news.read().historic_room_key_bundles_broadcaster.send(bundle_info);
+         }
+ 
+         if !devices.is_empty() || !identities.is_empty() {
+@@ -225,7 +274,11 @@
+                 }
+             }
+ 
+-            let _ = self.identities_broadcaster.send((maybe_own_identity, identities, devices));
++            let _ = self.news.read().identities_broadcaster.send((
++                maybe_own_identity,
++                identities,
++                devices,
++            ));
+         }
+ 
+         Ok(())
+@@ -263,7 +316,7 @@
+                 })
+                 .await?;
+ 
+-            let _ = self.identities_broadcaster.send((
++            let _ = self.news.read().identities_broadcaster.send((
+                 Some(own_identity_after.clone()),
+                 identity_changes,
+                 DeviceChanges::default(),
+@@ -273,6 +326,13 @@
          Ok(())
      }
  
@@ -969,6 +1122,61 @@ diff -ruN a/src/store/crypto_store_wrapper.rs b/src/store/crypto_store_wrapper.r
      pub async fn get_sessions(
          &self,
          sender_key: &str,
+@@ -321,7 +381,7 @@
+ 
+         if !room_key_updates.is_empty() {
+             // Ignore the result. It can only fail if there are no listeners.
+-            let _ = self.room_keys_received_sender.send(room_key_updates);
++            let _ = self.news.read().room_keys_received_sender.send(room_key_updates);
+         }
+         Ok(())
+     }
+@@ -337,7 +397,7 @@
+     pub fn room_keys_received_stream(
+         &self,
+     ) -> impl Stream<Item = Result<Vec<RoomKeyInfo>, BroadcastStreamRecvError>> + use<> {
+-        BroadcastStream::new(self.room_keys_received_sender.subscribe())
++        BroadcastStream::new(self.news.read().room_keys_received_sender.subscribe())
+     }
+ 
+     /// Receive notifications of received `m.room_key.withheld` messages.
+@@ -351,21 +411,24 @@
+     pub fn room_keys_withheld_received_stream(
+         &self,
+     ) -> impl Stream<Item = Vec<RoomKeyWithheldInfo>> + use<> {
+-        let stream = BroadcastStream::new(self.room_keys_withheld_received_sender.subscribe());
++        let stream =
++            BroadcastStream::new(self.news.read().room_keys_withheld_received_sender.subscribe());
+         Self::filter_errors_out_of_stream(stream, "room_keys_withheld_received_stream")
+     }
+ 
+     /// Receive notifications of gossipped secrets being received and stored in
+     /// the secret inbox as a [`Stream`].
+     pub fn secrets_stream(&self) -> impl Stream<Item = SecretsInboxItem> + use<> {
+-        let stream = BroadcastStream::new(self.secrets_broadcaster.subscribe());
++        let stream = BroadcastStream::new(self.news.read().secrets_broadcaster.subscribe());
+         Self::filter_errors_out_of_stream(stream, "secrets_stream")
+     }
+ 
+     /// Receive notifications of historic room key bundles being received and
+     /// stored in the store as a [`Stream`].
+     pub fn historic_room_key_stream(&self) -> impl Stream<Item = RoomKeyBundleInfo> + use<> {
+-        let stream = BroadcastStream::new(self.historic_room_key_bundles_broadcaster.subscribe());
++        let stream = BroadcastStream::new(
++            self.news.read().historic_room_key_bundles_broadcaster.subscribe(),
++        );
+         Self::filter_errors_out_of_stream(stream, "bundle_stream")
+     }
+ 
+@@ -377,7 +440,7 @@
+         &self,
+     ) -> impl Stream<Item = (Option<OwnUserIdentityData>, IdentityChanges, DeviceChanges)> + use<>
+     {
+-        let stream = BroadcastStream::new(self.identities_broadcaster.subscribe());
++        let stream = BroadcastStream::new(self.news.read().identities_broadcaster.subscribe());
+         Self::filter_errors_out_of_stream(stream, "identities_stream")
+     }
+ 
 diff -ruN a/src/store/mod.rs b/src/store/mod.rs
 --- a/src/store/mod.rs
 +++ b/src/store/mod.rs
@@ -978,8 +1186,8 @@ diff -ruN a/src/store/mod.rs b/src/store/mod.rs
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
-+// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-+// smaltino repository.
++// disabled. And on 2026-12-26: `Store::take_over_news`. See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  //! Types and traits to implement the storage layer for the [`OlmMachine`]
  //!
@@ -999,6 +1207,18 @@ diff -ruN a/src/store/mod.rs b/src/store/mod.rs
      }
  
      /// Import the given `secret` named `secret_name` into the keystore.
+@@ -1432,6 +1443,11 @@
+         })
+     }
+ 
++    /// (smaltino) See [`OlmMachine::take_over_news`].
++    pub(crate) fn take_over_news(&self, previous: &Self) {
++        self.inner.store.take_over_news(&previous.inner.store);
++    }
++
+     /// Returns a [`Stream`] of user identity and device updates
+     ///
+     /// The stream returned by this method returns the same data as
 diff -ruN a/src/types/mod.rs b/src/types/mod.rs
 --- a/src/types/mod.rs
 +++ b/src/types/mod.rs

@@ -1082,8 +1082,8 @@ impl Verifier {
     /// Has a request looked at whose device the SDK has just learned of by itself: it need not
     /// wait for the next time that the keys are asked for ([`Self::learn_who_asks`]).
     async fn watch_devices(weak: Weak<Self>, client: Client) {
-        // (The news ends where the SDK makes its machine anew, as after another process had the
-        // store. Then there is another to hear it from.)
+        // (The news goes on where the SDK makes its machine anew, as after another process had
+        // the store. Should it end, there is another machine to hear it from.)
         while let Ok(updates) = client.encryption().devices_stream().await {
             pin_mut!(updates);
             while let Some(updates) = updates.next().await {
@@ -2436,6 +2436,10 @@ mod early_tests;
 #[cfg(test)]
 #[path = "verification_server_tests.rs"]
 mod server_tests;
+
+#[cfg(test)]
+#[path = "machine_anew_tests.rs"]
+mod machine_anew_tests;
 
 #[cfg(test)]
 mod tests {
