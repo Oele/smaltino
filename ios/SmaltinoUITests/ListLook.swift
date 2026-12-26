@@ -229,6 +229,23 @@ extension AppTest {
         return pixels[min(max(Int(point.x * scale), 0), image.width - 1)]
     }
 
+    /// How light the lightest and how dark the darkest point is of `part` of the screen, 0 to 255:
+    /// for words over one ground (the device's clock).
+    func lightAndDark(in part: CGRect) -> (light: Int, dark: Int)? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        var light = 0, dark = 255
+        for y in stride(from: part.minY, to: part.maxY, by: 1) {
+            guard let pixels = line(of: image, at: y, scale: scale) else { return nil }
+            for x in Int(part.minX * scale)..<min(Int(part.maxX * scale), pixels.count) {
+                let one = (pixels[x].red + pixels[x].green + pixels[x].blue) / 3
+                light = max(light, one)
+                dark = min(dark, one)
+            }
+        }
+        return (light, dark)
+    }
+
     /// The colours of the picture's line `y` points from its top.
     private func line(of image: CGImage, at y: CGFloat, scale: CGFloat) -> [Colour]? {
         let row = min(max(Int(y * scale), 0), image.height - 1)

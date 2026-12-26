@@ -52,6 +52,34 @@ struct OwnPicture: View {
     }
 }
 
+/// The device's clock and battery in white over a screen that is black whatever the app is: the
+/// screen that this stands on, put over the app's own, is told that it is dark, and goes with
+/// that. (Not SwiftUI's `preferredColorScheme`, which may tell the app's window as well:
+/// Looks.swift says how that one is told.)
+private struct DarkScreen: UIViewControllerRepresentable {
+    final class Telling: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            tell()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            tell()
+        }
+
+        private func tell() {
+            var screen: UIViewController = self
+            while let parent = screen.parent { screen = parent }
+            // (Never the app's own screen: that one lies over nothing.)
+            if screen !== self, screen.presentingViewController != nil { screen.overrideUserInterfaceStyle = .dark }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Telling { Telling() }
+    func updateUIViewController(_ telling: Telling, context: Context) {}
+}
+
 /// What a picture by itself shows: someone's or a room's own picture, by its address at the
 /// server; or a message's, by its body as the timeline gave it, with who sent it and when (for
 /// its details).
@@ -345,6 +373,7 @@ struct PictureAlone: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            DarkScreen().frame(width: 0, height: 0).accessibilityHidden(true)
             if shown.video {
                 video
             } else if let image {

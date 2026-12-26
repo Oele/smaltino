@@ -142,11 +142,23 @@ final class PersonTests: RoomTest {
         XCTAssertEqual(presence.label, "Online")
         shot("person-online")
 
-        // A touch on his picture shows it by itself, whole; and back.
+        // A touch on his picture shows it by itself, whole; and back. Over its black the device's
+        // clock is white, whatever the app's own screens are (light, here).
+        let clock = CGRect(x: 20, y: 12, width: 100, height: 36)
+        let before = try XCTUnwrap(lightAndDark(in: clock))
         touch(element("own-picture"), until: element("picture-alone"), "Gus's picture by itself")
         XCTAssertEqual(element("picture-alone").label, "gus\(run), full size")
+        try await eventually("the clock in white over the black") {
+            guard let now = lightAndDark(in: clock) else { return false }
+            return now.light > 220 && now.dark < 40
+        }
+        shot("person-picture-alone")
         element("picture-close").tap()
         XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "his page again")
+        try await eventually("the clock as it was") {
+            guard let now = lightAndDark(in: clock) else { return false }
+            return abs(now.light - before.light) < 30 && abs(now.dark - before.dark) < 30
+        }
 
         // Reported to those who run the server, with why.
         reach(element("report-person"), "reporting Gus")

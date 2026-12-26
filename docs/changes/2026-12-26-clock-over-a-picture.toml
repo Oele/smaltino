@@ -1,0 +1,4 @@
+en = "The clock and the battery can be read over a picture that you look at by itself, also when the app is light."
+nl = "De klok en de batterij zijn te lezen boven een foto die je los bekijkt, ook als de app licht is."
+es = "El reloj y la batería se leen sobre una imagen que ves sola, también cuando la app es clara."
+platforms = ["ios"]
