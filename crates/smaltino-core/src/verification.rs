@@ -289,8 +289,10 @@ const THEIR_START_FIRST: Duration = Duration::from_secs(1);
 /// that could not go on.
 const ANSWER_HOLDS: Duration = Duration::from_secs(30);
 
-/// How many flows that have ended here are remembered (see [`Verifier::over`]).
+/// How many flows that have ended here are remembered (see [`Verifier::over`]), and how many of
+/// those with one person: somebody who has many end is not to have the others forgotten.
 const REMEMBERED: usize = 32;
+const REMEMBERED_OF_ONE: usize = 8;
 
 /// How long a request to verify stands, counted from when it was sent: the ten minutes
 /// of the Matrix specification. An older one that becomes readable is history.
@@ -479,7 +481,7 @@ pub(crate) struct Verifier {
     /// first: declined or done, it would be on screen once more. (Our copy of the SDK knows
     /// by itself which of its requests ended; this also knows those it has let go of long
     /// ago, and which end is dealt with.)
-    over: Mutex<VecDeque<String>>,
+    over: Mutex<VecDeque<(OwnedUserId, String)>>,
     /// Whether this device can scan a code: it has a camera, as far as the app knows.
     scans: AtomicBool,
 }
@@ -749,9 +751,10 @@ impl Verifier {
                 return;
             }
         }
-        // (In this order: one that the SDK takes up in between is there by the second.)
+        // (In this order: one that the SDK takes up in between is there by the second. With the
+        // stores closed it cannot be told whether it waits; then it is looked at again.)
         let waits = encryption.is_verification_request_waiting(sender, flow_id);
-        let waits = waits.await.unwrap_or(false);
+        let waits = waits.await.unwrap_or(true);
         let Some(request) = encryption.get_verification_request(sender, flow_id).await else {
             // One that does not wait was left out: it is over, or was asked again since.
             if waits {
@@ -766,7 +769,7 @@ impl Verifier {
         // had brought the request a second time.
         let begun = {
             let mut flow = self.flow();
-            if self.is_over(flow_id) {
+            if self.is_over(sender, flow_id) {
                 None
             } else if let VerificationRequestState::Requested {
                 other_device_data, ..
@@ -931,8 +934,16 @@ impl Verifier {
                 // the same whether the request still stands, and the app.)
                 let over = pin!(pausing.over());
                 select(told, select(over, pin!(sleep(ASK_FOR_KEYS_AT_LAST)))).await;
+                if pausing.is_awake()
+                    && let Some(this) = weak.upgrade()
+                    && let Some(asked) = this.keys_asked().get_mut(&sender)
+                {
+                    // Whoever opens the app again is to find the request there soon.
+                    asked.wait = ASK_FOR_KEYS_AGAIN;
+                }
             } else if !due.is_zero() {
-                select(told, pin!(sleep(due))).await;
+                let pause = pin!(pausing.begins());
+                select(told, select(pause, pin!(sleep(due)))).await;
             } else if let Some(this) = weak.upgrade() {
                 Box::pin(this.ask_for_keys_of(&sender)).await;
             }
@@ -974,18 +985,19 @@ impl Verifier {
     /// Has a request looked at whose device the SDK has just learned of by itself: it need not
     /// wait for the next time that the keys are asked for ([`Self::learn_who_asks`]).
     async fn watch_devices(weak: Weak<Self>, client: Client) {
-        let Ok(updates) = client.encryption().devices_stream().await else {
-            return;
-        };
-        pin_mut!(updates);
-        while let Some(updates) = updates.next().await {
-            let Some(this) = weak.upgrade() else { return };
-            let early = this.early();
-            for (user, devices) in &updates.new {
-                if let Some(who) = early.get(user)
-                    && who.requests.iter().any(|r| devices.contains_key(&r.from))
-                {
-                    who.look.notify_one();
+        // (The news ends where the SDK makes its machine anew, as after another process had the
+        // store. Then there is another to hear it from.)
+        while let Ok(updates) = client.encryption().devices_stream().await {
+            pin_mut!(updates);
+            while let Some(updates) = updates.next().await {
+                let Some(this) = weak.upgrade() else { return };
+                let early = this.early();
+                for (user, devices) in &updates.new {
+                    if let Some(who) = early.get(user)
+                        && who.requests.iter().any(|r| devices.contains_key(&r.from))
+                    {
+                        who.look.notify_one();
+                    }
                 }
             }
         }
@@ -1105,21 +1117,36 @@ impl Verifier {
             flow_id,
             "a comparison was begun with no request behind it; ending it"
         );
-        self.mark_over(flow_id);
+        self.mark_over(sender, flow_id);
         if let Err(e) = sas.cancel().await {
             tracing::warn!("could not end a comparison begun without a request: {e}");
         }
     }
 
-    /// Notes that the flow `flow_id` has ended here, for [`Self::is_over`].
-    fn mark_over(&self, flow_id: &str) {
-        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
-        if !over.iter().any(|known| known == flow_id) {
-            if over.len() == REMEMBERED {
-                over.pop_front();
-            }
-            over.push_back(flow_id.to_owned());
+    fn over(&self) -> std::sync::MutexGuard<'_, VecDeque<(OwnedUserId, String)>> {
+        self.over.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that the flow `flow_id` with `user` has ended here, for [`Self::is_over`].
+    fn mark_over(&self, user: &UserId, flow_id: &str) {
+        if self.is_over(user, flow_id) {
+            return;
         }
+        let mut over = self.over();
+        let with_them = over.iter().filter(|(with, _)| with == user).count();
+        let goes = if with_them >= REMEMBERED_OF_ONE {
+            over.iter().position(|(with, _)| with == user)
+        } else {
+            (over.len() >= REMEMBERED).then_some(0)
+        };
+        if let Some(goes) = goes {
+            over.remove(goes);
+        }
+        over.push_back((user.to_owned(), flow_id.to_owned()));
+    }
+
+    fn mark_request_over(&self, request: &VerificationRequest) {
+        self.mark_over(request.other_user_id(), request.flow_id());
     }
 
     /// Whether what follows the end of the flow on screen has been seen to here already:
@@ -1134,12 +1161,18 @@ impl Verifier {
         let flow = self.flow();
         flow.request
             .as_ref()
-            .is_some_and(|request| self.is_over(request.flow_id()))
+            .is_some_and(|request| self.request_is_over(request))
     }
 
-    fn is_over(&self, flow_id: &str) -> bool {
-        let over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
-        over.iter().any(|known| known == flow_id)
+    /// Whether the flow `flow_id` with `user` has ended here. (With them: the ID of a request in
+    /// a room is known to all who are there, who can begin something of their own under it.)
+    fn is_over(&self, user: &UserId, flow_id: &str) -> bool {
+        let over = self.over();
+        over.iter().any(|(with, id)| with == user && id == flow_id)
+    }
+
+    fn request_is_over(&self, request: &VerificationRequest) -> bool {
+        self.is_over(request.other_user_id(), request.flow_id())
     }
 
     fn again(&self) -> std::sync::MutexGuard<'_, Again> {
@@ -1192,7 +1225,7 @@ impl Verifier {
                 continue;
             }
             tracing::debug!(flow_id = request.flow_id(), "ending their request for ours");
-            self.mark_over(request.flow_id());
+            self.mark_request_over(&request);
             if let Err(e) = request.cancel().await {
                 tracing::warn!("could not end a request that ours takes the place of: {e}");
             }
@@ -1382,7 +1415,7 @@ impl Verifier {
         );
         // Dealt with here: what the followers of this flow hear of it from now on changes
         // nothing.
-        self.mark_over(request.flow_id());
+        self.mark_request_over(&request);
         self.flow().called_off = true;
         // First the reason, for the other side. Someone who gave it has no use for it.
         if !says_unread && let Ok(flow) = <&EventId>::try_from(request.flow_id()) {
@@ -1599,7 +1632,7 @@ impl Verifier {
             } => !qr.is_cancelled(),
             _ => false,
         };
-        if !on_screen || !stands || flow.sas.is_some() || self.is_over(request.flow_id()) {
+        if !on_screen || !stands || flow.sas.is_some() || self.request_is_over(request) {
             return Offer::Late;
         }
         if shown.is_none() && !we_can {
@@ -1795,10 +1828,10 @@ impl Verifier {
             if over {
                 // Ended here already, by the user or by `read_late`, which have said what
                 // follows: what else is heard about it changes nothing.
-                if this.is_over(request.flow_id()) {
+                if this.request_is_over(&request) {
                     return;
                 }
-                this.mark_over(request.flow_id());
+                this.mark_request_over(&request);
             }
             match state {
                 // The other device accepted what we asked for. (What this one accepted goes on
@@ -2164,7 +2197,7 @@ impl App {
                     .request
                     .as_ref()
                     .is_some_and(|now| now.flow_id() == request.flow_id());
-                if on_screen && !self.verifier.is_over(request.flow_id()) {
+                if on_screen && !self.verifier.request_is_over(&request) {
                     self.verifier.set(Verification::WeScanned);
                     self.verifier.follow_in(&mut flow, &request, qr);
                 }
@@ -2268,7 +2301,7 @@ impl App {
             // Marked as over while the flow is held: see `Verifier::incoming`.
             let mut held = self.verifier.flow();
             if let Some(request) = &held.request {
-                self.verifier.mark_over(request.flow_id());
+                self.verifier.mark_request_over(request);
             }
             std::mem::take(&mut *held)
         };

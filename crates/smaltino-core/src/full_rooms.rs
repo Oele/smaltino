@@ -149,7 +149,12 @@ impl HeldRoom {
 
 impl Drop for HeldRoom {
     fn drop(&mut self) {
-        // (Dropped in a task, also when that is cut short: in the runtime.)
+        // (Dropped in a task, also when that is cut short. Where it is not, as when the last to
+        // hold the app lets go of it, nothing is delivered any more.)
+        #[cfg(not(target_family = "wasm"))]
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
         let (full_rooms, room) = (self.full_rooms.clone(), self.room.clone());
         matrix_sdk::executor::spawn(async move {
             full_rooms
