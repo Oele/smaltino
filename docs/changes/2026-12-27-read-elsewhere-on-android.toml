@@ -1,0 +1,4 @@
+en = "Android rests again at once after hearing that you read something on another device, and saves battery."
+nl = "Android rust meteen weer als het hoort dat je iets op een ander apparaat hebt gelezen; dat spaart de batterij."
+es = "Android descansa de nuevo en cuanto sabe que leíste algo en otro dispositivo, y ahorra batería."
+platforms = ["android"]

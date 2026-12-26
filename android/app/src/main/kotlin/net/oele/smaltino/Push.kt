@@ -626,7 +626,7 @@ object Push {
          * been started for this, has signed in from what it kept and begun to sync; what
          * arrives is announced as it is when the app runs anyway (Notifier). Android lets
          * the app live for as long as this takes, within some twenty seconds, so this waits
-         * until the event has been announced.
+         * until the event has been announced ([wokenFor]).
          */
         override fun onMessageReceived(message: RemoteMessage) {
             if (!firebase.allowed()) return
@@ -639,19 +639,10 @@ object Push {
                 return
             }
             val room = message.data["room_id"]
-            Log.i(TAG, "woken for an event")
-            runBlocking {
-                // (Syncing, which rests while the app is out of sight, until it is announced.)
-                Resting.awakeFor {
-                    withTimeoutOrNull(WAIT) {
-                        app.notifier.announced.wait(event, room)
-                    }
-                }
-            }
+            Log.i(TAG, if (event != null) "woken for an event" else "woken for what was read")
+            runBlocking { wokenFor(app, event, room) }
         }
     }
-
-    private const val WAIT = 18_000L
 
     /** How long a test notification is waited for. */
     private const val TEST_WAIT = 30_000L

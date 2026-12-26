@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
@@ -452,7 +451,7 @@ object UnifiedPushing {
     /**
      * What the gateway sent on, through the distributor: the homeserver's notification,
      * `{"notification": {"event_id": …, "room_id": …}}`. The app has been started for it,
-     * if it was not running, and waits a while for the event to be announced.
+     * if it was not running, and waits a while for the event to be announced ([wokenFor]).
      */
     fun messageArrived(context: Context, content: ByteArray) {
         val app = context.applicationContext as SmaltinoApplication
@@ -460,13 +459,8 @@ object UnifiedPushing {
         val event = notification?.optString("event_id")?.takeIf(String::isNotEmpty)
         val room = notification?.optString("room_id")?.takeIf(String::isNotEmpty)
         Log.i(TAG, "woken through UnifiedPush")
-        scope.launch {
-            // (Syncing, which rests while the app is out of sight, until it is announced.)
-            Resting.awakeFor { withTimeoutOrNull(WAIT) { app.notifier.announced.wait(event, room) } }
-        }
+        scope.launch { wokenFor(app, event, room) }
     }
-
-    private const val WAIT = 18_000L
 
     /** What the distributor calls, through the UnifiedPush connector. */
     class Service : PushService() {
