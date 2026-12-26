@@ -28,7 +28,7 @@ a prompt shows its title, was 1.7:1 to 2.4:1 on a form's row. A system alert's f
 iOS's own. The rows of a form on a sheet of its own (`Asked`) are solid in smaltino's own
 theme too, iOS's row colour (`solidRows`, Looks.swift): at half height iOS draws the sheet
 as glass, and its rows there let through what lies under it, the prompt 4.5:1 in dark over
-the account's screen.
+the settings.
 
 Destructive actions use the theme's error colour on all three apps. On iOS that
 includes `role: .destructive` buttons the app draws (`DangerWords`); iOS's own red
