@@ -15,6 +15,7 @@
 //
 // Changed for smaltino to persist a restored membership under the state-store lock, and to
 // take over the user's own change of what rooms are direct before a sync brings it.
+// And on 2026-12-26: a machine made anew takes over the requests to verify that wait.
 // See vendor/README.md and vendor/matrix-sdk-base.patch.
 
 #[cfg(feature = "unstable-msc4536")]
@@ -466,7 +467,13 @@ impl BaseClient {
         #[cfg(feature = "unstable-msc4354")]
         let room_keys_stream = olm_machine.store().room_keys_received_stream();
 
-        *self.olm_machine.write().await = Some(olm_machine);
+        // (smaltino) The requests to verify that wait are in memory alone.
+        let mut current = self.olm_machine.write().await;
+        if let Some(previous) = current.as_ref() {
+            olm_machine.take_over_verification_requests(previous);
+        }
+        *current = Some(olm_machine);
+        drop(current);
 
         // Retry pending encrypted sticky events as this machine receives room
         // keys; the task bound to the previous machine, if any, is dropped.

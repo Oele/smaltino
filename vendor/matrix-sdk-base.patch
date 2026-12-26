@@ -1,18 +1,19 @@
 diff -ruN a/src/client.rs b/src/client.rs
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -12,6 +12,10 @@
+@@ -12,6 +12,11 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino to persist a restored membership under the state-store lock, and to
 +// take over the user's own change of what rooms are direct before a sync brings it.
++// And on 2026-12-26: a machine made anew takes over the requests to verify that wait.
 +// See vendor/README.md and vendor/matrix-sdk-base.patch.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::collections::BTreeMap;
-@@ -49,13 +53,15 @@
+@@ -49,13 +54,15 @@
      OwnedRoomId, OwnedUserId, RoomId, UserId,
      api::client::{self as api, sync::sync_events::msc4186},
      events::{
@@ -29,7 +30,22 @@ diff -ruN a/src/client.rs b/src/client.rs
  };
  use tokio::sync::{Mutex, MutexGuard, broadcast};
  #[cfg(feature = "e2e-encryption")]
-@@ -643,6 +649,41 @@
+@@ -460,7 +467,13 @@
+         #[cfg(feature = "unstable-msc4354")]
+         let room_keys_stream = olm_machine.store().room_keys_received_stream();
+ 
+-        *self.olm_machine.write().await = Some(olm_machine);
++        // (smaltino) The requests to verify that wait are in memory alone.
++        let mut current = self.olm_machine.write().await;
++        if let Some(previous) = current.as_ref() {
++            olm_machine.take_over_verification_requests(previous);
++        }
++        *current = Some(olm_machine);
++        drop(current);
+ 
+         // Retry pending encrypted sticky events as this machine receives room
+         // keys; the task bound to the previous machine, if any, is dropped.
+@@ -643,6 +656,41 @@
          self.state_store.lock()
      }
  
