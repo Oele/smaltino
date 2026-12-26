@@ -2472,11 +2472,11 @@ pub(crate) fn with_formatting(
     }
 }
 
-/// The HTML an app would show of `typed` once it is sent, to see what comes of it; empty where
-/// it has no formatting.
+/// The HTML an app would show of `typed` once it is sent, to see what comes of it: that of its
+/// words where it has no formatting.
 pub(crate) fn made_of(typed: &str) -> String {
     let (_, formatted) = with_formatting(typed.to_owned(), typed, false);
-    safe_html(formatted.as_ref()).unwrap_or_default()
+    safe_html(formatted.as_ref()).unwrap_or_else(|| plain_html(typed))
 }
 
 /// The first link in what is being written, whose page a preview may be asked of: as

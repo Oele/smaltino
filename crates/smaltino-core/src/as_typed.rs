@@ -865,6 +865,8 @@ mod tests {
                 format!("https://example.org/{}", hidden("secret")),
                 "https://example.org/<span data-mx-spoiler>secret</span>",
             ),
+            // (Nothing at all is hidden here.)
+            (format!("5 &lt; 6{}", hidden("")), "5 < 6"),
             (
                 format!("un{}ed", hidden("fir")),
                 "un<span data-mx-spoiler>fir</span>ed",
@@ -1086,7 +1088,7 @@ mod tests {
         }
         assert!(hiding > 2_000, "{hiding}");
         assert!(
-            lost * 50 < hiding,
+            lost * 80 < hiding,
             "{lost} of {hiding} cannot be written back"
         );
     }
@@ -1114,6 +1116,6 @@ mod tests {
             assert!(faults.is_empty(), "{typed}\n\n{back}\n\n{faults:?}");
         }
         assert!(hiding > 5_000, "{hiding}");
-        assert!(lost * 200 < hiding, "{lost} of {hiding}");
+        assert!(lost * 1000 < hiding, "{lost} of {hiding}");
     }
 }
