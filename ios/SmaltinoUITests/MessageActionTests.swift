@@ -679,7 +679,10 @@ final class MessageActionTests: RoomTest {
         try await eventually("its mark on the message") { message("then the green").label.contains("Pinned") }
         // The bar comes over the conversation without moving it.
         try await Task.sleep(for: .milliseconds(600))
-        standsStill(message("then the green"), at: place, "the conversation stands still as the bar comes")
+        // (As wide as it is with the pin beside its time.)
+        let marked = message("then the green").frame
+        standsStill(message("then the green"), at: CGRect(origin: place.origin, size: CGSize(width: marked.width, height: place.height)),
+                    "the conversation stands still as the bar comes")
         try await eventually("the room keeps it pinned") { try await fay.pinnedEvents(in: shelfId) == [green] }
         // Fay pins another: the bar counts both, and the list has the one pinned last first.
         try await fay.setState("m.room.pinned_events", ["pinned": [green, blue]], in: shelfId)
