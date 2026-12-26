@@ -17,7 +17,7 @@
 // goes into the changes it is stored with as soon as its message is
 // decrypted. And on 2026-12-26: requests to verify that waited for the keys of
 // their device are taken up when keys come in, and handed over to a machine
-// that comes in the place of this one. See vendor/README.md and
+// that comes in the place of this one, as is its news. See vendor/README.md and
 // vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 #[cfg(feature = "experimental-encrypted-state-events")]
@@ -1660,6 +1660,20 @@ impl OlmMachine {
         self.inner
             .verification_machine
             .take_over_requests(&previous.inner.verification_machine);
+    }
+
+    /// (smaltino) Goes on where `previous` told its news, in whose place this
+    /// machine comes: the streams of identities, devices, secrets and key
+    /// bundles that it gave out tell what this machine learns from now on. Its
+    /// streams of room keys end, for their readers to look again and to listen
+    /// here.
+    ///
+    /// Without this none of them would do either for as long as somebody holds
+    /// a part of `previous`; and a stream of identities or devices is one that
+    /// does. To be called before anybody listens to this machine for more than
+    /// room keys.
+    pub fn take_over_news(&self, previous: &OlmMachine) {
+        self.store().take_over_news(previous.store());
     }
 
     /// Get all the verification requests of a given user.

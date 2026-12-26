@@ -22305,6 +22305,80 @@ async fn woken_while_the_app_is_paused() {
     );
 }
 
+/// A message that comes before its key is read once that has come; also in an app whose stores
+/// another process had meanwhile, as the extension that shows notifications on an iPhone does.
+/// The SDK makes its crypto machine anew in the app then. Who followed the old one, as the
+/// security of the account and an open conversation do, kept it from going away, and those who
+/// listened there for keys heard of none from then on: such a message stayed "Waiting for this
+/// message" until the app was started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_comes_late_is_heard_of_after_another_process_had_the_store() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let [store, reader_store] = ["writer", "reader"].map(|name| StoreConfig {
+        base: dir.path().join(name).to_str().unwrap().to_owned(),
+        key: None,
+    });
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader_at(
+        &lab,
+        proxy.url(),
+        (&store, &reader_store),
+        ("latekeygijs", "latekeyhanna"),
+        "Drying rack",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let room = writer.room.clone();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    let (on_security, _security) = collecting::<smaltino_core::Security>();
+    let _security_sub = reader.subscribe_security(on_security);
+    let (on_changes, _changes) = collecting::<Vec<smaltino_core::IdentityChange>>();
+    let _changes_sub = reader
+        .subscribe_identity_changes(&room, on_changes)
+        .unwrap();
+
+    let waits = |items: &Vec<TimelineItem>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::UnableToDecrypt,
+                ..
+            } => Some(()),
+            _ => None,
+        })
+    };
+    for n in 1..=2 {
+        pause(&reader, &reader_store).await;
+        let text = format!("shelf {n} is full");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, None, &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+        resume(&reader).await;
+        wait_for(&mut items, "what the other process fetched", |i| {
+            has_text(i, &text)
+        })
+        .await;
+
+        // The next message's key is kept at the proxy until the message has come.
+        let late = proxy
+            .add(&serde_json::json!({
+                "action": "hold", "path": ANY_SYNC, "body": r#""conn_id":"encryption""#,
+                "token": token(&reader), "response": r"m\.room\.encrypted",
+            }))
+            .await;
+        let text = format!("shelf {n} is empty");
+        writer.send_with_a_new_key(&text).await;
+        wait_for(&mut items, "the message, without its key", waits).await;
+        proxy.remove(late).await;
+        wait_for(&mut items, "the message, once its key is there", |i| {
+            has_text(i, &text)
+        })
+        .await;
+    }
+}
+
 /// The connection a sliding sync request is on (its `conn_id`), from its body, which the
 /// proxy's log gives where the query asks for bodies.
 fn conn_of(sync: &Passed) -> String {
