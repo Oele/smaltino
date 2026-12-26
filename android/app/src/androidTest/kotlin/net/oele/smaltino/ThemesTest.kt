@@ -148,8 +148,8 @@ class ThemesTest : AppTest() {
         runBlocking { bob.createRoom("Kiln log", listOf(ada), false, null) }
         waitFor("the invitation", hasText("Glaze notes"))
         runBlocking { ownOther.joinRoom(room) }
-        val bobs = runBlocking { bob.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
-        val adas = runBlocking { ownOther.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val bobs = runBlocking { bob.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
+        val adas = runBlocking { ownOther.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { bobs.sendText("The celadon came out greener than the test tile.") }
         runBlocking { adas.sendText("Two coats on the rim next time?") }
         runBlocking { bobs.sendText("**Yes**: and fire it to cone 10. Notes at https://example.org/glaze") }

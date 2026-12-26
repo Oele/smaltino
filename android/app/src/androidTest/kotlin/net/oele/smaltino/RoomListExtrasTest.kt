@@ -97,7 +97,7 @@ class RoomListExtrasTest : AppTest() {
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = mine.subscribeRooms(object : RoomListListener {
             override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-        })
+        }).kept()
         val access = token(mine)
         val report = "/rooms/[^/]+/report(?:[?]|$)"
         val leave = "/rooms/[^/]+/leave(?:[?]|$)"
@@ -225,7 +225,7 @@ class RoomListExtrasTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
             },
-        )
+        ).kept()
         val ulaToken = token(mine)
 
         // Two rooms of her own and one of Vic's she is in, where she is then named.

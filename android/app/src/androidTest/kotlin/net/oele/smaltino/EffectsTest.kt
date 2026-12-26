@@ -55,7 +55,7 @@ class EffectsTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) {}
                 },
             )
-        }
+        }.kept()
         runBlocking { jons.sendText("an old 🎉 from before") }
         waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "jon$run")))
         app.onNodeWithText("Party").performClick()

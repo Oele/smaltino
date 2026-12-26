@@ -93,7 +93,7 @@ class DirectShareTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun messages() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { (it.body as? EventBody.Text)?.text }
         try {
             val secret = "Only the potters know"

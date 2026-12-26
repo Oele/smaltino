@@ -176,7 +176,7 @@ class RoomsTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = atFay.set(list.rooms)
             },
-        )
+        ).kept()
 
         signIn("eve$run", "eve-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
@@ -353,7 +353,7 @@ class RoomsTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = mine.set(list.rooms)
             },
-        )
+        ).kept()
         val picture = File(instrumentation.targetContext.cacheDir, "rota.png")
         picture.outputStream().use {
             Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(190, 80, 30)) }

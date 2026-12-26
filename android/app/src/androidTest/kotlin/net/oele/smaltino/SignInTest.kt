@@ -231,7 +231,7 @@ class SignInTest : AppTest() {
                 val renewed = AtomicReference<JSONObject>()
                 val watch = restored.subscribeSession(object : SessionListener {
                     override fun onChange(session: String) = renewed.set(JSONObject(session))
-                })
+                }).kept()
                 try {
                     runBlocking { restored.setDisplayName(name) }
                     waitUntil("renewed session saved") { renewed.get() != null }

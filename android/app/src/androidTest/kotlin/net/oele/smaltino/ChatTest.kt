@@ -144,7 +144,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         runBlocking { bens.sendText("lunch at one?") }
         waitFor("ben's message", hasText("lunch at one?")) { "ben's own view: ${seen.get().filterIsInstance<TimelineItem.Event>().map { it.body to it.sendState }}" }
 
@@ -480,7 +480,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { jons.sendText("the kiln is lit") }
         // What it takes to write, put by Jon over the plain API as another client would.
         val token = JSONObject(jon.session()).getString("access_token")
@@ -728,7 +728,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun shared() = seen.get().filterIsInstance<TimelineItem.Event>().filter { (it.body as? EventBody.Media)?.filename == "plans.txt" }
         instrumentation.targetContext.startActivity(
             Intent()
@@ -887,7 +887,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atDee() = seen.get().filterIsInstance<TimelineItem.Event>()
         fun said(event: TimelineItem.Event) = (event.body as? EventBody.Text)?.text
         runBlocking { dees.sendText("lunch at one?") }
@@ -1345,7 +1345,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { for (n in 1..60) fays.sendText("line $n of the day") }
         waitFor("the last line", hasText("line 60 of the day"))
         // A slow pull down, towards what was said before, by a quarter of the screen.
@@ -1606,7 +1606,7 @@ class ChatTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             fun shared() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.LiveLocation }
             waitFor("the room", hasText("Walk"))
             app.onNodeWithText("Walk").performClick()
@@ -1682,7 +1682,7 @@ class ChatTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             fun sent(text: String) = seen.get().filterIsInstance<TimelineItem.Event>()
                 .find { (it.body as? EventBody.Text)?.text == text && it.eventId != null }
             runBlocking { timeline.sendText("first coat thin") }
@@ -1864,7 +1864,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { for (n in 1..5) timeline.sendText("entry $n") }
         waitFor("the room", hasText("Dates"))
         app.onNodeWithText("Dates").performClick()
@@ -1906,7 +1906,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         waitFor("the room", hasText("Marks"))
         app.onNodeWithText("Marks").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -2083,7 +2083,7 @@ class ChatTest : AppTest() {
             object : JoinRequestsListener {
                 override fun onUpdate(requests: List<JoinRequest>) = askedOfBen.set(requests)
             },
-        )
+        ).kept()
 
         app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-join"))

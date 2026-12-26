@@ -148,7 +148,7 @@ class RoomHeadTest : AppTest() {
             bob.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<TimelineItem>) = Unit
             })
-        }
+        }.kept()
         try {
             runBlocking { timeline.sendText("the kiln is hot") }
             waitFor("Bob's message", hasText("the kiln is hot"))
@@ -320,7 +320,7 @@ class RoomHeadTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = atKim.set(list.rooms)
             },
-        )
+        ).kept()
         val talk = runBlocking { jons.startDirectChat(ida) }
         signIn("ida$run", "ida-secret-1")
         waitFor("the invitation", hasText(t("Invitation from {name}", "name" to "jon$run"), substring = true))
@@ -368,7 +368,7 @@ class RoomHeadTest : AppTest() {
                     override fun onChange(verification: Verification) = hisVerification.set(verification)
                 },
             ),
-        )
+        ).kept()
         waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
         val talk = runBlocking { jan.startDirectChat(ida) }
         val looking = runBlocking {
@@ -378,7 +378,7 @@ class RoomHeadTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         signIn("ida$run", "ida-secret-1")
         waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
         waitFor("the invitation", hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true))
@@ -469,7 +469,7 @@ class RoomHeadTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = room.set(list.rooms.find { it.id == talk })
             },
-        )
+        ).kept()
         waitUntil("the conversation in the list") { room.get() != null }
         assertEquals("whose colour its letter has", jan.userId(), room.get()?.pictureId)
         listed.cancel()
@@ -501,12 +501,12 @@ class RoomHeadTest : AppTest() {
                     override fun onChange(verification: Verification) = hisVerification.set(verification)
                 },
             ),
-        )
+        ).kept()
         val watching = jan.subscribeRooms(
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
             },
-        )
+        ).kept()
         waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
         val talk = runBlocking { jan.startDirectChat(ida) }
         signIn("ida$run", "ida-secret-1")
@@ -640,7 +640,7 @@ class RoomHeadTest : AppTest() {
             object : SecurityListener {
                 override fun onChange(security: Security) = herSecurity.set(security)
             },
-        )
+        ).kept()
         waitUntil("ann's device to vouch for itself") { herSecurity.get()?.device == DeviceTrust.VERIFIED }
         runBlocking { ann.setDisplayName("Ann Kiln") }
         // Ida signs in first: the keys are handed to the devices she has when she is asked in.
@@ -654,7 +654,7 @@ class RoomHeadTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { looking.sendText("fired at cone 6") }
         // (Sent before she is asked in: else the key would come to her as to any member.)
         val anns = tokenOf("ann$run", "ann-secret-1")

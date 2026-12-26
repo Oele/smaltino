@@ -157,11 +157,11 @@ class WideTest : AppTest() {
                     object : TimelineListener {
                         override fun onUpdate(items: List<TimelineItem>) = Unit
                     },
-                )
+                ).kept()
                 for (one in words) timeline.sendText(one)
                 room to timeline
             }
-        }
+        }.kept()
         for ((_, words) in said) waitFor("the last message in the list", hasText(words.last(), substring = true))
         fun room(name: String) = rooms.getValue(name).first
         fun write(name: String, words: String) = runBlocking { rooms.getValue(name).second.sendText(words) }
@@ -397,11 +397,11 @@ class WideTest : AppTest() {
                     object : TimelineListener {
                         override fun onUpdate(items: List<TimelineItem>) = Unit
                     },
-                )
+                ).kept()
                 timeline.sendText(words)
                 room to timeline
             }
-        }
+        }.kept()
         for (words in said.values) waitFor("the last message in the list", hasText(words, substring = true))
         manager.cancelAll()
 
@@ -571,7 +571,7 @@ class WideTest : AppTest() {
         val room = runBlocking { voz.createRoom("Narrow shelf", listOf(me), false, null).also { nar.join(it) } }
         val timeline = runBlocking {
             voz.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         val tile = ByteArrayOutputStream().also {
             Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(30, 80, 190)) }.compress(Bitmap.CompressFormat.PNG, 100, it)
         }.toByteArray()

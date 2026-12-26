@@ -114,7 +114,7 @@ class SourcesTest : AppTest() {
         runBlocking {
             val jons = jon.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<net.oele.smaltino.core.TimelineItem>) {}
-            })
+            }).kept()
             jons.sendText(words)
         }
         waitFor("jon's message", hasText(words))

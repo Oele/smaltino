@@ -140,7 +140,7 @@ class RestrictedTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         waitFor("the invitation in the list", hasText(room))
         app.onNodeWithText(room).performClick()
         waitFor("the offer to join", hasTestTag("accept"))

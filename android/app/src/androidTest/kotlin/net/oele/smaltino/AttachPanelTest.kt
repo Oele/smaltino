@@ -176,7 +176,7 @@ class AttachPanelTest : PanelTest() {
             override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
         }
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
-        val timeline = runBlocking { peer.openTimeline(room, observer(seen)) }
+        val timeline = runBlocking { peer.openTimeline(room, observer(seen)) }.kept()
         val words = "Was the cone down?"
         runBlocking { timeline.sendText(words) }
         waitFor("the question", hasText(words))
@@ -267,7 +267,7 @@ class AttachPanelTest : PanelTest() {
         app.onNodeWithText(t("Reply in thread")).performClick()
         waitFor("the thread opened", hasContentDescription(t("Back to the conversation")))
         val threadSeen = AtomicReference<List<TimelineItem>>(emptyList())
-        val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }
+        val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }.kept()
         val followUp = "And the blue glaze?"
         runBlocking { thread.sendText(followUp) }
         waitFor("the message inside the thread", hasText(followUp))

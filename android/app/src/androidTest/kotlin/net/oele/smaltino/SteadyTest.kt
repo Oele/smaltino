@@ -154,7 +154,7 @@ class SteadyTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atSem(words: String) = seen.get().filterIsInstance<TimelineItem.Event>().firstOrNull { (it.body as? EventBody.Text)?.text == words }
 
         val first = "Fired the second batch this morning."
@@ -166,7 +166,7 @@ class SteadyTest : AppTest() {
         // box in focus, the keyboard's room comes and goes as the sheet of what can be done
         // with a message takes the focus and gives it back, and the conversation moves with
         // that (a part of the screen the keyboard takes, not something said in it).
-        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { riks.sendText(asked) }
         waitFor("rik's question", hasText(asked))
         runBlocking { sems.sendText(linked) }

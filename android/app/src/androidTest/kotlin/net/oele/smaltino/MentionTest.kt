@@ -521,7 +521,7 @@ class MentionTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         return timeline to { seen.get().filterIsInstance<TimelineItem.Event>() }
     }
 

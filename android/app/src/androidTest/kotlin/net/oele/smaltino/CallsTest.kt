@@ -287,7 +287,7 @@ class CallsTest : AppTest() {
             bob.openTimeline(group, object : TimelineListener {
                 override fun onUpdate(items: List<net.oele.smaltino.core.TimelineItem>) = Unit
             })
-        }
+        }.kept()
         try {
             runBlocking { bobs.sendText("the kiln is hot") }
             waitFor("Bob's message", hasText("the kiln is hot"))

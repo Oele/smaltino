@@ -65,7 +65,7 @@ class ShareTest : AppTest() {
         @Volatile
         var files: List<EventBody.Media> = emptyList()
             private set
-        val timeline = runBlocking { reader.openTimeline(room, this@Received) }
+        val timeline = runBlocking { reader.openTimeline(room, this@Received) }.kept()
 
         override fun onUpdate(items: List<TimelineItem>) {
             files = items.filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }

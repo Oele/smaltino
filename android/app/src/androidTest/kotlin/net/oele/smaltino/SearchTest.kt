@@ -63,7 +63,7 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
-            val timeline = hal.openTimeline(studio, quiet)
+            val timeline = hal.openTimeline(studio, quiet).kept()
             timeline.sendText("The kiln is free on Friday")
             // A long message that says what is searched for only near its end.
             timeline.sendText(STORY)
@@ -79,7 +79,7 @@ class SearchTest : AppTest() {
         // What comes meanwhile is counted on it.
         assertTrue("nothing counted yet", app.onAllNodes(hasTestTag("jump-latest-count")).fetchSemanticsNodes().isEmpty())
         runBlocking {
-            val timeline = hal.openTimeline(studio, quiet)
+            val timeline = hal.openTimeline(studio, quiet).kept()
             timeline.sendText("shelf 31 is full")
             timeline.sendText("shelf 32 is full")
             timeline.close()
@@ -100,7 +100,7 @@ class SearchTest : AppTest() {
                 object : TimelineListener {
                     override fun onUpdate(items: List<TimelineItem>) = sent.set(items)
                 },
-            )
+            ).kept()
             timeline.sendText("The cobalt arrived on Monday")
             // Far more than is at hand when the room is opened: the find lies a long way back.
             for (n in 1..120) timeline.sendText("crate $n is unpacked")
@@ -271,13 +271,13 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         runBlocking {
-            val timeline = jet.openTimeline(glazes, quiet)
+            val timeline = jet.openTimeline(glazes, quiet).kept()
             timeline.sendText("the kiln glaze is ready")
             timeline.close()
         }
         waitFor("jet's message", hasText("the kiln glaze is ready"))
         runBlocking {
-            val timeline = kimApp.openTimeline(glazes, quiet)
+            val timeline = kimApp.openTimeline(glazes, quiet).kept()
             timeline.sendText("kiln glaze notes at https://example.org/glaze")
             timeline.close()
         }
@@ -444,7 +444,7 @@ class SearchTest : AppTest() {
                 object : TimelineListener {
                     override fun onUpdate(items: List<TimelineItem>) = sent.set(items)
                 },
-            )
+            ).kept()
             timeline.sendText("The cobalt arrived on Monday")
             for (n in 1..crates) timeline.sendText("crate $n is unpacked")
             withTimeout(120_000) {

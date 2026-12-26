@@ -74,7 +74,7 @@ class RoomInfoRowsTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun poll(question: String) = seen.get().firstNotNullOfOrNull {
             (it as? TimelineItem.Event)?.takeIf { event -> (event.body as? EventBody.Poll)?.question == question && event.eventId != null }?.id
         }
@@ -124,7 +124,7 @@ class RoomInfoRowsTest : AppTest() {
             ben.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
             })
-        }
+        }.kept()
         fun polls() = seen.get().filterIsInstance<TimelineItem.Event>().filter { it.eventId != null && it.body is EventBody.Poll }
         fun field(tag: String) = app.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         val several = hasText("Several answers may be chosen")

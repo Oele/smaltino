@@ -181,7 +181,7 @@ class TrustTest : AppTest() {
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = client.subscribeRooms(object : RoomListListener {
             override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-        })
+        }).kept()
         try {
             waitUntil("the encrypted room heard of") { rooms.get().any { it.id == room } }
         } finally {
@@ -504,7 +504,7 @@ class TrustTest : AppTest() {
         val seen = AtomicReference<List<Device>>(emptyList())
         val watching = first.client.subscribeDevices(object : DevicesListener {
             override fun onUpdate(devices: List<Device>) = seen.set(devices)
-        })
+        }).kept()
         try {
             waitUntil("the new device at the first one") { seen.get().any { it.id == id && it.trust == DeviceTrust.UNVERIFIED } }
             runBlocking { first.client.requestVerificationOf(id) }
@@ -602,7 +602,7 @@ class TrustTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = atJan.set(list.rooms)
             },
-        )
+        ).kept()
         signIn("ida$run", "ida-secret-1")
         // An account's first device vouches for itself; what it lacks is a recovery key.
         waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
@@ -640,7 +640,7 @@ class TrustTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         waitUntil("the request at jan") { jan.verification.get() is Verification.Requested }
         runBlocking { jan.client.acceptVerification() }
         toTheEmoji()

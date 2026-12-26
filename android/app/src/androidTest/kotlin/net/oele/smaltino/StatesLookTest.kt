@@ -137,7 +137,7 @@ class StatesLookTest : AppTest() {
                 object : TimelineListener {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
-            )
+            ).kept()
             talk.sendText("Which shelf for the glazes?")
             talk.sendFile(Attachment("shelves.txt", "text/plain", "top: glazes".toByteArray(), null, null, null, null, null, null))
             val root = withTimeout(60_000) {
@@ -155,7 +155,7 @@ class StatesLookTest : AppTest() {
                 object : TimelineListener {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
-            )
+            ).kept()
             thread.sendText("The top one.")
             thread.close()
             talk.close()
@@ -254,7 +254,7 @@ class StatesLookTest : AppTest() {
                 object : TimelineListener {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
-            )
+            ).kept()
             talk.sendText("The kiln was fired first in May")
             for (n in 1..60) talk.sendText("entry $n of the log")
             withTimeout(120_000) {

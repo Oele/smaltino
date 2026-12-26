@@ -301,7 +301,7 @@ class PeopleTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             return timeline to seen
         }
         val asked = "Lunch at one?"

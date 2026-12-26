@@ -75,7 +75,7 @@ class CatchingUpTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         for (line in 1..3) runBlocking { pims.sendText("line $line of the log") }
         waitFor("the invitation in the list", hasText(room))
         app.onNodeWithText(room).performClick()

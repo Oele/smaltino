@@ -287,7 +287,7 @@ class RoomsLookTest : AppTest() {
             val rooms = AtomicReference<List<RoomSummary>>(emptyList())
             val watching = mine.subscribeRooms(object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-            })
+            }).kept()
             try {
                 waitUntil("all three still unread at the core") {
                     val current = rooms.get()
@@ -508,7 +508,7 @@ class RoomsLookTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
             },
-        )
+        ).kept()
         fun known(name: String) = waitUntil("$name at pia") { rooms.get().any { it.name == name } }
         runBlocking { mine.setDisplayName("Pia Vermeer") }
 
@@ -560,7 +560,7 @@ class RoomsLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { talk.sendText("See you at the wheel?") }
 
         // (Notifications not asked about now: the question would stand above the list in each

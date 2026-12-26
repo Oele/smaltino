@@ -134,7 +134,7 @@ class NotifyTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
 
         // In front with the list on screen, a message is announced as well: who and where,
         // and what. (No conversation is on screen to show it.)
@@ -193,7 +193,7 @@ class NotifyTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = atPam.set(items)
                 },
             )
-        }
+        }.kept()
         fun action(title: String): Notification.Action =
             manager.activeNotifications.first { it.id == room.hashCode() }.notification.actions.first { it.title.toString() == title }
         runBlocking { pams.sendText("tea?") }

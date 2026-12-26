@@ -184,7 +184,7 @@ class ConversationLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atSem(words: String) = seen.get().filterIsInstance<TimelineItem.Event>()
             .firstOrNull { (it.body as? EventBody.Text)?.text == words && it.eventId != null }
         fun semSays(words: String, html: String? = null): String {
@@ -205,7 +205,7 @@ class ConversationLookTest : AppTest() {
                 "<blockquote>\n<p>slow cool, then open</p>\n</blockquote>\n",
         )
         waitFor("sem's messages", hasText("slow cool, then open", substring = true))
-        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { riks.sendText(asked) }
         waitFor("rik's question", hasText(asked))
         runBlocking { sems.sendText(linked) }
@@ -218,7 +218,7 @@ class ConversationLookTest : AppTest() {
             sems.toggleReaction(atSem(asked)!!.id, "🔥")
         }
         val root = atSem(first)!!.eventId!!
-        val thread = runBlocking { sem.openThread(room, root, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) = Unit }) }
+        val thread = runBlocking { sem.openThread(room, root, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) = Unit }) }.kept()
         runBlocking { thread.sendText("At five.") }
         runBlocking { sem.setPinned(room, root, true) }
         // Read by four: three pictures and "+1".
@@ -407,7 +407,7 @@ class ConversationLookTest : AppTest() {
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        val sems = runBlocking { sem.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val sems = runBlocking { sem.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         // More than a screen of it, the latest a long one.
         val latest = "Notes from the pottery workshop. Today we fired the new bowls alongside the glazed tiles from last week. " +
             "The second shelf was the warmest, and the blue glaze on the rims turned out particularly well. " +

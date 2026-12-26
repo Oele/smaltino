@@ -217,7 +217,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun films() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
         // Two seconds at 1920 by 1080, with sound; one of 640 by 360 in HEVC, without; and one
         // second of 1920 by 1080 in HDR (ten bits, HLG), with sound, in AV1 and in HEVC. (The
@@ -987,7 +987,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun pictures() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
         val sendPhoto = {
             answer(Intent.ACTION_GET_CONTENT, atHand("field.jpg", photo(3000, 2000)))
@@ -1064,7 +1064,7 @@ class FilesTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             fun drawing(name: String) = seen.get().filterIsInstance<TimelineItem.Event>()
                 .firstNotNullOfOrNull { event -> (event.body as? EventBody.Media)?.takeIf { it.filename == name && event.eventId != null } }
 
@@ -1145,7 +1145,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         val samples = instrumentation.context.assets
         val expected = JSONObject(samples.open("expected.json").use { it.readBytes() }.toString(Charsets.UTF_8))
         fun sample(name: String) = samples.open(name).use { it.readBytes() }
@@ -1217,7 +1217,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
 
         // (Touched until it opens: right after joining, the box may not be ready for it yet.)
         touchUntil("the picker's tabs", hasContentDescription(t("Emoji")), hasTestTag("tab-Emoji"))
@@ -1422,7 +1422,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         runBlocking { lea.addToPack(room, "", "wave", picture(64, 48), net.oele.smaltino.core.PackUse.BOTH) }
         answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(64, 48)))
         app.onNode(hasContentDescription(t("Attach"))).performClick()
@@ -1593,7 +1593,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun filesAtLea() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
 
         // Stickers: lea, whose room it is, puts a picture in its pack; kai sends it with a touch.
@@ -1897,7 +1897,7 @@ class FilesTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         val timeline = runBlocking {
             vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
         runBlocking {
             timeline.sendFile(Attachment("first.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))
@@ -1987,7 +1987,7 @@ class FilesTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         val timeline = runBlocking {
             bea.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         try {
             runBlocking { timeline.sendFile(Attachment("still.png", "image/png", picture(96, 48), 96u, 48u, null, null, null, null)) }
             waitFor("the picture", hasContentDescription(t("Picture: {name}", "name" to "still.png")))
@@ -2070,7 +2070,7 @@ class FilesTest : AppTest() {
             bea.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<TimelineItem>) = messages.set(items)
             })
-        }
+        }.kept()
         val still = picture(96, 48)
         val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
         val first = hasContentDescription(t("{name}, full size", "name" to "still.png"))
@@ -2207,7 +2207,7 @@ class FilesTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         val timeline = runBlocking {
             yve.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
         runBlocking {
             timeline.sendFile(Attachment("first.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))
@@ -2291,7 +2291,7 @@ class FilesTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         val vossTimeline = runBlocking {
             vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         runBlocking { vossTimeline.sendFile(Attachment("tile.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
         waitFor("the picture", hasContentDescription(t("Picture: {name}", "name" to "tile.png")))
         val dp = instrumentation.targetContext.resources.displayMetrics.density
@@ -2363,7 +2363,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
 
         // A keyboard names its picture by an address of the device's shared kind; the
         // device's own store of pictures gives the test one.
@@ -2436,7 +2436,7 @@ class FilesTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         val timeline = runBlocking {
             vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
-        }
+        }.kept()
         val wav = tone(seconds = 12)
         runBlocking { timeline.sendFile(Attachment("tone.wav", "audio/wav", wav, null, null, null, null, null, null)) }
         waitFor("the file, named", hasText("tone.wav"))
@@ -2514,7 +2514,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
 
         fun voices() = seen.get().filterIsInstance<TimelineItem.Event>()
             .mapNotNull { it.body as? EventBody.Media }.filter { it.media == MediaKind.AUDIO && it.voice }
@@ -2641,7 +2641,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) {}
                 },
             )
-        }
+        }.kept()
         runBlocking { beas.sendFile(Attachment("glaze.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null)) }
         waitFor("the picture, waiting", hasTestTag("media-hidden"))
         assertTrue("not shown", app.onAllNodes(hasContentDescription(t("Picture: {name}", "name" to "glaze.png"))).fetchSemanticsNodes().isEmpty())
@@ -2731,7 +2731,7 @@ class FilesTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) {}
                 },
             )
-        }
+        }.kept()
         // A picture, then a file, then enough words to send the picture out of sight.
         runBlocking {
             leas.sendFile(Attachment("slip.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))

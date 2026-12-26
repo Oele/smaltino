@@ -228,7 +228,7 @@ class ActionsLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         runBlocking { talk.sendFile(Attachment("glaze.png", "image/png", square(190, 80, 30), 96u, 96u, null, null, null, null)) }
         // Her room's own stickers, which she offers in every room.
         runBlocking {

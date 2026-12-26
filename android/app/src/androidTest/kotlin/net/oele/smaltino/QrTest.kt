@@ -85,7 +85,7 @@ class QrTest : AppTest() {
             object : SecurityListener {
                 override fun onChange(security: Security) = now.set(security)
             },
-        )
+        ).kept()
         try {
             waitUntil("the device to vouch for itself") { now.get()?.device == DeviceTrust.VERIFIED }
             runBlocking { client.newRecoveryKey() }
@@ -146,7 +146,7 @@ class QrTest : AppTest() {
             object : DevicesListener {
                 override fun onUpdate(devices: List<Device>) = listed.set(devices)
             },
-        )
+        ).kept()
         try {
             waitUntil("the phone under its name") { listed.get().any { !it.isCurrent && it.name == account.deviceName() } }
         } finally {

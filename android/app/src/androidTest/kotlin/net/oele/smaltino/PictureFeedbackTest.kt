@@ -150,7 +150,7 @@ class PictureFeedbackTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         return timeline to seen
     }
 
@@ -198,7 +198,7 @@ class PictureFeedbackTest : AppTest() {
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val leas = runBlocking {
             lea.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) = seen.set(items) })
-        }
+        }.kept()
         // The second's upload (65 pixels wide) is held, and then refused; the third's (66) held,
         // and then cut off. The first goes through.
         val refused = rule(
