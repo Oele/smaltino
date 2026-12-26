@@ -53,6 +53,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
 import androidx.core.view.ViewCompat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
