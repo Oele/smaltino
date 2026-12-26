@@ -246,8 +246,13 @@ final class PersonTests: RoomTest {
         for (one, label) in zip(theirs, shown) {
             XCTAssertTrue(label.contains(one.description), "\(label) is not \(one.description)")
         }
+        // Four, and three under them.
+        let tops = app.descendants(matching: .any).matching(identifier: "emoji").allElementsBoundByIndex.map(\.frame.minY)
+        XCTAssertEqual(tops.map { abs($0 - tops[0]) < 1 }, [true, true, true, true, false, false, false], "\(tops)")
         shot("person-emoji")
         element("verification-match").tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to confirm").waitForExistence(timeout: 30), "the wait for Jan")
+        XCTAssertTrue(app.buttons["Cancel"].exists, "and the way out of it")
         try await jan.client.confirmVerification()
         XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
         XCTAssertTrue(showing("Done: you and jan\(run) have verified each other.").exists, "naming Jan")
@@ -255,10 +260,9 @@ final class PersonTests: RoomTest {
 
         // Jan's page again, which says she is verified, and offers it no more.
         XCTAssertTrue(element("verification-done").waitForNonExistence(timeout: 30), "the comparing put away")
-        let marks = element("person-marks")
-        XCTAssertTrue(marks.waitForExistence(timeout: 60), "what is said of Jan")
-        let verified = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: marks)
-        XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Jan, verified: \(marks.label)")
+        let mark = element("person-verified")
+        XCTAssertTrue(mark.waitForExistence(timeout: 60), "Jan, verified, in a mark")
+        XCTAssertEqual(mark.label, "Verified")
         XCTAssertFalse(element("person-verify").exists, "nothing left to verify")
         shot("person-verified")
         _ = looking

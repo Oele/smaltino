@@ -5779,6 +5779,7 @@ test("verifying another person: asked from the room's people, compared on both s
   expect(await emoji(r).allTextContents()).toEqual(await emoji(s).allTextContents());
   await r.getByRole("button", { name: "They match" }).click();
   await expect(rDialog).toContainText(`Waiting for ${sven.name} to confirm`);
+  await expect(rDialog.getByRole("button", { name: "Cancel" })).toBeVisible();
   await s.getByRole("button", { name: "They match" }).click();
   await expect(rDialog).toContainText(`you and ${sven.name} have verified each other`);
   await expect(sDialog).toContainText(`you and ${rosa.name} have verified each other`);
@@ -5786,7 +5787,10 @@ test("verifying another person: asked from the room's people, compared on both s
   await sDialog.getByRole("button", { name: "Continue" }).click();
   await expect(rDialog).toHaveCount(0);
 
-  // Each now lists the other as verified, with nothing left to ask.
+  // Each now lists the other as verified, with nothing left to ask; his page says so in a mark.
+  const about = r.getByRole("complementary", { name: `About ${sven.name}` });
+  await expect(about.locator(".mark.good")).toHaveText("Verified");
+  await expect(about.locator(".person-marks")).not.toContainText("Verified");
   await r.getByRole("button", { name: "Close" }).click();
   await roomInfo(r, "People");
   await expect(svenEntry).toContainText("Verified");
@@ -21179,7 +21183,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   const changed = u.locator(".banner.identity-notice");
   await expect(changed.locator(".banner-title")).toHaveText(`${vic.name}'s identity has changed since you verified them.`, { timeout: 30_000 });
   await band(changed, "the changed identity");
-  await acting(changed, ["Withdraw verification"], "the changed identity");
+  await acting(changed, ["Withdraw verification", "Verify again"], "the changed identity");
   expect((await box(changed.locator(".banner-actions"))).y, "the changed identity: its action under its words").toBeGreaterThanOrEqual(bottom(await box(changed.locator(".banner-words"))) - 1);
   await toned(u, changed, "error", "the changed identity");
   // Its action read under the pointer and pressed too, in every look (theme.css's
@@ -21194,6 +21198,19 @@ test("banners are one band in three tones", async ({ browser }) => {
   await wearing(u, LOOKS[1]!);
   expect(short, "words under 4.5:1").toEqual([]);
   expect(await missed(changed.getByRole("button", { name: "Withdraw verification" })), "Withdraw verification: 48 px to a finger").toEqual([]);
+
+  // Verified again from there, on the device that has the new identity: the notice goes.
+  await changed.getByRole("button", { name: "Verify again" }).click();
+  await expect(mine).toContainText(`Waiting for ${vic.name} to accept`);
+  await v2.locator(".banner.verification-asked").getByRole("button", { name: "Respond" }).click();
+  const again = v2.getByRole("dialog", { name: `Verify ${una.name}` });
+  await again.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(u.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem")).toHaveCount(7);
+  await u.getByRole("button", { name: "They match" }).click();
+  await v2.getByRole("button", { name: "They match" }).click();
+  await expect(mine).toContainText(`you and ${vic.name} have verified each other`);
+  await mine.getByRole("button", { name: "Continue" }).click();
+  await expect(changed).toHaveCount(0);
 });
 
 // What has not come waits in placeholder rows in the shape of the rows that replace them, at
@@ -27876,6 +27893,8 @@ test("the other person of a conversation of two is verified from its info", asyn
   // Under the row about him, before his people.
   await expect(info.locator(".room-info-rows .list-row-headline").nth(1)).toHaveText(`Verify ${otto.name}`);
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toHaveCount(0);
+  const check = i.locator(".room > header").getByRole("img", { name: "Verified" });
+  await expect(check).toHaveCount(0);
   // Otto has the conversation open in a narrow window, where the list, and what it says over
   // itself, is out of sight: he is asked over the conversation.
   await o.setViewportSize({ width: 390, height: 844 });
@@ -27889,7 +27908,26 @@ test("the other person of a conversation of two is verified from its info", asyn
   await oDialog.getByRole("button", { name: "Accept" }).click();
   const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
   await expect(emoji(i)).toHaveCount(7);
+  await expect(emoji(o)).toHaveCount(7);
   expect(await emoji(i).allTextContents()).toEqual(await emoji(o).allTextContents());
+  // Four, and three under them in the middle, on a device's width too; in large text as many to
+  // a line as fit, their names whole.
+  for (const page of [i, o]) {
+    const tops = await emoji(page).evaluateAll((all) => all.map((one) => Math.round(one.getBoundingClientRect().top)));
+    expect(tops.filter((top) => top === tops[0]), `four on the first line: ${tops}`).toHaveLength(4);
+    expect(new Set(tops.slice(4)).size, `three on the second: ${tops}`).toBe(1);
+    const middle = await emoji(page).evaluateAll((all) => {
+      const [list, one] = [all[0]!.parentElement!.getBoundingClientRect(), all[5]!.getBoundingClientRect()];
+      return one.left + one.width / 2 - (list.left + list.width / 2);
+    });
+    expect(Math.abs(middle), "the three in the middle").toBeLessThanOrEqual(1);
+  }
+  await o.evaluate(() => void (document.documentElement.style.fontSize = "32px"));
+  const past = await emoji(o).evaluateAll((all) => all.filter((one) => one.scrollWidth > one.clientWidth + 1 || one.getBoundingClientRect().right > one.parentElement!.getBoundingClientRect().right + 1).length);
+  expect(past, "in large text, none past the dialog's edge").toBe(0);
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-emoji-large-text.png" });
+  await o.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+  if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-emoji-phone.png" });
   await i.getByRole("button", { name: "They match" }).click();
   await o.getByRole("button", { name: "They match" }).click();
   await expect(iDialog).toContainText(`you and ${otto.name} have verified each other`);
@@ -27905,7 +27943,13 @@ test("the other person of a conversation of two is verified from its info", asyn
   if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
   await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
 
-  // Verified: said under his name, and in the row about him; nothing left to ask.
+  // Verified: a check beside his name in the bar (a click on it is one on the name); said under
+  // his name in the info, and in the row about him; nothing left to ask.
+  await expect(check).toBeVisible();
+  await expect(check).toHaveAttribute("title", "Verified");
+  await check.click();
+  await expect(info).toHaveCount(0);
+  await check.click();
   await expect(info.locator(".room-info-head .mark").filter({ hasText: "Verified" })).toBeVisible();
   await expect(info.getByRole("button", { name: `About ${otto.name}` })).toContainText("Verified");
   await expect(verify).toHaveCount(0);

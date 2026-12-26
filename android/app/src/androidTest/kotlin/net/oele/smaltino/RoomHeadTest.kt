@@ -18,6 +18,7 @@ import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -33,6 +34,7 @@ import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReset
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
@@ -411,6 +413,34 @@ class RoomHeadTest : AppTest() {
         waitFor("Verified, under the name", hasTestTag("mark-verified"))
         waitFor("Verified, in the row about him", hasTestTag("direct-person") and hasText(t("Verified"), substring = true))
         assertTrue("nothing left to ask", app.onAllNodes(hasTestTag("verify-direct")).fetchSemanticsNodes().isEmpty())
+        // On the page about him, in a mark as here.
+        app.onNodeWithTag("direct-person").performClick()
+        waitFor("Verified, on the page about him", hasTestTag("person-verified") and hasText(t("Verified")))
+        shot("person-verified-mark")
+        back()
+        waitUntil("the page about him gone") { app.onAllNodesWithTag("person-verified").fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("a check beside his name in the bar", hasTestTag("room-title") and hasContentDescription(t("Verified")))
+        shot("verified-in-the-bar")
+
+        // He starts over with a new identity: what is said of that above the box offers to verify
+        // him again, and goes with it.
+        runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
+        waitFor("the notice", hasText(t("{name}'s identity has changed since you verified them.", "name" to "jan$run"), substring = true))
+        waitUntil("no check any more") { app.onAllNodes(hasTestTag("room-title") and hasContentDescription(t("Verified"))).fetchSemanticsNodes().isEmpty() }
+        shot("identity-notice-verified")
+        app.onNodeWithTag("identity-verify").performClick()
+        waitUntil("the second request at jan") { hisVerification.get() is Verification.Requested }
+        runBlocking { jan.acceptVerification() }
+        toTheEmoji()
+        waitUntil("the emoji at jan, again") { hisVerification.get() is Verification.Comparing }
+        app.onNodeWithText(t("They match")).performScrollTo().performClick()
+        waitFor("the wait for him, and the way out of it", hasText(t("Cancel")))
+        runBlocking { jan.confirmVerification() }
+        waitFor("the outcome, again", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+        app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        waitFor("the check again", hasTestTag("room-title") and hasContentDescription(t("Verified")))
+        waitUntil("the notice gone") { app.onAllNodesWithTag("identity-notice").fetchSemanticsNodes().isEmpty() }
         looking.close()
         subscriptions.forEach { it.cancel() }
     }
@@ -439,11 +469,11 @@ class RoomHeadTest : AppTest() {
                     override fun onChange(verification: Verification) = hisVerification.set(verification)
                 },
             ),
-            jan.subscribeRooms(
-                object : RoomListListener {
-                    override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
-                },
-            ),
+        )
+        val watching = jan.subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = hisRooms.set(list.rooms)
+            },
         )
         waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
         val talk = runBlocking { jan.startDirectChat(ida) }
@@ -475,6 +505,7 @@ class RoomHeadTest : AppTest() {
         shot("verify-line-in-conversation")
         waitUntil("the request in jan's list") { hisRooms.get().any { it.id == talk && it.latest?.text == "Verification request" } }
         subscriptions.forEach { it.cancel() }
+        watching.cancel()
     }
 
     /** Signs in over the API as another device of `name`'s: its access token. */

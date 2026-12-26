@@ -170,6 +170,7 @@ final class ShieldTests: RoomTest {
         XCTAssertTrue(showing("jan\(run)'s identity has changed since you verified them.").exists, "who it is about, and that they were verified")
         XCTAssertTrue(showing("Their messages carry a warning until you withdraw the verification or verify them again.").exists, "what to do about it")
         XCTAssertEqual(app.buttons["identity-settle"].label, "Withdraw verification")
+        XCTAssertEqual(app.buttons["identity-verify"].label, "Verify again")
         shot("identity-notice-verified")
 
         // Withdrawn: the notice goes, and Jan is someone to verify again.
@@ -179,8 +180,7 @@ final class ShieldTests: RoomTest {
         touch(element("people-row"), until: element("member jan\(run)"), "the room's people")
         touch(element("member jan\(run)"), until: element("person-name"), "Jan's page")
         XCTAssertTrue(element("person-verify").waitForExistence(timeout: 60), "the offer to verify Jan, again")
-        let marks = element("person-marks")
-        XCTAssertFalse(marks.exists && marks.label.contains("Verified"), "Jan, verified no more")
+        XCTAssertFalse(element("person-verified").exists, "Jan, verified no more")
         _ = timeline
         _ = looking
         watching.cancel()

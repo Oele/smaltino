@@ -68,7 +68,8 @@ final class RoomInfo {
 }
 
 /// What someone is in a room besides a member, in a word; nothing for most.
-func marks(_ member: Member) -> String? {
+/// Verified left out where a mark says that (`trust`).
+func marks(_ member: Member, trust: Bool = true) -> String? {
     let all = [
         member.isOwn ? t("You") : nil,
         { switch member.role {
@@ -78,9 +79,28 @@ func marks(_ member: Member) -> String? {
         case .member: nil
         } }(),
         member.membership == .invited ? t("Invited") : nil,
-        member.verified == true ? t("Verified") : nil,
+        trust && member.verified == true ? t("Verified") : nil,
     ].compactMap { $0 }
     return all.isEmpty ? nil : all.joined(separator: " · ")
+}
+
+/// One of the marks under a room's or a person's name: its drawing close before its words (not a
+/// list's label, whose drawing has a column of its own), read as its words alone.
+struct RoomMark: View {
+    let words: String
+    let symbol: String
+    let id: String
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(words)
+        }
+        .font(.bodySmall)
+        .foregroundStyle(Theme.onSurfaceVariant)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
+    }
 }
 
 /// Goes to another room, whatever is open: the conversation with someone, or the room an
@@ -482,17 +502,8 @@ struct RoomInfoView: View {
         }
     }
 
-    /// One of them: its drawing close before its words (not a list's label, whose drawing has a
-    /// column of its own), read as its words alone.
     private func mark(_ words: String, _ symbol: String, id: String) -> some View {
-        HStack(spacing: Space.xs) {
-            Image(systemName: symbol).accessibilityHidden(true)
-            Text(words)
-        }
-        .font(.bodySmall)
-        .foregroundStyle(Theme.onSurfaceVariant)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(id)
+        RoomMark(words: words, symbol: symbol, id: id)
     }
 
     /// A row of what can be done here, or (with a chevron at its end) the way to a page.

@@ -140,8 +140,8 @@ import net.oele.smaltino.core.Standing
 import net.oele.smaltino.onMain
 import net.oele.smaltino.Language
 
-/** What someone is in a room besides a member, in a word; nothing for most. */
-private fun Member.marks(): String? = listOfNotNull(
+/** What someone is in a room besides a member, in a word; nothing for most. Verified left out where a mark says that ([trust]). */
+private fun Member.marks(trust: Boolean = true): String? = listOfNotNull(
     t("You").takeIf { isOwn },
     when (role) {
         Role.CREATOR -> t("Creator")
@@ -150,7 +150,7 @@ private fun Member.marks(): String? = listOfNotNull(
         Role.MEMBER -> null
     },
     t("Invited").takeIf { membership == Membership.INVITED },
-    t("Verified").takeIf { verified == true },
+    t("Verified").takeIf { trust && verified == true },
 ).joinToString(" · ").ifEmpty { null }
 
 private fun Member.asPerson() = Person(userId, displayName, avatarUrl)
@@ -1178,7 +1178,9 @@ private fun PersonDialog(
                 presenceLine(LocalContext.current, presenceOf(client, member.userId))?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("person-presence"))
                 }
-                member.marks()?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                member.marks(trust = false)?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                // In the mark that the info of a conversation of two has for it.
+                if (member.verified == true) RoomMark(Drawing.Verified, t("Verified"), "person-verified", good = true)
                 if (absent) {
                     Text(
                         notHere(inSpace, banned, stood?.reason),

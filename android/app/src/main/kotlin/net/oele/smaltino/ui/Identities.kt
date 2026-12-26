@@ -148,18 +148,18 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
     val scope = rememberCoroutineScope()
     // (Not where it is the user's own identity that is new: nobody else did anything.)
     val serious = first.wasVerified && !first.ownIsNew
-    val settle = {
+    val onVerifying = LocalPersonWays.current?.onVerifying
+    fun settle(how: suspend () -> Unit) {
         busy = true
         problem = null
         scope.launch {
             try {
-                if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId)
+                how()
             } catch (e: ClientException) {
                 problem = e.message
             }
             busy = false
         }
-        Unit
     }
     // Wrong now where they had been verified; else something to know.
     Banner(
@@ -176,8 +176,27 @@ private fun IdentityChanged(client: Client, first: IdentityChange) {
             else -> t("{name}'s identity has changed.", "name" to name)
         },
         icon = Drawing.Unverified,
-        actions = listOf(
-            BannerAction(if (serious) t("Withdraw verification") else t("OK"), settle, main = true, enabled = !busy, tag = "identity-settle"),
+        actions = listOfNotNull(
+            BannerAction(
+                if (serious) t("Withdraw verification") else t("OK"),
+                { settle { if (first.wasVerified) client.withdrawVerification(first.person.userId) else client.acceptIdentity(first.person.userId) } },
+                main = !first.wasVerified,
+                enabled = !busy,
+                tag = "identity-settle",
+            ),
+            // (What follows is on the account's screen, as from their page; verified, the notice goes.)
+            BannerAction(
+                t("Verify again"),
+                {
+                    settle {
+                        client.requestVerificationOfPerson(first.person.userId)
+                        onVerifying?.invoke()
+                    }
+                },
+                main = true,
+                enabled = !busy,
+                tag = "identity-verify",
+            ).takeIf { first.wasVerified },
         ),
         problem = problem,
     )

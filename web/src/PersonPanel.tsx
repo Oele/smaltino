@@ -6,7 +6,7 @@ import { HeadAction } from "./RoomDetails";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Person, RoomDetails, RoomSummary, Standing, Role } from "./core";
 import { localpart } from "./format";
-import { IconButton } from "./Icon";
+import { Icon, IconButton } from "./Icon";
 import { ConfirmDialog } from "./Dialog";
 import { ListRow } from "./ListRow";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
@@ -211,8 +211,8 @@ export function PersonPanel({
       setProblem(e instanceof Error ? e.message : String(e));
     });
   }
-  // In a few words on one line, as on Android: "You · Admin · Verified".
-  const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined, member?.verified ? t("Verified") : undefined].filter(Boolean);
+  // In a few words on one line, as on Android: "You · Admin".
+  const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined].filter(Boolean);
   const removal = isInvited ? t("Take back invitation") : space ? t("Remove from space") : t("Remove from room");
   const Frame = space ? "section" : "aside";
   return (
@@ -224,6 +224,14 @@ export function PersonPanel({
       {status && <p className="person-status">{status}</p>}
       {presence && <p className="small person-presence">{presence}</p>}
       {marks.length > 0 && <p className="person-marks">{marks.join(" · ")}</p>}
+      {/* Verified, in the mark that the info of a conversation of two has for it. */}
+      {member?.verified && (
+        <p className="room-info-marks">
+          <span className="mark good">
+            <Icon name="verified" /> {t("Verified")}
+          </span>
+        </p>
+      )}
       {details && !member && (
         !banned && found === undefined ? (
           <LoadingInline words={t("Looking them up…")} />

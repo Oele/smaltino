@@ -514,6 +514,15 @@ fun RoomScreen(
                             if (joined) Modifier.besideTheLock().padding(start = Space.xs) else Modifier,
                         ),
                     )
+                    // The other one of a conversation of two is verified: a check after their name.
+                    if (otherVerified(client, room)) {
+                        Icon(
+                            Drawing.Verified.image,
+                            contentDescription = t("Verified"),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = Space.xs).size(16.dp).testTag("name-verified"),
+                        )
+                    }
                 }
                 // "Not encrypted" first, where that is worth a word, as "Not secure"
                 // in an address bar.

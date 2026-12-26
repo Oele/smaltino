@@ -32,6 +32,17 @@ export function verifiedLine(members: Member[]): { text: string; all: boolean } 
   return { text: not === 1 ? t("1 person here is not verified.") : t("{n} people here are not verified.", { n: not }), all: false };
 }
 
+/** Whether the other one of a conversation of two is verified, kept up to date. */
+export function useVerified(client: Client, roomId: string, other: string | undefined): boolean {
+  const [verified, setVerified] = useState(false);
+  useEffect(() => {
+    setVerified(false);
+    if (!other) return;
+    return client.onRoomDetails(roomId, (details) => setVerified(details.members.some((m) => m.user_id === other && m.verified === true)));
+  }, [client, roomId, other]);
+  return verified;
+}
+
 /**
  * The lock and its panel. The panel is a popover (the browser's own: over everything, put
  * away by Escape or a click beside it, and next after the lock to the keyboard), placed under

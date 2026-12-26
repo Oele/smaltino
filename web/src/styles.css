@@ -552,9 +552,11 @@ fieldset.choices { display: grid; min-width: 0; margin: 0; padding: 0; border: 0
   overflow-wrap: anywhere; user-select: all;
 }
 button.link.start { justify-self: start; padding-left: 0; }
-.emoji { display: grid; grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr)); gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
-.emoji li { display: grid; justify-items: center; gap: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
-.emoji .symbol { font-size: 2rem; line-height: 1.2; color: var(--fg); }
+/* (Seven emoji: four and three under them, in the middle, each a quarter of the line; fewer to a
+   line where the name of one is wider than that, on a narrow window or in large text.) */
+.emoji { display: flex; flex-wrap: wrap; justify-content: center; row-gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
+.emoji li { flex: 0 0 25%; min-width: min-content; box-sizing: border-box; display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
+.emoji .symbol { font-size: 2.75rem; line-height: 1.2; color: var(--fg); }
 
 /* People: who was found, and those invited as a room or space is made, are list rows
    (ListRow.tsx, "List rows" below). */
@@ -1089,8 +1091,8 @@ audio.player { width: min(100%, 320px); }
 /* (The "…" after a line that is centred stands past where the line would end, by up to half its
    own width: Chrome centres the line without it. Cut off there, one dot was left of it.) */
 .room-info-head .room-info-topic.folded { margin-inline: -0.75em; padding-inline: 0.75em; }
-.room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
-.room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
+.room-info-marks > .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
+.room-info-marks > .mark .icon { width: 0.875rem; height: 0.875rem; }
 /* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
    it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
@@ -1102,7 +1104,7 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
    on a ground of its own, in the muted words that hold on it. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
-.room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
 /* What is done at once, under the name, as Element X has it: round buttons with their names
    under them, the attach panel's (below), side by side in equal shares of the panel's width, as
    many as there are, centred. Editing and copying the link are at the header's end. */
@@ -2223,6 +2225,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .room-lock:hover::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
 .room-lock:active::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed), transparent); }
 .room-lock:focus-visible::after { outline: 2px solid var(--accent); }
+/* The other one of a conversation of two is verified: a check after their name, 16 across. */
+.name-verified { position: relative; flex: none; display: inline-flex; color: var(--accent); }
+.name-verified .icon { width: 1rem; height: 1rem; }
 .lock-panel {
   --lock-panel-width: min(20rem, calc(100vw - 2 * var(--space-s)));
   position: fixed; inset: auto; box-sizing: border-box; width: var(--lock-panel-width);
@@ -2918,7 +2923,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .room > header .avatar { width: 32px; height: 32px; font-size: 14px; }
 :root[data-large-text] .room > header .room-heading { gap: 8px; }
 :root[data-large-text] .room > header .room-name-line { gap: 4px; }
-:root[data-large-text] .room > header .room-lock .icon { width: 16px; height: 16px; }
+:root[data-large-text] .room > header :is(.room-lock, .name-verified) .icon { width: 16px; height: 16px; }
 :root[data-large-text] .room > header .room-about { display: none; }
 /* (The words of the message box on a line of their own in it, the plus and the emoji under them
    at its foot, at its start and its end: between the two, which grow with the text, the words

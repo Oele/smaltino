@@ -106,8 +106,12 @@ struct PersonPage: View {
                         if let line = presenceLine(presence) {
                             Text(line).font(.bodyMedium).accessibilityIdentifier("person-presence")
                         }
-                        if let marks = marks(member) {
+                        if let marks = marks(member, trust: false) {
                             Text(marks).font(.labelMedium).accessibilityIdentifier("person-marks")
+                        }
+                        // In the mark that the info of a conversation of two has for it.
+                        if member.verified == true {
+                            RoomMark(words: t("Verified"), symbol: "checkmark.shield.fill", id: "person-verified")
                         }
                         if absent {
                             Text(notHere(banned: banned))

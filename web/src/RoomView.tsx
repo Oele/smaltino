@@ -51,7 +51,7 @@ import { PersonPanel } from "./PersonPanel";
 import { PinnedBar, pinsToShow } from "./PinnedBar";
 import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
-import { RoomLock, warnsUnencrypted } from "./RoomLock";
+import { RoomLock, useVerified, warnsUnencrypted } from "./RoomLock";
 import { SearchPanel, type SearchState } from "./SearchPanel";
 import { Gallery, type GalleryItem } from "./Viewer";
 import { PictureRetry } from "./PictureRetry";
@@ -444,8 +444,13 @@ export function RoomView({
   // Their status first, then whether they are online.
   const presence = [statusLine(useStatus(client, other)), presenceLine(usePresence(client, other))].filter(Boolean).join(" · ") || undefined;
   const warns = warnsUnencrypted(room);
+  const verified = useVerified(client, room.id, joined ? other : undefined);
   // The page of the room's info that the lock's panel leads to, rather than the info itself.
   const [infoAt, setInfoAt] = useState<{ page: InfoStart }>();
+  const showInfo = () => {
+    setInfoAt(undefined);
+    setSide(side === "info" ? undefined : "info");
+  };
   // The menu of the bar's buttons, at an accessibility size of text (see the bar).
   const [barMenu, setBarMenu] = useState<MenuPoint>();
   const backToSearch = searching?.opened?.roomId === room.id &&
@@ -495,10 +500,7 @@ export function RoomView({
                       className="title-button"
                       title={t("Show the room info")}
                       aria-expanded={side === "info"}
-                      onClick={() => {
-                        setInfoAt(undefined);
-                        setSide(side === "info" ? undefined : "info");
-                      }}
+                      onClick={showInfo}
                     >
                       {name}
                     </button>
@@ -506,6 +508,12 @@ export function RoomView({
                     name
                   )}
                 </h2>
+                {verified && (
+                  // (Over the name's area, for its tooltip: a click on it is one on the name.)
+                  <span className="name-verified" role="img" aria-label={t("Verified")} title={t("Verified")} onClick={showInfo}>
+                    <Icon name="verified" />
+                  </span>
+                )}
               </div>
               {/* "Not encrypted" first, where that is worth a word, as "Not secure" in an address bar. */}
               {joined && room.is_direct && (presence || warns) && (
@@ -939,10 +947,9 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
   const name = first.person.display_name ?? first.person.user_id;
   // (Not where it is the user's own identity that is new: nobody else did anything.)
   const serious = first.was_verified && !first.own_is_new;
-  const settle = () => {
+  const settle = (done: Promise<void>) => {
     setBusy(true);
     setProblem(undefined);
-    const done = first.was_verified ? client.withdrawVerification(first.person.user_id) : client.acceptIdentity(first.person.user_id);
     done.then(
       () => setBusy(false),
       (e) => {
@@ -973,7 +980,18 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
         }
         icon="unverified"
         className={serious ? "identity-notice serious" : "identity-notice"}
-        actions={[{ label: serious ? t("Withdraw verification") : t("OK"), main: true, disabled: busy, onClick: settle }]}
+        actions={[
+          {
+            label: serious ? t("Withdraw verification") : t("OK"),
+            main: !first.was_verified,
+            disabled: busy,
+            onClick: () => settle(first.was_verified ? client.withdrawVerification(first.person.user_id) : client.acceptIdentity(first.person.user_id)),
+          },
+          // (What follows is in a dialog of its own, as from their page; verified, the notice goes.)
+          ...(first.was_verified
+            ? [{ label: t("Verify again"), main: true, disabled: busy, onClick: () => settle(client.requestVerificationOfPerson(first.person.user_id)) }]
+            : []),
+        ]}
         problem={problem}
       />
     </Unfold>
