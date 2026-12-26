@@ -9,7 +9,8 @@ struct PictureBeside: View {
     let picture: SmallPicture
     @Environment(\.roomIsPublic) private var roomIsPublic
     @State private var image: UIImage?
-    @State private var failed = false
+    /// The one that could not be had.
+    @State private var failed: String?
 
     /// How large it is on every side.
     private static let side: CGFloat = 40
@@ -19,7 +20,7 @@ struct PictureBeside: View {
     }
 
     var body: some View {
-        if !waits, !failed {
+        if !waits, failed != picture.shown {
             Group {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
@@ -37,7 +38,7 @@ struct PictureBeside: View {
                 let came = drawing ? await session.drawing(picture.shown, side: Svg.smallSide) : await session.picture(picture.shown)
                 guard !Task.isCancelled else { return }
                 image = came
-                failed = came == nil
+                if came == nil { failed = picture.shown }
             }
         }
     }
