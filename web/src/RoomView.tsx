@@ -3512,8 +3512,9 @@ const EventRow = memo(function EventRow({
     item.timestamp - previous.timestamp < 5 * 60 * 1000;
   const { text, quiet } = messageText(item.body);
   // What can be copied: the words, not what stands in for a message that is not there
-  // (deleted, not decrypted, unknown), and each web address in them, as on Android.
-  const copyable = quiet ? "" : text;
+  // (deleted, not decrypted, unknown), and each web address in them, as on Android. What they
+  // hide (`links` is there then) with the marks that say so, not in the clear or not at all.
+  const copyable = quiet ? "" : ((item.links && item.typed) ?? text);
   // Of what its writer hid, only what the reader has opened (`linksInSight`).
   const formatting = "html" in item.body ? item.body.html : null;
   const inSight = linksInSight(item.links, opened, formatting);
@@ -6031,6 +6032,7 @@ function Composer({
                   ["italic", t("Italic")],
                   ["underline", t("Underline")],
                   ["strike", t("Strikethrough")],
+                  ["spoiler", t("Spoiler")],
                   ["code", t("Code")],
                   ["link", t("Link")],
                   ["quote", t("Quote")],
@@ -6040,7 +6042,7 @@ function Composer({
               ).map(([mark, label]) => (
                 <IconButton
                   key={mark}
-                  icon={mark}
+                  icon={mark === "spoiler" ? "eye-off" : mark}
                   label={label}
                   // (The box keeps what is selected while the mark is chosen.)
                   onMouseDown={(e) => e.preventDefault()}
