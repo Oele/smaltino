@@ -33,7 +33,7 @@ pub struct MarkedText {
 /// whole block of code. With nothing selected, marks to write between.
 pub fn hide_selected(text: &str, start: u32, end: u32) -> MarkedText {
     let (start, end) = (start.min(end), start.max(end));
-    let chosen = trimmed(text, place(text, start)..place(text, end));
+    let chosen = said_in(text, place(text, start)..place(text, end));
     let (text, chosen) = hidden_or_not(text, chosen);
     let units = |to: usize| u32::try_from(text[..to].encode_utf16().count()).unwrap_or(u32::MAX);
     MarkedText {
@@ -55,35 +55,11 @@ fn hidden_or_not(text: &str, mut chosen: Range<usize>) -> (String, Range<usize>)
             return (text, at..at);
         }
     }
-    // What is hidden of it already, with its marks.
-    let (mut parts, mut marks) = (Vec::new(), Vec::new());
-    if let Some(hiding) = hiding(text, false).filter(|hiding| !hiding.open_ended) {
-        (parts, marks) = (hiding.parts, hiding.marks);
-    }
-    parts.retain(|part| {
-        let within = part.start < chosen.start && chosen.end < part.end;
-        within || (part.start < chosen.end && chosen.start < part.end)
-    });
-    if let (Some(first), Some(last)) = (parts.first(), parts.last()) {
-        let whole = chosen.start.min(first.start)..chosen.end.max(last.end);
-        let all_hidden = is_all_in(text, &chosen, &parts);
-        marks.retain(|mark| whole.start <= mark.start && mark.end <= whole.end);
-        // (A mark on a line of its own ends a table or a paragraph. Without it, what follows
-        // would be of that: an empty line stays then.)
-        let same = uncovered(text);
-        let (shown, whole) = Some(without(text, &marks, &whole, false))
-            .filter(|(text, _)| uncovered(text) == same)
-            .unwrap_or_else(|| without(text, &marks, &whole, true));
-        let mut whole = trimmed(&shown, whole);
-        while let Some(last) = shown[whole.clone()].rfind('\n')
-            && is_empty_line(&shown[whole.start + last..whole.end])
-        {
-            whole.end = whole.start + last;
+    if let Some(shown) = without_marks_in(text, &chosen) {
+        if shown.all_hidden {
+            return (shown.text, shown.at);
         }
-        if all_hidden {
-            return (shown, whole);
-        }
-        return hidden(&shown, whole).unwrap_or_else(|| (text.to_owned(), chosen));
+        return hidden(&shown.text, shown.at).unwrap_or_else(|| (text.to_owned(), chosen));
     }
     if chosen.is_empty() && !is_in_a_word(text, chosen.start) {
         if let Some(marks) = marks_to_write_between(text, chosen.start) {
@@ -100,6 +76,40 @@ fn hidden_or_not(text: &str, mut chosen: Range<usize>) -> (String, Range<usize>)
     }
     // (Marks that hide nothing would only say that they do.)
     hidden(text, chosen.clone()).unwrap_or_else(|| (text.to_owned(), chosen))
+}
+
+/// The words of the box without marks that were there.
+struct Shown {
+    text: String,
+    /// What was asked about, and all that was hidden of it and right beside it.
+    at: Range<usize>,
+    /// Whether all that was asked about was hidden.
+    all_hidden: bool,
+}
+
+/// `text` without the marks that hide any of what is `chosen`; `None` where nothing of it is
+/// hidden.
+fn without_marks_in(text: &str, chosen: &Range<usize>) -> Option<Shown> {
+    let hiding = hiding(text, false).filter(|hiding| !hiding.open_ended)?;
+    let mut parts = hiding.parts;
+    parts.retain(|part| {
+        let within = part.start < chosen.start && chosen.end < part.end;
+        within || (part.start < chosen.end && chosen.start < part.end)
+    });
+    let whole = chosen.start.min(parts.first()?.start)..chosen.end.max(parts.last()?.end);
+    let mut marks = hiding.marks;
+    marks.retain(|mark| whole.start <= mark.start && mark.end <= whole.end);
+    // (A mark on a line of its own ends a table or a paragraph. Without it, what follows would
+    // be of that: an empty line stays then.)
+    let same = uncovered(text);
+    let (shown, whole) = Some(without(text, &marks, &whole, false))
+        .filter(|(text, _)| uncovered(text) == same)
+        .unwrap_or_else(|| without(text, &marks, &whole, true));
+    Some(Shown {
+        at: said_in(&shown, whole),
+        text: shown,
+        all_hidden: is_all_in(text, chosen, &parts),
+    })
 }
 
 /// `text` with `chosen` hidden, in the first way that hides it and leaves the message what it is
@@ -126,7 +136,6 @@ fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
         .map(|(first, last)| whole_lines(text, &trimmed(text, first.start..last.end)));
 
     let one = std::slice::from_ref(&chosen);
-    let whole = trimmed(text, 0..text.len());
     let mut ways: Vec<(String, Range<usize>)> = Vec::new();
     if lines == chosen && text[chosen.clone()].contains('\n') {
         ways.push(around_it(text, one, "||\n", "\n||"));
@@ -135,45 +144,42 @@ fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
         ways.push(around_it(text, pieces, MARK, MARK));
         ways.push(around_it(text, pieces, OPENS, CLOSES));
     }
-    let of_lines = [Some(lines), blocks, Some(whole.clone())];
-    for lines in of_lines.into_iter().flatten() {
-        ways.push(around_it(text, &[lines], "||\n", "\n||"));
+    // More than was selected: all with one pair of marks, or around those that are in it, which
+    // words may need (`は||_a_||で`). Where a block of code is not ended yet, it is ended too.
+    let in_all = trimmed(text, 0..text.len());
+    for (lines, ends) in [
+        (Some(lines), None),
+        (blocks, None),
+        (Some(in_all.clone()), None),
+        (Some(in_all.clone()), Some("```")),
+        (Some(in_all), Some("~~~")),
+    ] {
+        let Some(lines) = lines else { continue };
+        let fence = ends.map_or_else(String::new, |fence| {
+            let long = longest_row(text, &fence[..1]).div_ceil(fence.len());
+            format!("\n{}", fence.repeat(long.max(1)))
+        });
+        let closes = format!("{fence}\n||");
+        if let Some(shown) = without_marks_in(text, &lines) {
+            let lines = whole_lines(&shown.text, &shown.at);
+            ways.push(around_it(&shown.text, &[lines], "||\n", &closes));
+        }
+        ways.push(around_it(text, &[lines], "||\n", &closes));
     }
-    // (Where a block of code is not ended yet, it is ended too.)
-    let fences = ["```", "~~~"].map(|fence| {
-        let long = fence.repeat(longest_row(text, &fence[..1]).div_ceil(fence.len()).max(1));
-        around_it(
-            text,
-            std::slice::from_ref(&whole),
-            "||\n",
-            &format!("\n{long}\n||"),
-        )
-    });
-    ways.extend(fences);
 
     let (before, same) = (html_of(text), uncovered(text));
-    let mut best: Option<(u8, (String, Range<usize>))> = None;
+    let mut other = None;
     for way in ways {
-        if !hides(&way.0, &way.1) {
+        // (It says the same words, and nothing that was hidden is shown by it.)
+        if !hides(&way.0, &way.1) || !hides_as_much(&before, &html_of(&way.0)) {
             continue;
         }
-        // (Nothing that was hidden may be shown by it, and it says the same.)
-        let likeness = match (
-            hides_as_much(&before, &html_of(&way.0)),
-            uncovered(&way.0) == same,
-        ) {
-            (true, true) => 2,
-            (true, false) => 1,
-            _ => 0,
-        };
-        if best.as_ref().is_none_or(|(other, _)| likeness > *other) {
-            best = Some((likeness, way));
+        if uncovered(&way.0) == same {
+            return Some(way);
         }
-        if likeness == 2 {
-            break;
-        }
+        other = other.or(Some(way));
     }
-    best.map(|(_, way)| way)
+    other
 }
 
 /// The HTML of a message `text`, as it is once it was made safe: with a value for the attribute
@@ -380,6 +386,18 @@ fn whole_lines(text: &str, chosen: &Range<usize>) -> Range<usize> {
         .find('\n')
         .map_or(text.len(), |at| chosen.end + at);
     start..end
+}
+
+/// `at` without the white space at both ends of it, and without lines at its end that say
+/// nothing.
+fn said_in(text: &str, at: Range<usize>) -> Range<usize> {
+    let mut at = trimmed(text, at);
+    while let Some(last) = text[at.clone()].rfind('\n')
+        && is_empty_line(&text[at.start + last..at.end])
+    {
+        at.end = at.start + last;
+    }
+    at
 }
 
 /// `at` without the white space at both ends of it.
