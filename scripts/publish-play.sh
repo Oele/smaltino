@@ -83,6 +83,11 @@ sync "$aab"
 signer=$("$JAVA_HOME/bin/keytool" -printcert -jarfile "$aab" | sed -n 's/^Owner: //p' | head -1)
 [ "$signer" = "CN=smalt, O=Oele" ] || { echo "publish-play: signed by '$signer', not by smaltino's key" >&2; exit 1; }
 
+# With the mapping file in it, by which Play Console reads the stack traces it shows (R8 made
+# the build small and renamed things; the Android Gradle plugin puts the file in the bundle).
+unzip -l "$aab" | grep -F BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map > /dev/null \
+    || { echo "publish-play: R8's mapping file is not in the bundle" >&2; exit 1; }
+
 mkdir -p .lab/android
 cp "$aab" ".lab/android/smaltino-$name-play.aab"
 python3 scripts/play-upload.py ".lab/android/smaltino-$name-play.aab" --version-code "$code" \

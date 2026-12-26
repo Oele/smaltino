@@ -52,6 +52,61 @@ GitHub script therefore refuses such an APK, unless it is told
 
 `scripts/test-publish-android.py` tries both scripts with stand-ins for all they call.
 
+## Made small by R8
+
+A released build, the site's as Google Play's, goes through R8 (`isMinifyEnabled` and
+`isShrinkResources` in `android/app/build.gradle.kts`). R8 follows what the code uses from the
+places Android starts it at, and leaves out the rest. What is used by name only it cannot see:
+
+- **Rules** say what stays all the same. Most come with the libraries. Ours are in
+  `android/app/minify.pro`, each with its reason: JNA and what the core's bindings hand
+  through it, and the Kotlin half of the certificate check.
+- **A look at the end of every such build** (`scripts/check-minified.py`, run by Gradle for the
+  APK and for the bundle). It reads out of the native libraries in the package which classes,
+  fields and methods they look up, and out of the bindings what JNA goes over, and fails the
+  build, naming each, where one is gone or renamed. Nothing is listed by hand, so it holds for
+  a new version of a library as well.
+- **The tests against such a build**: `scripts/build-android.sh --minified`, then
+  `scripts/test-android.sh --minified`. That is the build type `minified`: the release build,
+  signed with the debug key, with one thing more. The tests are an APK of their own that uses
+  classes of the app and of the libraries in it, some of which no line of the app uses; what
+  they use is read out of them and kept (`KeptForTests` in the build file; the list is in
+  `android/app/build/intermediates/kept-for-tests`). So these tests cannot say of a class that
+  only they use whether the published build has it.
+
+### Reading a stack trace
+
+In a stack trace from a released build some names and lines are R8's. The mapping file that R8
+wrote with that very build turns them back. It is made once, with the build, and cannot be made
+again later:
+
+- of the site's build, `scripts/publish-android.sh` keeps it beside the APK, as
+  `.lab/android/smaltino-NAME-mapping.txt.gz`. It is not published and not in the repository;
+- of Google Play's, it is inside the bundle (`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`),
+  and `scripts/publish-play.sh` refuses a bundle without it. Play Console reads it from there
+  and shows stack traces as they were written. The bundle itself is kept in `.lab/android` too.
+
+```sh
+zcat .lab/android/smaltino-NAME-mapping.txt.gz > mapping.txt
+$ANDROID_HOME/cmdline-tools/latest/bin/retrace mapping.txt trace.txt
+```
+
+## The core, built for size
+
+The core is four fifths of the app. `scripts/build-android.sh` (and `scripts/build-ios.sh --release`)
+build it with the profile `mobile` (`Cargo.toml`): optimised for size, and linked as a whole, so
+that what nothing calls is left out across all crates. Measured on 25 December 2026, for arm64 and
+stripped as it is in the app:
+
+| How the core is built | Size |
+| --- | --- |
+| `release`, as before | 95.5 MB |
+| speed (`3`), linked thinly as a whole | 69.2 MB |
+| `2`, linked as a whole | 67.0 MB |
+| **`mobile`**: size (`s`), linked as a whole | **46.0 MB** |
+
+The push gateway and the tools keep `release`.
+
 ## What an installed copy asks
 
 `Updater.kt` says when, `UpdateSources.kt` whom.
