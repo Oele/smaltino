@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-26: a message whose HTML is too deep or too large to be read is
+// taken without it. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 //! Timeline item content bits for `m.room.message` events.
 
@@ -33,7 +36,7 @@ use ruma::{
 };
 use tracing::{error, trace};
 
-use crate::DEFAULT_SANITIZER_MODE;
+use crate::{DEFAULT_SANITIZER_MODE, html_bounds::drop_unbounded};
 
 /// An `m.room.message` event or extensible event, including edits.
 #[derive(Clone)]
@@ -51,6 +54,7 @@ impl Message {
         edit: Option<RoomMessageEventContentWithoutRelation>,
         remove_reply_fallback: RemoveReplyFallback,
     ) -> Self {
+        drop_unbounded(&mut msgtype);
         msgtype.sanitize(DEFAULT_SANITIZER_MODE, remove_reply_fallback);
 
         let mut ret = Self { msgtype, edited: false, mentions };
@@ -66,6 +70,7 @@ impl Message {
     pub(crate) fn apply_edit(&mut self, mut new_content: RoomMessageEventContentWithoutRelation) {
         trace!("applying edit to a Message");
         // Edit's content is never supposed to contain the reply fallback.
+        drop_unbounded(&mut new_content.msgtype);
         new_content.msgtype.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::No);
         self.msgtype = new_content.msgtype;
         self.mentions = new_content.mentions;
