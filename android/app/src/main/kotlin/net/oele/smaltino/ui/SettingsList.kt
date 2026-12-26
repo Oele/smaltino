@@ -150,6 +150,8 @@ internal fun SettingsList(
                             else -> null
                         },
                         density = RowDensity.OneLine,
+                        // (How it stands in full: "Zoals het apparaat is ingesteld".)
+                        wrap = true,
                         leading = Leading.Icon(page.drawing),
                         trailing = Trailing.Chevron(),
                         selected = here == page,
