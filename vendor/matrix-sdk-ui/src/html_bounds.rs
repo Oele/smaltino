@@ -32,7 +32,7 @@ const STEP: usize = 256;
 
 /// Takes the formatting off a message whose HTML is not [`bounded`]: its plain
 /// text remains. To be called before the message is sanitized.
-pub(crate) fn drop_unbounded(message: &mut MessageType) {
+pub fn drop_unbounded(message: &mut MessageType) {
     let formatted = match message {
         MessageType::Emote(content) => &mut content.formatted,
         MessageType::Notice(content) => &mut content.formatted,
