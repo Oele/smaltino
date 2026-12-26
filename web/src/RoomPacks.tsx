@@ -6,9 +6,9 @@ import { EmptyState } from "./EmptyState";
 import { ErrorText, errorWords } from "./ErrorText";
 import { ListRow } from "./ListRow";
 import { LoadingRows } from "./Loading";
-import { readFile } from "./media";
 import { PackDialog, PackFace, packUses } from "./PackDialog";
 import { Sticker } from "./PackPicture";
+import { putPictures } from "./packPictures";
 import { SavePack } from "./SavePack";
 import { SectionHeader } from "./SectionHeader";
 
@@ -102,15 +102,7 @@ export function PacksPage({ client, roomId, space = false, onShare }: { client: 
     }
   }
   const add = (key: string, files: File[]) =>
-    change(key, async () => {
-      for (const file of files) {
-        const read = await readFile(file);
-        if (!read.mime.startsWith("image/")) throw new Error(t("{name} is not a picture.", { name: file.name }));
-        // Named after the file, without what follows its last dot.
-        const name = file.name.replace(/\.[^.]*$/, "") || file.name;
-        await client.fillPack(roomId, key, { name, mime: read.mime, bytes: read.bytes, width: read.width, height: read.height });
-      }
-    });
+    change(key, async () => setChangeProblem(await putPictures(files, (picture) => client.fillPack(roomId, key, picture))));
   return (
     <>
       {problem && <ErrorText text={problem} onRetry={again} />}

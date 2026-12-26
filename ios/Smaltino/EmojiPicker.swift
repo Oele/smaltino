@@ -629,7 +629,7 @@ struct AddEmoji: View {
     /// The emoji of a Mastodon server are being looked through.
     @State private var asking = false
     @State private var chosen: [PhotosPickerItem] = []
-    @State private var picture: Attachment?
+    @State private var picture: EmojiFile?
     @State private var name = ""
     @State private var mine = true
     @State private var usage = PackUse.emoji
@@ -644,7 +644,7 @@ struct AddEmoji: View {
         NavigationStack {
             Form {
                 Section {
-                    Button(picture?.filename ?? t("Picture")) { choosing = true }
+                    Button(picture?.name ?? t("Picture")) { choosing = true }
                         .accessibilityHint(packPictureNotice)
                         .accessibilityIdentifier("emoji-picture-pick")
                     TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
@@ -798,15 +798,11 @@ struct AddEmoji: View {
             chosen = []
             problem = nil
             Task {
-                guard let read = await readPicked(item) else {
+                guard let read = await readForPack(item) else {
                     problem = t("That picture could not be read.")
                     return
                 }
-                guard read.attachment.mime.hasPrefix("image/") else {
-                    problem = t("{name} is not a picture.", ["name": read.attachment.filename])
-                    return
-                }
-                picture = read.attachment
+                picture = read
             }
         }
         .task {
@@ -891,14 +887,10 @@ struct AddEmoji: View {
         Task {
             do {
                 if !mine, let key = permissions?.packKey {
-                    _ = try await session.client.addToPack(roomId: roomId, key: key, name: written, mime: shown.mime, bytes: shown.bytes,
-                                                           width: shown.width, height: shown.height, usage: usage)
+                    _ = try await session.client.addToPack(roomId: roomId, key: key, name: written, bytes: shown.bytes, usage: usage)
                 } else {
-                    let url = try await session.client.uploadForPack(mime: shown.mime, bytes: shown.bytes)
-                    try await session.client.putInOwnPack(
-                        images: [PackImage(name: written, url: url, body: written, mime: shown.mime, width: shown.width,
-                                           height: shown.height, size: UInt64(shown.bytes.count))],
-                        attribution: nil, usage: usage)
+                    let image = try await session.client.uploadForPack(name: written, bytes: shown.bytes)
+                    try await session.client.putInOwnPack(images: [image], attribution: nil, usage: usage)
                 }
                 dismiss()
             } catch {

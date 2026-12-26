@@ -178,21 +178,17 @@ fun Picker(
         val pack = addingTo ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         change {
+            // One's own pack is changed as a whole: the pictures first, then all at once.
             val own = mutableListOf<PackImage>()
-            for (uri in uris) {
-                val read = readPicked(context, uri)
-                require(read.mime.startsWith("image/")) { t("{name} is not a picture.", "name" to read.filename) }
-                // Named after the file, without what follows its last dot.
-                val name = read.filename.substringBeforeLast('.').ifEmpty { read.filename }
+            val said = putPictures(context, uris) {
                 if (pack.roomId != null) {
-                    client.addToPack(roomId, pack.key, name, read.mime, read.bytes, read.width, read.height, PackUse.BOTH)
+                    client.addToPack(roomId, pack.key, it.name, it.bytes, PackUse.BOTH)
                 } else {
-                    // One's own pack is changed as a whole: the pictures first, then all at once.
-                    val url = client.uploadForPack(read.mime, read.bytes)
-                    own += PackImage(name, url, name, read.mime, read.width, read.height, read.bytes.size.toULong())
+                    own += client.uploadForPack(it.name, it.bytes)
                 }
             }
             if (own.isNotEmpty()) client.putInOwnPack(own, null, PackUse.BOTH)
+            problem = said
         }
     }
     // The stickers that come with the app, put into one's own pack: read from what the
@@ -203,7 +199,6 @@ fun Picker(
             val listed = withContext(Dispatchers.IO) {
                 JSONObject(context.assets.open("stickers/openmoji/index.json").use { it.readBytes().decodeToString() })
             }
-            val size = listed.getInt("size").toUInt()
             val all = listed.getJSONArray("images")
             val images = mutableListOf<PackImage>()
             for (n in 0 until all.length()) {
@@ -212,8 +207,7 @@ fun Picker(
                 val bytes = withContext(Dispatchers.IO) {
                     context.assets.open("stickers/openmoji/" + image.getString("file")).use { it.readBytes() }
                 }
-                val url = client.uploadForPack("image/png", bytes)
-                images += PackImage(image.getString("name"), url, image.getString("body"), "image/png", size, size, bytes.size.toULong())
+                images += client.uploadForPack(image.getString("name"), bytes).copy(body = image.getString("body"))
             }
             client.putInOwnPack(images, listed.getString("attribution"), PackUse.BOTH)
         } finally {

@@ -563,7 +563,7 @@ class RoomHeadTest : AppTest() {
         val jon = peer("jon$run", "jon-secret-1")
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
         val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val url = runBlocking { jon.uploadForPack("image/png", png) }
+        val url = runBlocking { jon.uploadForPack("picture", png).url }
         val room = runBlocking { jon.createRoom("Glaze packs", listOf(ida), false, null) }
         val bare = runBlocking { jon.createRoom("Bare", listOf(ida), false, null) }
         val info = JSONObject().put("mimetype", "image/png").put("w", 96).put("h", 96)

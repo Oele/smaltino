@@ -224,7 +224,7 @@ class ThemesTest : AppTest() {
         // voice message and a picture.
         say(link("example.org/firing", "https://example.org/firing", "The celadon firing log: "))
         say(naming(link("example.org/glaze", "https://example.org/glaze")))
-        val sound = runBlocking { bo.uploadForPack("audio/ogg", "not a sound".toByteArray()) }
+        val sound = JSONObject(send("POST", "/_matrix/media/v3/upload", "not a sound", boToken)).getString("content_uri")
         say(
             naming(
                 JSONObject().put("msgtype", "m.audio").put("body", "Voice message.ogg").put("url", sound)
@@ -235,7 +235,7 @@ class ThemesTest : AppTest() {
         )
         val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.rgb(230, 120, 20)) }
         val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val picture = runBlocking { bo.uploadForPack("image/png", png) }
+        val picture = runBlocking { bo.uploadForPack("picture", png).url }
         say(
             naming(
                 JSONObject().put("msgtype", "m.image").put("body", "glaze.png").put("url", picture)

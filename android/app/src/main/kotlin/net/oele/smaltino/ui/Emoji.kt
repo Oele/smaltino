@@ -71,7 +71,7 @@ import net.oele.smaltino.core.EmojiPermissions
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.PackUse
-import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EmojiFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -658,7 +658,7 @@ internal fun AddEmoji(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var picture by remember { mutableStateOf<Attachment?>(null) }
+    var picture by remember { mutableStateOf<EmojiFile?>(null) }
     var name by remember { mutableStateOf("") }
     var mine by remember { mutableStateOf(true) }
     var usage by remember { mutableStateOf(PackUse.EMOJI) }
@@ -680,13 +680,9 @@ internal fun AddEmoji(
         problem = null
         scope.launch {
             try {
-                val read = readPicked(context, uri)
-                if (!read.mime.startsWith("image/")) {
-                    problem = t("{name} is not a picture.", "name" to read.filename)
-                    return@launch
-                }
+                val read = readForPack(context, uri)
                 picture = read
-                if (name.isEmpty()) name = emojiName(read.filename.substringBeforeLast('.'))
+                if (name.isEmpty()) name = emojiName(read.name.substringBeforeLast('.'))
             } catch (_: java.io.IOException) {
                 problem = t("That picture could not be read.")
             }
@@ -726,14 +722,9 @@ internal fun AddEmoji(
         scope.launch {
             try {
                 if (!mine && packKey != null) {
-                    client.addToPack(roomId, packKey, written, shown.mime, shown.bytes, shown.width, shown.height, usage)
+                    client.addToPack(roomId, packKey, written, shown.bytes, usage)
                 } else {
-                    val url = client.uploadForPack(shown.mime, shown.bytes)
-                    client.putInOwnPack(
-                        listOf(PackImage(written, url, written, shown.mime, shown.width, shown.height, shown.bytes.size.toULong())),
-                        null,
-                        usage,
-                    )
+                    client.putInOwnPack(listOf(client.uploadForPack(written, shown.bytes)), null, usage)
                 }
                 backOnMain { onAdded() }
             } catch (e: ClientException) {
@@ -752,7 +743,7 @@ internal fun AddEmoji(
                 PackPictureNotice()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
-                        Text(picture?.filename ?: t("Picture"))
+                        Text(picture?.name ?: t("Picture"))
                     }
                     if (permissions?.mayImport == true) {
                         OutlinedButton(
