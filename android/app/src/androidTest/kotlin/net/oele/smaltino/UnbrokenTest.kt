@@ -28,7 +28,8 @@ class UnbrokenTest {
                 delay(200)
                 sent.incrementAndGet()
             }
-            // (LiveKit's own, by its compiled name: to Kotlin it is internal there.)
+            // (LiveKit's own, by its compiled name: to Kotlin it is internal there. Kept under it
+            // in the small build that is tested: KeptForTests in app/build.gradle.kts.)
             @Suppress("UNCHECKED_CAST")
             val offer = Class.forName("io.livekit.android.util.CoroutineUtilKt")
                 .getMethod("debounce", Long::class.javaPrimitiveType, CoroutineScope::class.java, Function2::class.java)

@@ -221,7 +221,9 @@ abstract class KeptForTests : DefaultTask() {
         val rule = Regex("^-keep ", RegexOption.MULTILINE)
         rules.get().asFile.writeText(
             "# What the tests use of the app (KeptForTests in build.gradle.kts): for the build type `minified` alone.\n" +
-                kept.replace(rule, "-keep,allowaccessmodification "),
+                kept.replace(rule, "-keep,allowaccessmodification ") +
+                "# And what a test finds by its name (UnbrokenTest).\n" +
+                "-keep class io.livekit.android.util.CoroutineUtilKt { *** debounce(...); }\n",
         )
     }
 }
