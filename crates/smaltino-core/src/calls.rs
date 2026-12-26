@@ -28,9 +28,9 @@ use vermiculatum_matrix_sdk::SfuAccess;
 use crate::{
     App, Callback, Error, Result, Subscription,
     call_away::{CallAway, Waiting},
-    gestures::{self, Gestures, Heard, Wanted},
+    gestures::{self, Gestures, Wanted},
     late_keys::OfACall,
-    redactions::Named,
+    read_late,
     ring_again::RingAgain,
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
@@ -500,16 +500,24 @@ impl App {
             .event_handler_drop_guard(room.add_event_handler({
                 let (hear, room) = (hear.clone(), room.clone());
                 move |raw: Raw<AnySyncTimelineEvent>| {
-                    if let Some(heard) = raw
-                        .deserialize_as_unchecked()
-                        .ok()
-                        .and_then(|event| Heard::read(&event, Named::of(&room)))
-                    {
+                    if let Some(heard) = gestures::heard(&raw, &room) {
                         let _ = hear.send(heard);
                     }
                     async {}
                 }
             }));
+        // (An emoji is encrypted as a message is, and can be the first its sender writes in the
+        // room: it is read when the key to it has come.)
+        let hearing_late = Subscription::spawn(read_late::each(room.client(), {
+            let (hear, room_id) = (hear.clone(), room.room_id().to_owned());
+            move |raw, room| {
+                if room.room_id() == room_id
+                    && let Some(heard) = gestures::heard(raw, room)
+                {
+                    let _ = hear.send(heard);
+                }
+            }
+        }));
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.hold(room.room_id()).await;
@@ -533,7 +541,7 @@ impl App {
         let running = Subscription::spawn(async move {
             // For as long as the call goes on here.
             let _in_full = in_full;
-            let _hearing = hearing;
+            let _hearing = (hearing, hearing_late);
             let mut seen = Seen::default();
             // The list of who is in it as the apps are to be told, while it settles.
             let mut held: Option<Held> = None;

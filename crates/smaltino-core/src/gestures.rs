@@ -20,7 +20,8 @@ use matrix_sdk::{
     room::{IncludeRelations, RelationsOptions},
     ruma::{
         EventId, OwnedEventId,
-        events::{TimelineEventType, relation::RelationType},
+        events::{AnySyncTimelineEvent, TimelineEventType, relation::RelationType},
+        serde::Raw,
         time::Instant,
         uint,
     },
@@ -127,6 +128,12 @@ impl Heard {
             _ => None,
         }
     }
+}
+
+/// What an event of `room` says, if it is one of these.
+pub(crate) fn heard(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> Option<Heard> {
+    let event = raw.deserialize_as_unchecked().ok()?;
+    Heard::read(&event, Named::of(room))
 }
 
 /// Whether the key of a reaction is the hand, with or without the sign that it is to be drawn
