@@ -21059,6 +21059,9 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   const idRow = await measured(panel.getByRole("button", { name: /^Room ID/ }));
   near(idRow.at, edge, "the room's ID's drawing");
   near(idRow.words, edge + 24 + 16, "the room's ID's words");
+  // The ID breaks anywhere, so its first line is as wide as the row lets it be.
+  const [idFirst, idWhole] = await panel.locator(".room-id").evaluate((id) => [id.getClientRects()[0].width, id.parentElement!.getBoundingClientRect().width]);
+  expect(idFirst, "the first line of the room's ID").toBeGreaterThan(idWhole * 0.85);
   // How much is heard: under a header in line with the drawings, as in the room's menu, the
   // one that holds in the primary; and so is the header over the room's ID.
   const hearingHeader = panel.locator(".room-info-rows > .section-header").filter({ hasText: "Notifications" });

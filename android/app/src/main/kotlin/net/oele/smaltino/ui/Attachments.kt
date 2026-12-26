@@ -1439,8 +1439,11 @@ private fun VideoViewer(
                         player.setMediaController(null)
                         player.stopPlayback()
                     },
+                    // (The player fits the video in what it is given. Left as small as a small
+                    // video is, its controls, as wide as it, had no room for their slider.)
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .fillMaxSize()
                         .semantics { contentDescription = if (playing) t("{name}, playing", "name" to name) else t("{name}, loading", "name" to name) },
                 )
             }
