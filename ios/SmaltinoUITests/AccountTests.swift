@@ -560,6 +560,12 @@ extension AppTest {
         }
         guard let page else { return }
         let row = element("settings-\(page)")
+        // (Who is signed in stands first: a list that was drawn up is drawn down again to it.)
+        let window = app.windows.firstMatch
+        for _ in 0..<12 where page == "account" && !(row.exists && row.isHittable) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68)))
+        }
         reach(row, "the subject \(page)")
         tap(row, until: element("settings-page-\(page)"), "the settings' page \(page)")
         // (Its way in come to rest: a touch while it moves is lost.)
