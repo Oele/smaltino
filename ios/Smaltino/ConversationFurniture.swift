@@ -272,12 +272,13 @@ struct ConversationFurniture: ViewModifier {
     private func messages(_ content: Content) -> some View {
         VStack(spacing: 0) {
             if !looking {
-                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: leftAt, around: around,
+                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: $leftAt, around: around,
                             fullWidth: size.isAccessibilitySize, go: toUnread)
                     .zIndex(1)
             }
             content
                 .modifier(ScrollWatched(furniture: furniture, conversation: conversation))
+                .modifier(SeesWhatComes(furniture: furniture, conversation: conversation, around: around))
                 .environment(furniture)
                 .environment(conversation)
                 .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
@@ -438,8 +439,12 @@ struct ConversationFurniture: ViewModifier {
 private struct UnreadAbove: View {
     let conversation: Conversation
     let furniture: Furniture
-    /// Where the reader left the room the last time, by event ID; it need not be loaded.
-    let leftAt: String?
+    /// Where the reader left the room the last time, by event ID; it need not be loaded. It moves
+    /// with what they see come in (`SeesWhatComes`), which the core does not say here: where it is
+    /// not among the messages at hand, the core is asked for it once more.
+    @Binding var leftAt: String?
+    /// The place the core said once more then: it lies further back than what is loaded.
+    @State private var far: String?
     /// Whether this is a part of the room around an older message.
     let around: Bool
     /// At accessibility sizes the button takes the full width of the conversation.
@@ -451,9 +456,13 @@ private struct UnreadAbove: View {
     /// loaded: the core puts no line then, and all the more reason for the button. (As on
     /// Android, which looks for it among the events that are not drawn too; those are
     /// gone from here, but where one of them is the place, the core's line stands after it.)
-    private var notLoaded: Bool {
-        guard let leftAt, !around, !conversation.isEmpty, conversation.newLine == nil else { return false }
-        return !conversation.items.contains { $0.message?.eventId == leftAt }
+    private var notLoaded: Bool { lost != nil && lost == far }
+
+    /// The place the reader left at, where it is not among the messages at hand.
+    private var lost: String? {
+        guard let leftAt, !around, !conversation.isEmpty, conversation.newLine == nil,
+              !conversation.items.contains(where: { $0.message?.eventId == leftAt }) else { return nil }
+        return leftAt
     }
 
     /// Whether the line above what is new lies further up than what is on screen (where
@@ -503,6 +512,15 @@ private struct UnreadAbove: View {
                 button
             }
         }
+        .task(id: lost) {
+            guard let lost, let timeline = conversation.timeline else { return }
+            let now = timeline.leftAt()
+            if now != lost {
+                leftAt = now
+            } else if !conversation.holds(eventId: lost) {
+                far = lost
+            }
+        }
         .onChange(of: unreadAbove, initial: true) { _, wanted in
             if wanted { offered = true }
         }
@@ -547,6 +565,31 @@ private struct UnreadAbove: View {
         .padding(.vertical, fullWidth ? 0 : Space.s)
         .transition(.identity)
     }
+}
+
+/// Tells the core while the reader has the end of the conversation before them with the app in
+/// front: what comes in then is seen as it comes, and no line is drawn above it as new. One that
+/// was there when they came stays. (From iOS 18 on, which says how far up they are: `away`.) As
+/// on Android and the web.
+private struct SeesWhatComes: ViewModifier {
+    let furniture: Furniture
+    let conversation: Conversation
+    let around: Bool
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            let sees = !around && !furniture.away && phase == .active
+            content
+                .onChange(of: sees ? conversation.timeline.map(ObjectIdentifier.init) : nil) { tell(sees) }
+                .onAppear { tell(sees) }
+                .onDisappear { tell(false) }
+        } else {
+            content
+        }
+    }
+
+    private func tell(_ sees: Bool) { conversation.timeline?.watching(watching: sees) }
 }
 
 /// How far from the end, in points, the reader is taken to have moved away from it (as on

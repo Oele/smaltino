@@ -129,7 +129,8 @@ final class LookAlikeTests: FurnitureTest {
         shot("alike-bottom")
         for _ in 0..<20 where abs(picture.frame.width - window.width * 0.78) >= 4 { try await Task.sleep(for: .milliseconds(500)) }
         XCTAssertLessThan(abs(picture.frame.width - window.width * 0.78), 4, "the picture as wide as a ground: \(picture.frame) in \(window)")
-        XCTAssertTrue(showing("File: notes.pdf (25 kB)").exists, "the file by what it is, its name and size")
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS 'notes.pdf'")).firstMatch
+        XCTAssertTrue(file.exists && file.label.contains("PDF · 25 kB"), "the file by its name, kind and size: \(file.exists ? file.label : "none")")
 
         // Bo's mention of Ada on the theme's light gold (#FFDDB1), under his name.
         let mention = message("look at this")

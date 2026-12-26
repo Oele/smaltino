@@ -86,6 +86,18 @@ final class RoomInfoRowsTests: FurnitureTest {
         fold.tap()
         try await eventually("folded again") { fold.label == "Show more" }
 
+        // An address in it is a link, as in a message: a room's is followed here.
+        let rules = "Kiln rules \(run)"
+        let rulesId = try await ada.createRoom(named: rules, invite: [myId])
+        try await mine.join(rulesId)
+        try await ada.setState("m.room.topic", ["topic": "https://matrix.to/#/\(rulesId)"], in: roomId)
+        try await eventually("the topic with a link") { shownTopic.label.contains("matrix.to") }
+        shownTopic.tap()
+        try await eventually("the room it leads to") { app.buttons["room-title"].exists && app.buttons["room-title"].label.contains(rules) }
+        back()
+        tap(app.buttons["room \(room)"], until: message("welcome to the course"), "the conversation again")
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info again")
+
         // The address under the name, copied with a touch.
         let addressShown = element("info-address")
         XCTAssertEqual(addressShown.label, address)

@@ -914,7 +914,8 @@ final class ConversationTests: FurnitureTest {
 
         // Something happens in the room that is not shown (what is pinned there changes):
         // back in it, no line stands at the foot with nothing under it, and nothing leads
-        // to it. What is said next has the line above it.
+        // to it. What is said next, while she looks at the end, she sees come in: no line
+        // comes above it.
         try await yke.setState("m.room.pinned_events", ["pinned": [read]], in: roomId)
         try await eventually("the change, at the server") {
             try await yke.events(in: roomId).contains { $0["type"] as? String == "m.room.pinned_events" }
@@ -927,12 +928,10 @@ final class ConversationTests: FurnitureTest {
         shot("nothing-new")
         try await yke.send("and one thing more", to: roomId)
         XCTAssertTrue(message("and one thing more").waitForExistence(timeout: 30), "what is said next")
-        try await eventually("the line above what is said next") { inSight(line) }
-        XCTAssertLessThan(message("read up to here").frame.midY, line.frame.midY, "the line stands under what she read")
-        XCTAssertLessThan(line.frame.midY, message("and one thing more").frame.midY, "and over what is new")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(line.exists, "no line above what she saw come in")
 
-        // She leaves again where she had left before (the line is not moved by what came
-        // in under her eyes: she says so by leaving). A hundred messages come in meanwhile,
+        // She leaves again: up to what she saw come in. A hundred messages come in meanwhile,
         // more than are at hand when she comes back.
         back()
         var seen = ""
