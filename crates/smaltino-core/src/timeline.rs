@@ -3241,6 +3241,10 @@ impl App {
         self.full_rooms.open(room.room_id()).await;
 
         let ignored = self.ignored.clone();
+        // (Before the timeline is made: a page of the room that comes in while it is may bring
+        // the user's own latest event, which the SDK then takes for a receipt, too late for its
+        // line above what is new.)
+        let read_somewhere = receipt_known(&room);
         // (Once the app is awake, and once more if a pause closed the stores under it.)
         let built = self.pausing.through(|| build(&room, &focus, &ignored));
         let (mut timeline, mut items, updates) = built.await?;
@@ -3282,7 +3286,7 @@ impl App {
         )
         .await;
         let unplaced = match (&left, &focus) {
-            (None, Focus::Live) => newest_where_unplaced(&room, &items),
+            (None, Focus::Live) if !read_somewhere => newest_without_a_line(&items),
             _ => None,
         };
         let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
@@ -3461,14 +3465,25 @@ fn left_at_noted(room: &Room) -> Option<OwnedEventId> {
         .cloned()
 }
 
-/// The newest event among `items`, where nothing says up to where the user had read `room`:
-/// the device knows no read receipt of theirs in it, neither one it counts from (the SDK
-/// takes their own latest event for one, and one kept from the sync where it holds no event
-/// of theirs) nor one whose event it waits for, and the room has no place where they left
-/// it (the caller knows). None where something does.
-fn newest_where_unplaced(room: &Room, items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+/// Whether the device knows a read receipt of the user's in `room`: one it counts from (the SDK
+/// takes their own latest event for one, and one kept from the sync where it holds no event of
+/// theirs), or one whose event it waits for.
+fn receipt_known(room: &Room) -> bool {
     let seen = room.read_receipts();
-    if seen.latest_active.is_some() || !seen.pending.is_empty() {
+    seen.latest_active.is_some() || !seen.pending.is_empty()
+}
+
+/// The newest event among `items`, those of a timeline that was opened where nothing said up to
+/// where the user had read the room (`receipt_known`, and no place where they left it). None
+/// where the SDK drew its line above what is new after all: a receipt came just in time.
+fn newest_without_a_line(items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+    let line = |item: &Arc<SdkItem>| {
+        matches!(
+            item.kind(),
+            TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker)
+        )
+    };
+    if items.iter().any(line) {
         return None;
     }
     items
@@ -3523,7 +3538,7 @@ impl Left {
     /// ever.
     ///
     /// `unplaced` is the newest event the room held, where nothing said up to where the
-    /// reader had read (see `newest_where_unplaced`).
+    /// reader had read (see `newest_without_a_line`).
     fn opened(
         left: Option<OwnedEventId>,
         room: &Room,

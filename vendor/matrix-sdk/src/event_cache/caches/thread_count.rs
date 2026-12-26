@@ -14,13 +14,25 @@ use matrix_sdk_base::{
     },
     linked_chunk::Position,
 };
+use matrix_sdk_common::serde_helpers::extract_timestamp;
 use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, events::relation::RelationType};
 
 use super::Result;
 
-/// When each of a thread's replies that are held was sent.
-fn sent_at(held: &[(Event, Option<Position>)]) -> Vec<MilliSecondsSinceUnixEpoch> {
-    held.iter().filter_map(|(reply, _)| reply.timestamp()).collect()
+/// When each of a thread's replies that are held was sent. The one that the
+/// server named as the latest was sent when it said so: what an event says of
+/// it is no later than when it was taken in, which can differ (a clock ahead).
+fn sent_at(
+    said: Option<&ThreadFromServer>,
+    held: &[(Event, Option<Position>)],
+) -> Vec<MilliSecondsSinceUnixEpoch> {
+    let latest = said.and_then(|said| Some((said.latest_event.as_deref()?, said.latest_at)));
+    held.iter()
+        .filter_map(|(reply, _)| match latest {
+            Some((id, at)) if reply.event_id() == Some(id) => Some(at),
+            _ => reply.timestamp(),
+        })
+        .collect()
 }
 
 /// Keeps what the server says of the thread under `root`, an event it just
@@ -31,8 +43,11 @@ pub(super) async fn keep_from_server(
     root: &Event,
     latest: &Event,
 ) -> Result<()> {
+    // (Of its JSON: the bundled event itself says that it was sent no later than
+    // the root, by which every reply that is held would be newer.)
+    let latest_at = extract_timestamp(latest.raw(), MilliSecondsSinceUnixEpoch::now());
     let (Some(root_id), Some(summary), Some(latest_at)) =
-        (root.event_id(), root.thread_summary(), latest.timestamp())
+        (root.event_id(), root.thread_summary(), latest_at)
     else {
         return Ok(());
     };
@@ -88,7 +103,7 @@ async fn change(
     }
     let held =
         store.find_event_relations(room_id, root_id, Some(&[RelationType::Thread])).await?;
-    info.number_of_replies = info.count_replies(&sent_at(&held));
+    info.number_of_replies = info.count_replies(&sent_at(info.from_server.as_ref(), &held));
     let newest = held
         .iter()
         .filter_map(|(reply, _)| Some((reply.timestamp()?, reply.event_id()?)))
@@ -109,7 +124,7 @@ pub(super) fn count(
     info: &ThreadInfo,
     held: &[(Event, Option<Position>)],
 ) -> (u32, Option<ruma::OwnedEventId>) {
-    let held = sent_at(held);
+    let held = sent_at(info.from_server.as_ref(), held);
     let latest = info
         .from_server
         .as_ref()

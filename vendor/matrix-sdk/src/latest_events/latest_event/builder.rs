@@ -13,8 +13,8 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape is a latest
-// event, as the first form is (`rtc_invitation`). See vendor/README.md and vendor/matrix-sdk.patch
-// in the smaltino repository.
+// event, as the first form is (`rtc_invitation`); on 2026-12-26: so is a request to verify. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::{
     collections::HashMap,
@@ -34,7 +34,7 @@ use ruma::{
         relation::Replacement,
         room::{
             member::MembershipChange,
-            message::{MessageType, Relation, RoomMessageEventContent},
+            message::{Relation, RoomMessageEventContent},
             power_levels::RoomPowerLevels,
             redaction::RoomRedactionEventContent,
         },
@@ -785,14 +785,11 @@ fn filter_any_message_like_event_content(
     match event {
         // `m.room.message`
         AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent {
-            msgtype,
             relates_to,
             ..
         }) => {
-            // Don't show incoming verification requests.
-            if let MessageType::VerificationRequest(_) = msgtype {
-                return filter_continue();
-            }
+            // (smaltino: a request to verify is one too. It counts as an unread
+            // message, and the timeline shows it.)
 
             // Not all relations are accepted. Let's filter them.
             match relates_to {
@@ -1443,7 +1440,7 @@ mod filter_tests {
                     )))
                     .into_event()
             }
-            is not a candidate
+            is a candidate
         );
     }
 }
