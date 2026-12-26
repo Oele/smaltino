@@ -204,14 +204,55 @@ const showWhole = (opened: HTMLElement | null) => opened?.scrollIntoView({ block
  * ones (`quickReactions`), as they were when the row opened; and after them the way to any
  * other, from all there are.
  */
-function QuickReactions({ client, onReact, onMore }: { client: Client; onReact: (key: string) => void; onMore: (at: DOMRect) => void }) {
+function QuickReactions({
+  client,
+  opener,
+  onReact,
+  onMore,
+  onClose,
+}: {
+  client: Client;
+  /** The button that opened them, which closes them too. */
+  opener: RefObject<HTMLButtonElement | null>;
+  onReact: (key: string) => void;
+  onMore: (at: DOMRect) => void;
+  onClose: () => void;
+}) {
   const offered = quickReactions(usePickedMostOften(client));
+  const row = useRef<HTMLSpanElement | null>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // As the window with all of them (EmojiPicker.tsx): gone with Escape or a click beside them.
+  // (Not while that window, opened from here, lies over them: the key and the click are its.)
+  useEffect(() => {
+    const covered = () => document.querySelector(".emoji-picker, dialog[open]") !== null;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || covered()) return;
+      e.stopPropagation();
+      if (row.current?.contains(document.activeElement)) opener.current?.focus();
+      close.current();
+    };
+    const onPointer = (e: PointerEvent) => {
+      const at = e.target as Node;
+      if (covered() || row.current?.contains(at) || opener.current?.contains(at)) return;
+      close.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
+  }, [opener]);
   return (
     <span
       className="reactions"
       role="group"
       aria-label={t("Pick a reaction")}
-      ref={showWhole}
+      ref={(opened) => {
+        if (opened && !row.current) showWhole(opened);
+        row.current = opened;
+      }}
     >
       {offered.map((key) => (
         <button key={key} className="reaction" aria-label={t("React with {key}", { key })} onClick={() => onReact(key)}>
@@ -3518,6 +3559,7 @@ const EventRow = memo(function EventRow({
   const roomsNow = useContext(RoomsNow);
   const here = useContext(RoomContext);
   const [pickingAt, setPickingAt] = useState<DOMRect>();
+  const reactButton = useRef<HTMLButtonElement | null>(null);
   const [touched, setTouched] = useState(false);
   // Who gave which reaction to this message, listed.
   const [reacted, setReacted] = useState(false);
@@ -3940,6 +3982,7 @@ const EventRow = memo(function EventRow({
           {reacts && (
             <IconButton
               icon="react"
+              ref={reactButton}
               label={t("React")}
               aria-expanded={asking === "reaction"}
               onClick={() => setAsking(asking === "reaction" ? undefined : "reaction")}
@@ -4023,6 +4066,8 @@ const EventRow = memo(function EventRow({
       {asking === "reaction" && reacts && (
         <QuickReactions
           client={client}
+          opener={reactButton}
+          onClose={() => setAsking(undefined)}
           onReact={(key) => {
             // Picked, as one from all of them is: counted once more.
             picked(client, key);

@@ -3989,6 +3989,29 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await expect(offered).toBeInViewport({ ratio: 0.95 });
   await last.getByRole("button", { name: "React", exact: true }).click();
   await expect(offered).toHaveCount(0);
+  // Gone without one picked, too, with Escape, which gives the keys back to the button that
+  // opened them, and with a click beside them.
+  await last.getByRole("button", { name: "React", exact: true }).click();
+  await expect(offered).toBeVisible();
+  await offered.getByRole("button", { name: "More reactions" }).focus();
+  await b.keyboard.press("Escape");
+  await expect(offered).toHaveCount(0);
+  await expect(last.getByRole("button", { name: "React", exact: true })).toBeFocused();
+  await last.getByRole("button", { name: "React", exact: true }).click();
+  await expect(offered).toBeVisible();
+  // (The window with all of them goes first, and they stay until the next Escape.)
+  await offered.getByRole("button", { name: "More reactions" }).click();
+  await expect(b.getByRole("dialog", { name: "Emoji" })).toBeVisible();
+  await b.keyboard.press("Escape");
+  await expect(b.getByRole("dialog", { name: "Emoji" })).toHaveCount(0);
+  await expect(offered).toBeVisible();
+  await b.keyboard.press("Escape");
+  await expect(offered).toHaveCount(0);
+  await last.locator(".text").first().hover();
+  await last.getByRole("button", { name: "React", exact: true }).click();
+  await expect(offered).toBeVisible();
+  await last.locator(".text").first().click();
+  await expect(offered).toHaveCount(0);
   await b.setViewportSize(roomy);
 
   // Any other emoji is behind the quick ones, in a picker that is searched by name.

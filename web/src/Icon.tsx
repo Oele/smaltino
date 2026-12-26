@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, useState, type Ref } from "react";
 
 // One set of drawings for the buttons that are an action rather than an answer: lines of
 // one weight on a 24 by 24 grid, in the colour of the text around them. A button that asks
@@ -308,7 +308,7 @@ export function IconButton({
   className,
   swap,
   ...button
-}: { icon: IconName; label: string; swap?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: { icon: IconName; label: string; swap?: boolean; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const classes = ["icon-button", className].filter(Boolean).join(" ");
   return (
     <button type="button" {...button} className={classes} aria-label={label} title={label}>
