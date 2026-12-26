@@ -843,7 +843,7 @@ mod tests {
     fn others_get_their_turn_while_pictures_are_read() {
         let mut large = Cursor::new(Vec::new());
         image::RgbImage::from_fn(700, 700, |x, y| {
-            image::Rgb([(x * y) as u8, x as u8, (x ^ y) as u8])
+            image::Rgb([x * y, x, x ^ y].map(|n| n.to_le_bytes()[0]))
         })
         .write_to(&mut large, ImageFormat::Jpeg)
         .unwrap();

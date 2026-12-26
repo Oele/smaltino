@@ -1078,7 +1078,7 @@ async fn a_room_that_does_not_answer_stands_in_nobodys_way() {
         .await;
     assert!(ada.put("wheel").await.is_err());
     proxy.remove(broken).await;
-    assert_eq!(ada.api.own_rooms().await, [own.clone()]);
+    assert_eq!(ada.api.own_rooms().await, std::slice::from_ref(&own));
     ada.put("wheel").await.unwrap();
     assert_eq!(ada.shown().await.0, ["cup", "kiln", "wheel"]);
 }

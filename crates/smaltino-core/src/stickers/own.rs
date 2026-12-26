@@ -656,6 +656,7 @@ struct Written {
     event: String,
     /// The event it was written after, as its writer says (which may be none); nothing where
     /// the writer does not say.
+    #[allow(clippy::option_option)] // (Three answers, as said above.)
     after: Option<Option<String>>,
     content: Value,
 }
@@ -965,7 +966,7 @@ impl Wish {
     /// one was taken out.)
     fn is_out(&self, name: &str, picture: &Picture) -> bool {
         let then = self.then.pictures.get(name);
-        self.out.contains(picture.url()) && !then.is_some_and(|then| then.url() == picture.url())
+        self.out.contains(picture.url()) && then.is_none_or(|then| then.url() != picture.url())
     }
 
     /// Whether `there` is as the user asked, whatever else is in it.
@@ -999,8 +1000,10 @@ impl Wish {
                 let mut held = whole.pictures.iter();
                 name = held
                     .find(|(_, held)| held.url() == picture.url())
-                    .map(|(name, _)| name.clone())
-                    .unwrap_or_else(|| unique_name(name, &mut whole.names_taken()));
+                    .map_or_else(
+                        || unique_name(name, &mut whole.names_taken()),
+                        |(name, _)| name.clone(),
+                    );
             }
             whole.pictures.insert(name, picture.clone());
         }
@@ -1187,16 +1190,15 @@ impl Own<'_> {
     async fn unseen(
         &self,
         room: &RoomId,
-        shelf: &Shelf,
+        there: &Shelf,
         keys: &BTreeSet<String>,
     ) -> Result<Unseen> {
-        let held: Vec<Picture> = shelf
-            .lasting
-            .values()
+        let lasting = there.lasting.values();
+        let pictures: Vec<Picture> = lasting
             .flat_map(|content| pictures_in(content).map(|(_, picture)| picture))
             .collect();
-        let held: HashSet<&str> = held.iter().map(Picture::url).collect();
-        let events = shelf.events.iter().filter(|(key, _)| keys.contains(*key));
+        let held: HashSet<&str> = pictures.iter().map(Picture::url).collect();
+        let events = there.events.iter().filter(|(key, _)| keys.contains(*key));
         let each = events.map(|(key, event)| self.unseen_in(room, key, event, &held));
         let mut unseen = Unseen::default();
         for one in join_all(each).await {
