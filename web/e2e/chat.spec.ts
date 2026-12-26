@@ -3177,7 +3177,7 @@ test("wide screenshots keep the text at both edges clear of the message time", a
   });
   const input = page.locator('.composer input[type="file"][multiple]');
   const wide = { name: "edges.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
-  await input.setInputFiles([wide, { name: "normal.png", mimeType: "image/png", buffer: readFileSync(PICTURE) }]);
+  await input.setInputFiles([wide, { name: "normal.png", mimeType: "image/png", buffer: readFileSync(WALL) }]);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => pictureNames(token, room)).toEqual(["normal.png", "edges.png"]);
   // Matrix senders can omit the dimensions. Use the same uploaded file and thumbnail.
@@ -3416,6 +3416,10 @@ test("names, pictures and files", async ({ browser }) => {
   expect(await viewer.evaluate((d) => [d.clientWidth, d.clientHeight])).toEqual([a.viewportSize()!.width, a.viewportSize()!.height]);
   const roomName = (await a.locator(".room > header h2").first().textContent())!.trim();
   await expect(viewer.getByRole("button", { name: `Back to ${roomName}` })).toBeVisible();
+  // Beside the way back who sent it, and when; at the foot what was said under it.
+  await expect(viewer.locator(".viewer-from strong")).toHaveText(bob.name);
+  await expect(viewer.locator(".viewer-from time")).not.toBeEmpty();
+  await expect(viewer.locator(".viewer-caption")).toHaveText("the new glass");
   await expect(viewer.getByRole("button", { name: "Download" })).toBeVisible();
   await viewer.getByRole("button", { name: "Details" }).click();
   const details = viewer.getByRole("region", { name: "Details" });
@@ -3519,8 +3523,9 @@ test("names, pictures and files", async ({ browser }) => {
   await expect(b.getByRole("list", { name: "Files to send" })).toContainText("notes.txt");
   await b.getByRole("button", { name: "Send", exact: true }).click();
   const file = messages(a).getByRole("button", { name: /notes\.txt/ });
-  // In one line, as on Android.
-  await expect(file).toHaveText("File: notes.txt (20 bytes)");
+  // A row: its drawing, its name, and its kind and size.
+  await expect(file).toHaveText("File: notes.txt TXT · 20 bytes");
+  await expect(file.locator(".file-drawing svg")).toBeVisible();
   const [saved] = await Promise.all([a.waitForEvent("download"), file.click()]);
   expect(saved.suggestedFilename()).toBe("notes.txt");
   expect(readFileSync(await saved.path(), "utf8")).toBe("cobalt, potash, sand");
@@ -8619,6 +8624,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   // "@room" is meant for everyone: it stands out at the other.
   await say(u, "@room the kiln opens at nine");
   await expect(line(v, "the kiln opens at nine")).toHaveClass(/highlighted/);
+  await expect(line(v, "the kiln opens at nine").locator(".room-pill")).toHaveText("@room");
 
   // What its writer hid is not read until it is clicked.
   await say(u, 'the ending: <span data-mx-spoiler>the pot survives</span>');
@@ -10197,6 +10203,104 @@ test("a sticker has no ground behind its clear parts, one's own as another's", a
   }
 });
 
+// A picture is small beside what answers it and in the list of what is pinned, but only one that
+// is shown: in a room anyone may join, others' pictures wait until they are asked for, and
+// nothing of them is fetched before. One smaller than a message is drawn no larger than it is,
+// with its time under it. On a low window the bar of what is pinned takes one line.
+test("a picture is small in an answer and among what is pinned, once it was asked for", async ({ browser }) => {
+  const run = runId();
+  const [ivo, jop] = [await register(`ivs${run}`), await register(`jos${run}`)];
+  const token = await apiToken(jop);
+  const name = `Small pictures ${run}`;
+  const roomId = await createPublicRoom(token, name, `small-${run}`, "What came out of the kiln");
+  await joinRoom(await apiToken(ivo), roomId);
+  const bytes = readFileSync(PICTURE);
+  const url = await uploadPng(token, bytes);
+  const pot = await sendRaw(token, roomId, {
+    msgtype: "m.image", body: "pot.png", url, info: { mimetype: "image/png", size: bytes.length, w: 64, h: 48 },
+  });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "it came out well", "m.relates_to": { "m.in_reply_to": { event_id: pot } } });
+  await sendState(token, roomId, "m.room.pinned_events", "", { pinned: [pot] });
+  const page = await openPage(browser);
+  let fetched = 0;
+  await page.context().route(
+    (one) => /\/(download|thumbnail)\//.test(one.pathname) && one.pathname.includes(url.split("/").pop()!),
+    async (route) => {
+      fetched++;
+      await route.continue();
+    },
+  );
+  await signIn(page, ivo);
+  await openRow(page, name);
+
+  const answer = messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: "it came out well" }) });
+  await expect(answer.locator(".quote-text")).toContainText("pot.png");
+  const asking = messages(page).getByRole("button", { name: /Show the picture/ });
+  await expect(asking).toBeVisible();
+  const bar = page.locator(".pin-bar");
+  await bar.getByRole("button", { name: "View all" }).click();
+  const pinned = page.getByRole("complementary", { name: "Pinned messages" });
+  await expect(pinned.getByRole("listitem")).toContainText("pot.png");
+  await expect(page.locator(".small-picture")).toHaveCount(0);
+  expect(fetched, "nothing fetched of a picture that waits").toBe(0);
+
+  await asking.click();
+  await expect(answer.locator(".quote .small-picture img")).toBeVisible();
+  await expect(pinned.locator(".small-picture img")).toBeVisible();
+  const square = (await answer.locator(".small-picture").boundingBox())!;
+  expect([square.width, square.height]).toEqual([40, 40]);
+  const shown = messages(page).getByRole("button", { name: "Show picture: pot.png" });
+  await expect(shown.locator("img")).toBeVisible();
+  const drawn = (await shown.boundingBox())!;
+  expect([drawn.width, drawn.height], "as large as it is").toEqual([64, 48]);
+  const time = (await messages(page).locator(`li[data-event-id="${pot}"] .tail`).boundingBox())!;
+  expect(time.y, "its time under it").toBeGreaterThanOrEqual(drawn.y + drawn.height - 1);
+  await pinned.getByRole("button", { name: "Close" }).click();
+
+  const usual = (await bar.boundingBox())!.height;
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(bar.locator("strong")).toBeVisible();
+  const low = await bar.evaluate((el) => ({
+    height: el.getBoundingClientRect().height,
+    tops: [...el.querySelectorAll("strong, .pin-preview-text")].map((words) => Math.round(words.getBoundingClientRect().bottom)),
+  }));
+  expect(low.height, "one line, on a low window").toBeLessThan(usual);
+  expect(Math.abs(low.tops[0]! - low.tops[1]!), "both on that line").toBeLessThan(6);
+});
+
+// Several files sent as one message (MSC4274): each as it is alone, with what was said of them
+// all under them, and in the viewer one after the other.
+test("files sent as one message show, each of them", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`anng${run}`);
+  const token = await apiToken(ann);
+  const name = `Harbour ${run}`;
+  const roomId = await createPlainRoom(token, name);
+  const bytes = readFileSync(WALL);
+  const url = await uploadPng(token, bytes);
+  const picture = (body: string) => ({ itemtype: "m.image", body, url, info: { mimetype: "image/png", size: bytes.length, w: 1600, h: 1200 } });
+  await sendRaw(token, roomId, {
+    msgtype: "dm.filament.gallery", body: "the harbour, twice",
+    itemtypes: [picture("morning.png"), picture("evening.png"), { itemtype: "m.file", body: "tides.pdf", url, info: { size: 25_000 } }],
+  });
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  const sent = messages(page).getByRole("listitem").filter({ hasText: "the harbour, twice" });
+  await expect(sent.getByRole("button", { name: "Show picture: morning.png" }).locator("img")).toBeVisible();
+  await expect(sent.getByRole("button", { name: "Show picture: evening.png" }).locator("img")).toBeVisible();
+  await expect(sent.getByRole("button", { name: /tides\.pdf/ })).toContainText("PDF · 25 kB");
+  await expect(messages(page).getByText("Unsupported message")).toHaveCount(0);
+
+  await sent.getByRole("button", { name: "Show picture: morning.png" }).click();
+  const viewer = page.locator("dialog.viewer");
+  await expect(viewer).toHaveAttribute("aria-label", "morning.png");
+  await expect(viewer.locator(".viewer-caption")).toHaveText("the harbour, twice");
+  await viewer.getByRole("button", { name: "Next picture or video" }).click();
+  await expect(viewer).toHaveAttribute("aria-label", "evening.png");
+  await expect(viewer.getByRole("button", { name: "Next picture or video" })).toBeDisabled();
+});
+
 // Several messages forwarded together: chosen one by one, sent on in the order they were said.
 test("several messages are chosen and forwarded together", async ({ browser }) => {
   const run = runId();
@@ -11545,6 +11649,19 @@ test("room info: requests to join, the address and ID copied, a folded topic, ma
   await expect(more).toBeVisible();
   expect((await box(shownTopic)).height, "folded again").toBeCloseTo(folded, 0);
 
+  // The addresses in it are links, as in a message: a page's opens in another tab, a room's is
+  // followed here.
+  const elsewhere = await createPlainRoom(token, `Kiln rules ${run}`);
+  await sendState(token, roomId, "m.room.topic", "", { topic: `Rules: https://example.org/rules, and https://matrix.to/#/${elsewhere}` });
+  const rules = shownTopic.getByRole("link", { name: "https://example.org/rules" });
+  await expect(rules).toHaveAttribute("href", "https://example.org/rules");
+  await expect(rules).toHaveAttribute("target", "_blank");
+  await shownTopic.locator('a[href*="matrix.to"]').click();
+  await expect(a.locator(".room > header").getByRole("heading", { name: `Kiln rules ${run}` })).toBeVisible();
+  await row(a, name).click();
+  await conversationOpen(a);
+  await roomInfo(a);
+
   // The address under the name, copied with a click; the ID under "Advanced" the same way.
   await info.getByRole("button", { name: address, exact: true }).click();
   await expect(toast(a).filter({ hasText: "Address copied." })).toBeVisible();
@@ -12848,11 +12965,11 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
   await composer(g).press("Enter");
   const gif = messages(g).getByRole("button", { name: "Show picture: Cat Waving.gif" });
   await expect(gif).toBeVisible();
-  // By itself it stands without a ground, as wide as a message may be (not at the few
-  // pixels of a small GIF), with its time on it, as in Element X.
+  // By itself it stands without a ground, no larger than it is (64 by 48), with its time under
+  // it, which would cover most of so small a one.
   const alone = messages(g).locator("li.message", { has: g.getByRole("button", { name: "Show picture: Cat Waving.gif" }) });
   await expect(alone.locator(".bubble")).toHaveClass(/\bbare\b/);
-  expect(await gif.evaluate((button) => button.clientWidth)).toBeGreaterThanOrEqual(300);
+  expect(await gif.evaluate((button) => button.clientWidth)).toBe(64);
   // The picture and its time read in one go, in the same frame: the whole message moves down
   // as it is sent ("Sending…" with "Stop sending" under it gives way to "Sent", 20 lower), and
   // read one after the other the time could be read after that and the picture before it (10
@@ -12864,9 +12981,7 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
     };
     return { pictured: box(message.querySelector(".picture")), time: box(message.querySelector(".stamp")) };
   });
-  expect(time.x).toBeGreaterThan(pictured.x);
-  expect(time.x + time.width).toBeLessThan(pictured.x + pictured.width);
-  expect(time.y + time.height).toBeLessThan(pictured.y + pictured.height);
+  expect(time.y).toBeGreaterThanOrEqual(pictured.y + pictured.height - 1);
   expect(fetched).toContain("https://media0.giphy.com/found/downsized.gif");
 });
 
@@ -14122,7 +14237,8 @@ test("the way up to what is new is a whole button, with the day clear under it",
 // What she writes herself is never new to her: two big pictures, the first with a caption,
 // and a message right after them, sent with the conversation open, come under no line, and
 // no button leads up to them; the server has her read up to the last of them, and the list
-// counts nothing. Only what someone else says after them comes under the line.
+// counts nothing. Nor does what someone else says while she looks at the end come under a line:
+// only what comes while she is away does.
 test("no button leads to one's own messages", async ({ browser }) => {
   const run = runId();
   const yke = await register(`yko${run}`);
@@ -14192,14 +14308,23 @@ test("no button leads to one's own messages", async ({ browser }) => {
   await expect(line).toHaveCount(0);
   await expect(jump).toHaveCount(0);
 
-  // What he says now is new: it comes under the line, under all of hers.
-  await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
+  // What he says while she looks at the end she sees come in: it is not new to her.
+  const seenId = await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
   await expect(messages(z).getByText("lovely")).toBeInViewport();
+  await expect.poll(leftAt).toBe(seenId);
+  await expect(line).toHaveCount(0);
+  await expect(jump).toHaveCount(0);
+
+  // What he says while she is in another window is: it comes under the line, under the last
+  // that she saw.
+  await attention(z, false);
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "and the frame?" });
+  await expect(messages(z).getByText("and the frame?")).toBeAttached();
   await expect(line).toHaveCount(1);
   const order = await messages(z)
     .locator("li.divider.unread, li.message")
     .evaluateAll((items) => items.map((item) => (item.classList.contains("divider") ? "(new)" : item.getAttribute("data-event-id"))));
-  expect(order.slice(-3)).toEqual([lastId, "(new)", expect.stringMatching(/^\$/)]);
+  expect(order.slice(-4)).toEqual([lastId, seenId, "(new)", expect.stringMatching(/^\$/)]);
 });
 
 // Going down by the wheel through long messages and pictures, the view goes down and nowhere
@@ -14820,6 +14945,10 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await rule.getByRole("button", { name: "More", exact: true }).click();
   await i.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Pin", exact: true }).click();
   await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
+  // The message says so too, beside its time.
+  const mark = messages(i).getByRole("img", { name: "Pinned", exact: true });
+  await expect(rule.getByRole("img", { name: "Pinned", exact: true })).toBeVisible();
+  await expect(mark).toHaveCount(1);
 
   // The room's info has a row for what is pinned, how many before its chevron, as in Element
   // X: it opens the same list, in the info's place.
@@ -14830,6 +14959,8 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await expect(info).toHaveCount(0);
   const pinned = i.getByRole("complementary", { name: "Pinned messages" });
   await expect(pinned.getByRole("listitem")).toContainText("never open it hot");
+  // And when it was sent.
+  await expect(pinned.getByRole("listitem").locator("time")).not.toBeEmpty();
   await pinned.getByRole("button", { name: "Close" }).click();
 
   // From the list of what is pinned, a click leads to the message.
@@ -14864,6 +14995,7 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await pinned.getByRole("button", { name: "Unpin" }).click();
   await expect(pinned.getByText("Nothing is pinned here any more.")).toBeVisible();
   await expect(header.getByRole("button", { name: /pinned message/ })).toHaveCount(0);
+  await expect(mark).toHaveCount(0);
   // Nor has the room's info a row for it.
   await roomInfo(i);
   await expect(info.getByRole("button", { name: "Files" })).toBeVisible();

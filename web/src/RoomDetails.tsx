@@ -21,6 +21,7 @@ import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline, LoadingRows } from "./Loading";
+import { MessageText } from "./MessageText";
 import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, ReportRoomDialog, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
@@ -735,8 +736,14 @@ export function FoldedTopic({ topic }: { topic: string }) {
   }, [topic, unfolded]);
   return (
     <>
-      <p ref={shown} className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}>
-        {topic}
+      {/* The addresses in it are links, as in a message: each shows where it leads. (The keys
+          can reach one below the fold: then all of it is shown.) */}
+      <p
+        ref={shown}
+        className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}
+        onFocus={(e) => long && e.target.matches(":focus-visible") && setUnfolded(true)}
+      >
+        <MessageText text={topic} />
       </p>
       {long && (
         <button type="button" className="link room-info-topic-fold" aria-expanded={unfolded} onClick={() => setUnfolded((now) => !now)}>
@@ -909,6 +916,7 @@ function FilesPage({ client, room, onJump, onForward }: { client: Client; room: 
         eventId: file.event_id,
         body,
         label: fileTitle(body, file.words),
+        caption: body.text ? fileTitle(body, file.words) : undefined,
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),

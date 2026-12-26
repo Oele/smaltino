@@ -1175,6 +1175,13 @@ function Conversations({
         </nav>
         {listChips.over}
         {infoOf && (
+          // (A link in its topic is followed here too, out of the space's info.)
+          <MatrixLinks.Provider
+            value={(href) => {
+              setSpaceInfo(undefined);
+              follow(href);
+            }}
+          >
           <SpaceInfo
             key={`info ${infoOf.id}`}
             client={client}
@@ -1188,6 +1195,7 @@ function Conversations({
             onChanged={() => setMade((n) => n + 1)}
             onClose={() => setSpaceInfo(undefined)}
           />
+          </MatrixLinks.Provider>
         )}
         {leavingSpace && (
           <LeaveSpace

@@ -14,7 +14,7 @@ import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
-import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recorded, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
+import { canRecord, download, fileKind, fileSize, NothingRecorded, playTime, readFile, type Recorded, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
   draftOf,
@@ -53,6 +53,7 @@ import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
 import { RoomLock, warnsUnencrypted } from "./RoomLock";
 import { SearchPanel, type SearchState } from "./SearchPanel";
+import { SmallPicture } from "./SmallPicture";
 import { Gallery, type GalleryItem } from "./Viewer";
 import { PictureRetry } from "./PictureRetry";
 import { detailedOf, MediaDetailsDialog } from "./MediaDetails";
@@ -770,13 +771,19 @@ export function RoomView({
                     className="pinned-message"
                     onClick={() => goToMessage(pinned.event_id)}
                   >
-                    {/* As it reads now, marked beside its sender when it was corrected, as
-                        in the conversation (where a long one is cut short, the mark stays). */}
-                    <strong>
-                      {pinned.sender ?? t("Someone")}
-                      {pinned.edited && <span className="edited">{t("(edited)")}</span>}
-                    </strong>
-                    <span>{pinned.text === null ? t("A message that cannot be fetched") : oneLine(pinned.text)}</span>
+                    {pinned.picture && <SmallPicture client={client} roomId={room.id} picture={pinned.picture} />}
+                    <span className="pinned-about">
+                      {/* As it reads now, marked beside its sender when it was corrected, as
+                          in the conversation (where a long one is cut short, the mark stays). */}
+                      <strong>
+                        {pinned.sender ?? t("Someone")}
+                        {pinned.edited && <span className="edited">{t("(edited)")}</span>}
+                      </strong>
+                      <span className="pinned-words">{pinned.text === null ? t("A message that cannot be fetched") : oneLine(pinned.text)}</span>
+                      {pinned.timestamp !== null && (
+                        <time className="muted small" dateTime={new Date(pinned.timestamp).toISOString()}>{readAt(pinned.timestamp)}</time>
+                      )}
+                    </span>
                   </button>
                   {pins.may_change && (
                     // (One change at a time: `changingPins`.)
@@ -1169,6 +1176,26 @@ function Conversation({
   // Where the reader left the room the last time, by event ID, and the going there that
   // the button above the messages asks for: it goes before what was asked for from outside.
   const [leftAt, setLeftAt] = useState<string>();
+  // It moves with what the reader sees come in (`Timeline.watching`), which the core does not
+  // say here. So where it is not among the messages at hand, the core is asked for it once
+  // more, and only the same answer (`leftFar`) means that it lies further back.
+  const [leftFar, setLeftFar] = useState<string>();
+  const leftLost = leftAt !== undefined && liveItems.length > 0 && !liveItems.some((i) => i.kind === "event" && i.event_id === leftAt);
+  useEffect(() => {
+    if (!live || !leftLost) return;
+    let current = true;
+    live.leftAt().then(
+      (now) => {
+        if (!current) return;
+        setLeftAt(now);
+        setLeftFar(now);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [live, leftAt, leftLost]);
   // (A place, which is not marked: a day, the line above what is new.)
   const [jump, setJump] = useState<{ eventId: string; place: true }>();
   const wanted: { eventId: string; place?: boolean } | undefined = jump ?? sought;
@@ -1443,6 +1470,7 @@ function Conversation({
             answering={draft.kind === "reply" ? draft.to.id : draft.kind === "edit" ? draft.item.id : undefined}
             latest={latest}
             leftAt={thread ? undefined : leftAt}
+            leftFar={leftLost && leftFar === leftAt}
             onJumpTo={(eventId) => setJump({ eventId, place: true })}
             toDates={!thread}
             unmark={unmark}
@@ -1881,8 +1909,9 @@ const IntoView = createContext<(element: Element) => void>((element) => element.
  * account's list (pictures.ts), which the room's files share.
  */
 const RoomMedia = createContext<{
-  hidden: (item: EventItem) => boolean;
-  reveal: (item: EventItem) => void;
+  hidden: (file: MediaBody, own: boolean) => boolean;
+  reveal: (file: MediaBody) => void;
+  /** Shows a file by itself, by its ID in its message (`filesOf`). */
   open: (id: string) => void;
 }>({ hidden: () => true, reveal: () => {}, open: () => {} });
 
@@ -2229,6 +2258,7 @@ function Messages({
   answering,
   latest,
   leftAt,
+  leftFar,
   onJumpTo,
   toDates,
   unmark,
@@ -2260,6 +2290,8 @@ function Messages({
   latest?: { current: (() => void) | undefined };
   /** Where the reader left the room the last time, by event ID; it need not be loaded. */
   leftAt?: string;
+  /** Whether that place lies further back than what is loaded. */
+  leftFar?: boolean;
   /** Called to go to a message that is not among those loaded. */
   onJumpTo?: (eventId: string) => void;
   /** Whether a day's line leads to other days (in the room's own conversation, not a thread). */
@@ -2810,6 +2842,18 @@ function Messages({
   // has its own way back, under it; where the box stands there instead, the button is there
   // all along, and leads to the latest.)
   const [away, setAway] = useState(false);
+  // While they are at the end and look at this page, they see what comes in: the core is told
+  // so, and draws no line above it as new. A line that was there when they came stays.
+  useEffect(() => {
+    if (!timeline || around) return;
+    const tell = () => void timeline.watching(!away && attending()).catch(() => {});
+    tell();
+    const stop = onAttention(tell);
+    return () => {
+      stop();
+      void timeline.watching(false).catch(() => {});
+    };
+  }, [timeline, around, away]);
   // The last message that was there while the reader was at the end: what others have
   // said after it has come in below the edge, and is counted on that button.
   const lastEvent = events.findLast((i) => i.kind === "event")?.id;
@@ -2939,7 +2983,7 @@ function Messages({
     if (document.visibilityState === "visible" && el && line && line.getBoundingClientRect().bottom >= el.getBoundingClientRect().top) seenLine.current = true;
     // With much that is new, the place the reader left at is further back than what is
     // loaded: no line yet, and all the more reason for the button.
-    const notLoaded = Boolean(leftAt) && !around && items.length > 0 && !items.some((i) => i.kind === "event" && i.event_id === leftAt);
+    const notLoaded = Boolean(leftAt) && !around && Boolean(leftFar);
     // Also where the place is no longer loaded once the line has been seen: at a sync answer
     // that says "limited" the SDK lets go of all but the latest messages (full_rooms.rs in the
     // core), and the button then led up to what had been read (2 December 2026).
@@ -3007,10 +3051,8 @@ function Messages({
       ? visible.slice(first).findLast((i): i is EventItem => i.kind === "event" && waitsInMessage(i, mediaAsked.asked))?.id
       : undefined;
   const media = useMemo(() => ({
-    hidden: (item: EventItem) => hidden && !item.is_own && !(item.body.type === "media" && mediaAsked.asked.has(item.body.source)),
-    reveal: (item: EventItem) => {
-      if (item.body.type === "media") mediaAsked.ask(item.body.source);
-    },
+    hidden: (file: MediaBody, own: boolean) => hidden && !own && !mediaAsked.asked.has(file.source),
+    reveal: (file: MediaBody) => mediaAsked.ask(file.source),
     open: setViewing,
   }), [hidden, mediaAsked]);
   // Use only this timeline, including the loaded part above the drawn window.
@@ -3018,15 +3060,19 @@ function Messages({
   const gallery: GalleryItem[] = [];
   if (viewing) {
     for (const item of visible) {
-      if (item.kind !== "event" || item.body.type !== "media" || media.hidden(item)) continue;
-      if (item.body.media !== "image" && item.body.media !== "video") continue;
-      gallery.push({
-        id: item.id,
-        eventId: item.actionable ? item.event_id ?? undefined : undefined,
-        body: item.body,
-        label: fileTitle(item.body, item.words),
-        from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
-      });
+      if (item.kind !== "event") continue;
+      for (const { id, body, label, caption } of filesOf(item)) {
+        if (media.hidden(body, item.is_own) || (body.media !== "image" && body.media !== "video")) continue;
+        gallery.push({
+          id,
+          eventId: item.actionable ? item.event_id ?? undefined : undefined,
+          body,
+          label,
+          caption,
+          together: item.body.type === "gallery",
+          from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
+        });
+      }
     }
   }
   const goToMessage = useContext(OpenRoomMessage);
@@ -3405,8 +3451,6 @@ const EventRow = memo(function EventRow({
   const mayDeleteOthers = useContext(Moderating);
   const goToMessage = useContext(OpenRoomMessage);
   const quote = item.reply_to;
-  // Others' pictures and videos as the user wants them shown; one asked for stays shown.
-  const media = useContext(RoomMedia);
   const openThread = useContext(ThreadOpener);
   const pinning = useContext(Pinning);
   // Messages being chosen to be forwarded together: whether this one is among them.
@@ -3557,10 +3601,12 @@ const EventRow = memo(function EventRow({
       html={"html" in item.body ? item.body.html : undefined}
       lead={item.body.type === "emote" ? sender : undefined}
       large={item.emoji_only}
+      namesRoom={item.names_room}
       onPerson={onPerson}
       onOpened={keepOpened}
     />
   ) : null;
+  const isPinned = item.event_id !== null && item.body.type !== "redacted" && pinning.pinned.has(item.event_id);
   // Its time in the ground's bottom right corner, as in Element X: beside the last line
   // where there is room for it, else under it. The day and the second show while the
   // pointer rests on it.
@@ -3590,14 +3636,20 @@ const EventRow = memo(function EventRow({
           <Icon name="history" />
         </button>
       )}
+      {/* What the room keeps pinned says so, here as on the bar over the conversation. */}
+      {isPinned && (
+        <span className="pin-mark" role="img" aria-label={t("Pinned")} title={t("Pinned")}>
+          <Icon name="pin" />
+        </span>
+      )}
       {item.edited && <span className="edited">{t("(edited)")}</span>}
       <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
         {clockTime(item.timestamp)}
       </time>
     </span>
   );
-  // (A shield takes the room of three characters.)
-  const tailText = `${item.shield ? "   " : ""}${item.shared_by ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
+  // (A mark takes the room of three characters.)
+  const tailText = `${item.shield ? "   " : ""}${item.shared_by ? "   " : ""}${isPinned ? "   " : ""}${item.edited ? `${t("(edited)")} ` : ""}${clockTime(item.timestamp)}`;
   // A picture or a video by itself stands without a ground, as wide as a ground may be and
   // where one would be. A panorama's time sits below it so the short image is fully visible.
   // With words, as an answer or a forward, or marked, it is on the ground. One
@@ -3764,31 +3816,16 @@ const EventRow = memo(function EventRow({
         {item.forwarded_from && <Forwarded from={item.forwarded_from} />}
         {quote && (
           <button type="button" className="quote" title={t("Go to the original message")} onClick={() => goToMessage(quote.event_id)}>
-            {quote.sender && <strong>{quote.sender}</strong>}
-            <span className="quote-text">{quote.text === null ? t("An earlier message") : oneLine(quote.text)}</span>
+            {quote.picture && <SmallPicture client={client} roomId={here} picture={quote.picture} />}
+            <span className="quote-words">
+              {quote.sender && <strong>{quote.sender}</strong>}
+              <span className="quote-text">{quote.text === null ? t("An earlier message") : oneLine(quote.text)}</span>
+            </span>
           </button>
         )}
-        {item.body.type === "media" &&
-          (item.body.media === "image" || item.body.media === "video") &&
-          media.hidden(item) ? (
-          // Others' pictures as the user wants them shown (pictures.ts): this one when asked.
-          <button type="button" className="media-hidden" onClick={() => media.reveal(item)}>
-            <Icon name={item.body.media === "image" ? "photo" : "play"} />
-            <span>{item.body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
-            <span className="muted small">{fileTitle(item.body, item.words)}</span>
-          </button>
-        ) : item.body.type === "media" &&
-          (item.body.media === "image" ? (
-            <Picture client={client} body={item.body} label={fileTitle(item.body, item.words)} onView={() => media.open(item.id)} />
-          ) : item.body.media === "file" ? (
-            <FileChip client={client} body={item.body} />
-          ) : item.body.voice ? (
-            <Voice client={client} body={item.body} />
-          ) : item.body.media === "audio" ? (
-            <Sound key={item.body.source} client={client} body={item.body} choosing={isChoosing} />
-          ) : (
-            <Player client={client} body={item.body} label={fileTitle(item.body, item.words)} onView={() => media.open(item.id)} />
-          ))}
+        {filesOf(item).map(({ id, body, label }) => (
+          <MessageFile key={id} id={id} client={client} body={body} label={label} own={item.is_own} choosing={isChoosing} />
+        ))}
         {item.body.type === "location" && <PlaceCard body={item.body} />}
         {item.body.type === "live_location" && <LiveLocationCard body={item.body} client={client} own={item.is_own} />}
         {item.body.type === "poll" && (
@@ -3811,7 +3848,7 @@ const EventRow = memo(function EventRow({
           ) : (
             words
           ))}
-        {text && item.body.type !== "media" && (
+        {text && item.body.type !== "media" && item.body.type !== "gallery" && (
           <LinkCard
             client={client}
             text={text}
@@ -4165,6 +4202,46 @@ export function unsentWords(why: NotSent): string {
   }
 }
 
+/**
+ * What a message holds to be looked at, listened to or saved: its one file, or the several that
+ * were sent together (a gallery), each with an ID of its own, what it is called, and what was said
+ * under it, or else under all of them.
+ */
+function filesOf({ id, body, words }: EventItem): { id: string; body: MediaBody; label: string; caption?: string }[] {
+  if (body.type === "media") {
+    const label = fileTitle(body, words);
+    return [{ id, body, label, caption: body.text ? label : undefined }];
+  }
+  if (body.type !== "gallery") return [];
+  const together = body.text ? (words === null ? body.text : oneLine(words)) : undefined;
+  return body.files.flatMap((file, at) =>
+    file.type === "media" ? [{ id: `${id} ${at}`, body: file, label: fileTitle(file, null), caption: file.text || together }] : [],
+  );
+}
+
+/** One file of a message, as its kind is shown. */
+function MessageFile({ client, id, body, label, own, choosing }: { client: Client; id: string; body: MediaBody; label: string; own: boolean; choosing: boolean }) {
+  // Others' pictures and videos as the user wants them shown (pictures.ts); one asked for stays shown.
+  const media = useContext(RoomMedia);
+  if ((body.media === "image" || body.media === "video") && media.hidden(body, own)) {
+    return (
+      <button type="button" className="media-hidden" onClick={() => media.reveal(body)}>
+        <Icon name={body.media === "image" ? "photo" : "play"} />
+        <span>{body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
+        <span className="muted small">{label}</span>
+      </button>
+    );
+  }
+  if (body.media === "image") return <Picture client={client} body={body} label={label} onView={() => media.open(id)} />;
+  if (body.media === "file") return <FileChip client={client} body={body} />;
+  if (body.voice) return <Voice client={client} body={body} />;
+  if (body.media === "audio") return <Sound key={body.source} client={client} body={body} choosing={choosing} />;
+  return <Player client={client} body={body} label={label} onView={() => media.open(id)} />;
+}
+
+/** A picture this narrow or this low, in pixels, would be covered by the time over its corner. */
+const SMALL_PICTURE = { width: 160, height: 80 };
+
 /** A picture in the conversation; a click shows it by itself, as large as the window allows. */
 function Picture({ client, body, label, onView }: { client: Client; body: MediaBody; label: string; onView: () => void }) {
   // A picture that may move (a GIF) is shown as itself, so that it does: its small
@@ -4182,10 +4259,12 @@ function Picture({ client, body, label, onView }: { client: Client; body: MediaB
   }, []);
   const ratio = body.width && body.height ? body.width / body.height : undefined;
   const shape = ratio ?? (picture.state === "ready" ? picture.ratio : undefined);
-  // A timestamp over a panorama can hide a line of text across the photo.
-  const panoramic = shape !== undefined && shape >= 3;
-  const className = `picture ${ratio ? "sized" : "unsized"}${panoramic ? " panoramic" : ""}`;
-  const style = shape ? ({ "--ratio": shape } as CSSProperties) : undefined;
+  // A timestamp over a panorama can hide a line of text across the photo; over a small picture,
+  // which is drawn no larger than it is, most of it.
+  const small = ratio !== undefined && (body.width! < SMALL_PICTURE.width || body.height! < SMALL_PICTURE.height);
+  const timeUnder = small || (shape !== undefined && shape >= 3);
+  const className = `picture ${ratio ? "sized" : "unsized"}${timeUnder ? " time-under" : ""}`;
+  const style = shape ? ({ "--ratio": shape, "--wide": ratio && `${body.width}px` } as CSSProperties) : undefined;
   return (
     <>
       {picture.state === "slow" || picture.state === "failed" ? (
@@ -4293,6 +4372,7 @@ function votes(n: number): string {
 /** One line that stands for a message where there is no room for all of it. */
 function preview({ body, words }: EventItem): string {
   if (body.type === "media") return fileTitle(body, words);
+  if (body.type === "gallery" && !body.text) return body.files.map((file) => (file.type === "media" ? file.filename : "")).join(", ");
   if (body.type === "poll") return t("Poll: {question}", { question: body.question });
   if (body.type === "location" && body.place) return `📍 ${placeTitle(body)}`;
   if (body.type === "live_location") return `📍 ${body.description ?? t("Live location")}`;
@@ -4726,17 +4806,32 @@ function Playing({ client, body, what, url, still }: { client: Client; body: Med
   );
 }
 
-/** A file: in one line, as on Android, "File: notes.txt (20 bytes)"; a click saves it. */
+/**
+ * A file: a row with its drawing, its name, and under that its kind and size ("TXT · 20 bytes"),
+ * as on Android and iOS; a click saves it.
+ */
 function FileChip({ client, body }: { client: Client; body: MediaBody }) {
   const [problem, setProblem] = useState(false);
+  const about = [fileKind(body.filename), body.size != null && fileSize(body.size)].filter(Boolean).join(" · ");
   return (
     <button
       type="button"
-      className="file-line"
-      onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(true))}
+      className="file-row"
+      title={t("Save: {name}", { name: body.filename })}
+      onClick={() => {
+        setProblem(false);
+        download(client, body.source, body.filename, body.mime).catch(() => setProblem(true));
+      }}
     >
-      {`${KIND[body.media]}: ${body.filename}${body.size != null ? ` (${fileSize(body.size)})` : ""}`}
-      {problem && <span className="error-text" role="alert"> {t("Could not be loaded. Click to try again.")}</span>}
+      <span className="file-drawing">
+        <Icon name="file" />
+      </span>
+      <span className="file-about">
+        <span className="sr-only">{KIND[body.media]}: </span>
+        <span className="file-called">{body.filename}</span>
+        {about && <span className="file-kind"> {about}</span>}
+        {problem && <span className="error-text" role="alert"> {t("Could not be loaded. Click to try again.")}</span>}
+      </span>
     </button>
   );
 }

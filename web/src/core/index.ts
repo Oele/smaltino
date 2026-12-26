@@ -159,6 +159,7 @@ export type { MediaKind } from "./generated/MediaKind";
 export type { Reaction } from "./generated/Reaction";
 export type { Reader } from "./generated/Reader";
 export type { ReplyPreview } from "./generated/ReplyPreview";
+export type { SmallPicture } from "./generated/SmallPicture";
 export type { ForwardedFrom } from "./generated/ForwardedFrom";
 export type { Banned } from "./generated/Banned";
 export type { Member } from "./generated/Member";

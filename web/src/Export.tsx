@@ -49,6 +49,8 @@ function said(event: ExportedEvent, name: string): string | undefined {
       const words = body.text && body.text !== body.filename ? ` ${body.text}` : "";
       return `${name}: [${mediaName(body)}: ${body.filename}]${words}`;
     }
+    case "gallery":
+      return `${name}: ${[...body.files.flatMap((file) => (file.type === "media" ? [`[${mediaName(file)}: ${file.filename}]`] : [])), body.text].filter(Boolean).join(" ")}`;
     case "location": {
       const what = body.description ?? (body.sender_was_there ? t("Location") : t("Place"));
       return `${name}: [${what}]${body.place ? ` ${degrees(body.place.latitude, body.place.longitude)}` : ""}`;

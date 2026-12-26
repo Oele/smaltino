@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
 import { download, mediaBlob, opensInTab, useMedia, usePictureMedia } from "./media";
+import { readAt } from "./format";
 import { KnownRooms } from "./known-rooms";
 import { LEAVING_ACCOUNT, useSuspended } from "./account";
 import { destinations } from "./SendTo";
@@ -14,10 +15,14 @@ import { type Detailed, DetailsList, detailedOf, detailsOf, useFound } from "./M
 type MediaBody = Extract<EventBody, { type: "media" }>;
 
 /** An avatar or a message attachment. Only messages have a filename. */
-type Picture = Detailed & { thumbnail?: string | null; label: string };
+type Picture = Detailed & { thumbnail?: string | null; label: string; caption?: string };
 
-/** `id` is the list's own; `eventId`, of a message that is at the server, is the same in every list. */
-export type GalleryItem = { id: string; eventId?: string; body: MediaBody; label: string; from: From };
+/**
+ * `id` is the list's own; `eventId`, of a message that is at the server, is the same in every
+ * list. `caption` is what was said under it; `together`: sent as one message with other files,
+ * which cannot be forwarded one by one.
+ */
+export type GalleryItem = { id: string; eventId?: string; body: MediaBody; label: string; caption?: string; together?: boolean; from: From };
 
 /** Oldest to newest in the loaded conversation or files list. Keep the selection by
  * message ID, even when history moves or two messages contain the same attachment.
@@ -49,7 +54,7 @@ export function Gallery({
     return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
   }, [onChange]);
   if (!selected) return null;
-  const { body, label, from, eventId } = selected;
+  const { body, label, caption, together, from, eventId } = selected;
   const act = eventId && rooms.some((r) => r.id === roomId && r.membership === "joined")
     ? (forward: boolean) => {
         onChange();
@@ -60,12 +65,12 @@ export function Gallery({
     <Viewer
       client={client}
       shows={JSON.stringify([current, body.source])}
-      picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label }}
+      picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label, caption }}
       from={from}
       backTo={backTo}
       opens={act !== undefined}
       onShow={act && (() => act(false))}
-      onForward={act && !suspended && destinations(rooms, roomId).length > 0 ? () => act(true) : undefined}
+      onForward={act && !together && !suspended && destinations(rooms, roomId).length > 0 ? () => act(true) : undefined}
       previous={at > 0 ? () => onChange(items[at - 1]!.id) : undefined}
       next={at + 1 < items.length ? () => onChange(items[at + 1]!.id) : undefined}
       onClose={() => onChange()}
@@ -105,9 +110,10 @@ const LEAVES_IN = 180;
 
 /**
  * A picture or video by itself: the whole window, dark, with a bar along the top as Element X has
- * it: on the left, back, named after where it leads
- * (`backTo`, the conversation); on the right, what can be done with it: zoom and turn it,
- * share it where the browser can, look at its details, download it. Escape, back, or a
+ * it: on the left, back, named after where it leads (`backTo`, the conversation), and who sent it
+ * and when; on the right, what can be done with it: zoom and turn it,
+ * share it where the browser can, look at its details, download it. What was said under it
+ * stands at its foot. Escape, back, or a
  * click beside the picture closes it. The wheel, the buttons and two fingers zoom, towards
  * where the pointer or the fingers are; a zoomed picture is moved by dragging. At the size
  * that fits, swipe sideways through the room’s media and vertically to close. A
@@ -346,7 +352,7 @@ export function Viewer({
       }}
       onClick={(event) => {
         if (dragged.current && event.detail) return;
-        if (!(event.target as HTMLElement).closest("img, video, button, header, .viewer-details")) close();
+        if (!(event.target as HTMLElement).closest("img, video, button, header, .viewer-details, .viewer-caption")) close();
       }}
       onWheel={(event) => !picture.video && zoomTo(event.deltaY < 0 ? scale * STEP : scale / STEP, { x: event.clientX, y: event.clientY })}
     >
@@ -361,8 +367,14 @@ export function Viewer({
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="m15 18-6-6 6-6" />
           </svg>
-          {backTo && <span aria-hidden="true">{backTo}</span>}
+          {backTo && !from && <span aria-hidden="true">{backTo}</span>}
         </button>
+        {from && (
+          <span className="viewer-from">
+            <strong>{from.name}</strong>
+            <time dateTime={new Date(from.timestamp).toISOString()}>{readAt(from.timestamp)}</time>
+          </span>
+        )}
         <span className="viewer-tools" role="toolbar" aria-label={picture.video ? t("Video") : t("Picture")}>
           {!picture.video && (
             <>
@@ -576,6 +588,7 @@ export function Viewer({
         )}
         {delayed && <PictureRetry slow={full.state === "slow"} onRetry={retry} />}
       </div>
+      {picture.caption && <p className="viewer-caption">{picture.caption}</p>}
       {browsing && (
         // (At either end the way on is said to be unavailable but keeps the focus: a disabled
         // button would drop it on the page under the viewer.)
