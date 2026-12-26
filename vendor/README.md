@@ -551,7 +551,9 @@ Four things are different now:
 The tests: `src/verification_early_tests.rs` of the core has two crypto machines meet each of
 these without a server, and `crates/smaltino-core/tests/early_request/` has the whole of it with
 one, as `verification_request_from_a_device_the_receiver_was_not_told_of` in `faults.rs` for the
-devices of one person. Without the change they fail on both lab servers.
+devices of one person. Without the change they fail on both lab servers, but for
+`a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over`, which says what must
+stay as it was.
 
 When it can go: when a release of the SDK keeps a request until it knows the device (#5007) and
 hands over what its event cache decrypts late, and a request that comes by again does not end
