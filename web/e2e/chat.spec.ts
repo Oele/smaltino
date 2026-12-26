@@ -23938,7 +23938,9 @@ test("a room just opened asks for older messages once what the last load brought
       .poll(
         async () => {
           seen.push(await asked(page));
-          return seen.length >= 7 && seen.slice(-7).every((one) => one === seen.at(-1));
+          // (On a busy machine the first load is asked for after seconds: until it is there, and
+          // after it, the page says that older messages are on their way.)
+          return seen.length >= 7 && seen.slice(-7).every((one) => one === seen.at(-1)) && !(await page.getByText("Loading older messages…").isVisible());
         },
         { intervals: [250], timeout: 60_000 },
       )
