@@ -31,7 +31,7 @@ import net.oele.smaltino.t
 import org.json.JSONObject
 
 /*
- * Three things the account's screen has that Element has under its settings, the same on the
+ * Three things the settings have that Element has under its own, the same on the
  * web (IgnoredPeople.tsx, Licences.tsx) and iOS: the people one ignores, each to be let go
  * again; and under About, the privacy policy and the open-source licences of what the app
  * holds that others made.
@@ -211,7 +211,7 @@ private fun LicencesPage(onClose: () -> Unit) {
     }
 }
 
-/** A page over the account's screen, as Material's full-screen dialog: a cross that closes it, its title, and a list. */
+/** A page over the settings, as Material's full-screen dialog: a cross that closes it, its title, and a list. */
 @Composable
 private fun Page(title: String, tag: String, onClose: () -> Unit, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     FullScreenDialog(title, t("Close"), onClose, Modifier.testTag(tag)) {

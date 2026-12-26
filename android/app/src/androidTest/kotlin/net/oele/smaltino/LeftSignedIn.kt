@@ -1,7 +1,6 @@
 package net.oele.smaltino
 
 import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -11,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -47,12 +47,11 @@ class LeftSignedIn : AppTest() {
         val room = runBlocking { other.createRoom("Harbour", listOf(user), false, null) }
         waitFor("the invitation in the list", hasText("Harbour"))
         if (asked == "stay") {
-            app.onNodeWithContentDescription(t("Account")).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.NOTIFICATIONS)
             waitFor("the choice", hasTestTag("stay-on"))
             app.onNodeWithTag("stay-on").performScrollTo().performClick()
             waitUntil("the service") { staying?.running?.value == true }
-            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+            leaveSettings()
             waitFor("the invitation in the list", hasText("Harbour"))
         }
         app.onNodeWithText("Harbour").performClick()

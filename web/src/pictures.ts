@@ -18,7 +18,7 @@ export const NOT_KNOWN_YET: PictureRules = { ...NOTHING_CHOSEN, media_chosen: tr
 export const PictureRulesContext = createContext<PictureRules>(NOT_KNOWN_YET);
 
 /**
- * The way to the setting of when pictures and videos show (the account's dialog, at it),
+ * The way to the setting of when pictures and videos show (the settings' page of conversations, at it),
  * given by the chat (Chat.tsx); none outside one.
  */
 export const PictureSettingOpener = createContext<(() => void) | undefined>(undefined);

@@ -46,13 +46,14 @@ final class EffectsWordsTests: RoomTest {
             for (n, (size, category)) in Self.sizes.enumerated() {
                 let what = "\(language.code) at \(size)"
                 startAgain(at: category)
-                openTheSettings(what)
                 if n == 0 {
                     // The language chosen in the settings; kept for the sizes after it.
+                    openSettings("language")
                     let chip = element("language-\(language.code)")
                     reach(chip, "\(what): the languages")
                     chip.tap()
                 }
+                openSettings("conversations")
                 let row = app.switches["effects"]
                 reachFar(row, "\(what): the switch for effects")
                 try await eventually("\(what): the switch in its language") { row.label.hasPrefix(language.title + ", ") }
@@ -74,19 +75,6 @@ final class EffectsWordsTests: RoomTest {
         app.launch()
         XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list, at \(category)")
         notNowToSavingThePassword(seconds: 0)
-    }
-
-    /// Opens the settings from the rooms, as `openSettings` does, at any size of text: at the
-    /// largest the account's screen is known by its way out (its foot, "Sign out", is below
-    /// the screen and not there), and the way to the settings is drawn up to first.
-    private func openTheSettings(_ what: String) {
-        let account = app.buttons["account"]
-        XCTAssertTrue(account.waitForExistence(timeout: 60), "\(what): the person over the rooms")
-        tap(account, until: app.buttons["account-close"], "\(what): the account's screen")
-        let settings = element("settings")
-        reach(settings, "\(what): the way to the settings")
-        let first = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
-        tap(settings, until: first, "\(what): the settings")
     }
 
     /// Draws the page up until `element` is on it, as `reach` does, in longer strokes and more

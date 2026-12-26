@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.GifSearch
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -85,14 +86,12 @@ class LanguageWalkTest : AppTest() {
         waitFor("the GIFs' side again", hasText(t("Search Giphy")))
         back()
 
-        // The account: its four tabs.
+        // The settings: each subject's page, and back to the list.
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        waitFor("the account's tabs", hasTestTag("tab-devices"))
-        walk(listOf("tab-profile", "tab-settings", "tab-security", "tab-devices"))
+        for (page in SettingsPage.entries) openSettings(page)
         // And where the language is chosen, the one it runs in is the one marked.
-        app.onNodeWithTag("tab-settings").performClick()
+        openSettings(SettingsPage.LANGUAGE)
         waitFor("the choice of language", hasTestTag("language"))
     }
 

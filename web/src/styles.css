@@ -1446,13 +1446,48 @@ button.icon-button.back { display: none; }
 .gif-grid .sticker-waiting { display: block; width: 100%; height: 100%; border-radius: 0; }
 .giphy-mark { margin: 0; text-align: right; letter-spacing: 0.04em; }
 
-/* The account dialog, as Android's account screen: its parts 16px apart, each a card under its
+/* The settings (Security.tsx, `SettingsDialog`): a list of subjects, each with a page of its own.
+   On a wide window beside each other, the list as wide as Material's fixed pane and each scrolled
+   by itself, in a dialog that keeps its size from one page to the next; what is on a page is no
+   wider than can be read, at the start of its place. On a narrower one the list, or the page over
+   it, in a dialog as high for the one as for the other (up to what a browser lets a dialog be);
+   what takes the place of both for a while (emoji compared, a new recovery key) is as high as it is. */
+dialog.settings { width: min(92vw, 32rem); }
+dialog.settings:has(> .dialog-body > :is(.settings-list, .settings-page)) { height: min(calc(100% - 6px - 2em), 48rem); }
+dialog.settings > .dialog-body { align-content: start; }
+/* (A title in one piece at any size of text, "Notifications" or "Conversations": between the way
+   back and the way out while there is room, on a line of its own under them where there is not,
+   as in large text.) */
+dialog.settings:not(.beside) { container: settings / inline-size; }
+dialog.settings > .dialog-body > header > h2 { font-size: min(1.5rem, 9vw); }
+@container settings (max-width: 18rem) {
+  .settings > .dialog-body { padding-inline: var(--space-l); }
+  .dialog-body > header:has(> .dialog-back) { flex-wrap: wrap; }
+  .dialog-body > header > .dialog-back { margin-inline-end: auto; }
+  .dialog-body > header:has(> .dialog-back) > h2 { order: 1; flex: 1 0 100%; }
+  /* (The subjects' names whole too: the room of the arrow at their end is theirs, and some of the dialog's edge.) */
+  .settings-list .list-row-chevron { display: none; }
+}
+/* (What asks for something is whole here, where one comes to do it.) */
+.settings-list .banner-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
+.settings-list .banner-actions { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+dialog.settings.beside { width: min(92vw, 60rem); height: min(88vh, 48rem); overflow: hidden; }
+dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; min-height: 0; height: 100%; padding-bottom: 0; }
+.settings-panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 20rem minmax(0, 1fr); column-gap: var(--space-xl); }
+.settings-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); align-content: start; }
+.settings-list .banner { border-radius: var(--radius-m); }
+.settings-panes > * { min-width: 0; overflow-y: auto; padding-bottom: var(--space-xl); scroll-padding-block: var(--space-l); }
+.settings-page { align-content: start; grid-template-columns: minmax(0, 1fr); }
+.settings-panes > .settings-page { max-width: 40rem; }
+.settings-panes .settings-page > h2 { margin: 0; font: var(--md-sys-typescale-title-large); }
+
+/* A page of the settings, as Android's: its parts 16px apart, each a card under its
    header (a section header in the primary, its words in line with the card's: Security.tsx,
    `Part`). A card holds what belongs together 16px in and 12 apart; a card of rows (`rows`) has
    them touch, 8px from its top and bottom, each reaching out over its padding (`outset`), with
    a line between its groups (`setting-part`), 8px above and under it. */
 .account-parts { display: grid; gap: var(--space-l); }
-.account-part { display: grid; }
+.account-part { display: grid; grid-template-columns: minmax(0, 1fr); }
 /* A row that leads out of the app (Security.tsx, LinkRow): a link, lit as a clicked row is. */
 .link-row { display: block; color: inherit; text-decoration: none; }
 .link-row:hover > .list-row { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
@@ -1934,7 +1969,7 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
 .group { display: grid; gap: var(--space-m); padding: var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
 
 /* Tabs: primary tabs, 48px, with the indicator under the one that is open. Over what belongs to
-   one thing at a time, as in the account's dialog, at the size of their words: on a narrow
+   one thing at a time, as over a room's files, at the size of their words: on a narrow
    screen the row can be pushed sideways, without a bar of its own for that. In a picker
    (`picker-tabs`), sharing its width. */
 .tabs, .picker-tabs { display: flex; gap: 0; box-shadow: inset 0 -1px 0 var(--md-sys-color-surface-variant); }
@@ -1957,19 +1992,18 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
   background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--hover-accent);
 }
 
-/* The account's dialog where it is narrower than on a desktop (on a device's screen): what lies
-   side by side in it shares the width there is, rather than make the dialog wider (in the
-   settings, three segmented buttons of 6.5rem each made it 16px wider than a 390px screen).
-   Its tabs reach across its padding to its sides and share that width, as Android's primary
-   tabs do; the segmented buttons in the settings share their row by their words (the four of
-   the appearance in equal parts, as on a desktop, with less room at their sides). On a
-   desktop, where the dialog has its full width (23rem inside its padding), none of this
-   applies. */
-.dialog-body:has(> .tabs) { container: account / inline-size; }
+/* A page of the settings where it is narrower than on a desktop (on a device's screen): what lies
+   side by side in it shares the width there is, rather than make the dialog wider (three
+   segmented buttons of 6.5rem each made it 16px wider than a 390px screen): the segmented
+   buttons share their row by their words (the four of the appearance in equal parts, as on a
+   desktop, with less room at their sides). On a desktop, where the page has its full width,
+   none of this applies. The same for a dialog's tabs (who reacted), which reach across its
+   padding to its sides and share that width, as Android's primary tabs do. */
+.settings-page, .dialog-body:has(> .tabs) { container: account / inline-size; }
 @container account (width < 23rem) {
   .tabs { margin-inline: calc(-1 * var(--space-xl)); }
   .tabs button { flex: 1 1 0; padding-inline: var(--space-s); }
-  .setting-part .segmented > button { padding-inline: var(--space-xs); white-space: normal; }
+  .segmented > button { padding-inline: var(--space-xs); white-space: normal; }
   /* (Linking a device: its button under its words, which a narrow column made six lines.) */
   .link-device .list-row { flex-wrap: wrap; row-gap: var(--space-s); }
   .link-device .list-row-text { flex-basis: 100%; }

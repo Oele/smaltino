@@ -626,7 +626,7 @@ struct AppLockSetting: View {
                 if on { setting = true } else { removing = true }
             }
             // (The sheets on one row, not on the section: a section hands them to each of
-            // its rows, and two rows that show the same sheet close the account's screen.)
+            // its rows, and two rows that show the same sheet close the settings.)
             .sheet(isPresented: $setting) { NewLockCode { setting = false } }
             .sheet(isPresented: $removing) { RemoveLock { removing = false } }
             if lock.on, let biometry = AppLock.biometryName {

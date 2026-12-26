@@ -45,7 +45,7 @@ final class LookAlikeTests: FurnitureTest {
     /// to the rooms. (At an accessibility size of text, `chips`, the choices are a chip each,
     /// Choices.swift: the one with those words.)
     private func lookAs(_ which: String, chips: Bool = false) {
-        openSettings()
+        openSettings("appearance")
         if chips {
             let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'appearance-' AND label == %@", which)).firstMatch
             reach(chip, "the choice of light or dark")
@@ -644,7 +644,7 @@ final class LookAlikeTests: FurnitureTest {
         let (me, room, _, _) = try await conversation(lab, Lab.run)
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
         signIn(lab, me, "ada-secret-1")
-        openSettings()
+        openSettings("appearance")
         let sizes = app.segmentedControls["text-size"]
         reach(sizes, "the sizes of text")
         sizes.buttons["Largest"].tap()

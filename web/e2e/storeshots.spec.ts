@@ -9,6 +9,7 @@
 // window opens a room (which marks it read).
 import { mkdirSync, readFileSync } from "node:fs";
 import { type Browser, expect, type Page, test } from "@playwright/test";
+import { openSettings, settingsDialog } from "./lab";
 
 const WORLD = process.env.STORE_SHOTS;
 const OUT = process.env.STORE_SHOTS_OUT;
@@ -98,13 +99,11 @@ async function signInVerified(page: Page, w: World) {
 
 /** The account's security, this device verified, over what is on the screen. */
 async function security(page: Page, folder: string) {
-  await page.getByTitle("Account", { exact: true }).click();
-  const account = page.getByRole("dialog", { name: "Account" });
-  await account.getByRole("tab", { name: "Security" }).click();
-  await expect(account.getByRole("status")).toContainText("This device is verified", { timeout: 60_000 });
+  const security = await openSettings(page, "security");
+  await expect(security.getByRole("status")).toContainText("This device is verified", { timeout: 60_000 });
   await page.mouse.move(0, 0);
   await both(page, folder, "05-security");
-  await account.getByRole("button", { name: "Close" }).click();
+  await settingsDialog(page).getByRole("button", { name: "Close" }).click();
   await page.mouse.move(0, 0);
 }
 

@@ -551,7 +551,7 @@ final class ComposerTests: RoomTest {
         let heic = try XCTUnwrap(sidewaysHeic(), "a HEIC photo, made here")
 
         signIn(lab, me, "kai-secret-1")
-        openSettings()
+        openSettings("conversations")
         flip("send-smaller")
         XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
         closeAccount()
@@ -699,7 +699,7 @@ final class ComposerTests: RoomTest {
         // Made smaller: a new JPEG, which has nothing of the camera's notes.
         _ = try await send("exif.jpg", .jpeg)
         back()
-        openSettings()
+        openSettings("conversations")
         flip("send-smaller")
         XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
         closeAccount()

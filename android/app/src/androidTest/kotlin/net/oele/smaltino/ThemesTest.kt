@@ -30,6 +30,7 @@ import net.oele.smaltino.core.ThemeChoice
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import net.oele.smaltino.ui.SettingsPage
 import net.oele.smaltino.ui.Themes
 import org.json.JSONArray
 import org.json.JSONObject
@@ -100,8 +101,7 @@ class ThemesTest : AppTest() {
         // Another device of the account: the core alone.
         val other = peer("tilde$run", "tilde-secret-1")
         instrumentation.runOnMainSync { Appearance.choose(context, Brightness.LIGHT) }
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.APPEARANCE)
         waitFor("the themes", hasTestTag("theme-solarized"))
         // As it comes: Smaltino's own, with the gold, by the app's name as it is written.
         shows("smaltino", "smaltino", "gold", dark = false)

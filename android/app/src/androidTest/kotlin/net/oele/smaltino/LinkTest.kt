@@ -28,6 +28,7 @@ import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -204,20 +205,18 @@ class LinkTest : AppTest() {
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
 
         // Switched on by the user, the encrypted room gets previews too.
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the switch", hasTestTag("previews-on"))
         shot("account")
         app.onNodeWithTag("previews-on").performScrollTo().performClick()
         waitFor("the switch, turned", hasTestTag("previews-off"))
-        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        leaveSettings()
         app.onNodeWithText("Locked shelf").performClick()
         waitFor("the preview of the page", hasTestTag("link-card"))
         assertEquals("asked for the second link", before + 2, asked(pages))
         // As it was, for whatever runs next.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the switch, as it was turned", hasTestTag("previews-off"))
         app.onNodeWithTag("previews-off").performScrollTo().performClick()
     }

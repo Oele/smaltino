@@ -49,6 +49,7 @@ import java.net.URL
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -164,9 +165,9 @@ abstract class AppTest {
     /** Whether a finding is one of those left out of account: see [looking]. */
     private fun passedOver(check: String, item: ViewHierarchyElement): Boolean = passedOverHere(check, item) || when (check) {
         "TouchTargetSizeCheck" -> generateSequence(item) { it.parentView }.any { it.testTag?.toString() == "messages" } ||
-            // The account's tabs are Material's, 48dp high and never scrolled; content scrolled
-            // under them keeps its full bounds to the checks, which then count a tab as covered
-            // where it lies over that content (seen 19 November: a chip under "Security").
+            // Tabs are Material's, 48dp high and never scrolled; content scrolled under them keeps
+            // its full bounds to the checks, which then count a tab as covered where it lies over
+            // that content (seen 19 November: a chip under a tab).
             item.testTag?.toString().orEmpty().startsWith("tab-") ||
             // The handle of a sheet is Material's own, 32dp wide; the whole sheet takes the swipe.
             item.contentDescription?.toString() == "Drag handle" || words(item) == "Drag handle"
@@ -450,14 +451,16 @@ abstract class AppTest {
     }
 
     /**
-     * Touches "Sign out" on the account's profile, which is open. Where signing out would cost
-     * encrypted messages that is asked first, and answered with signing out all the same.
+     * Touches "Sign out" at the foot of the settings' list, which it opens. Where signing out
+     * would cost encrypted messages that is asked first, and answered with signing out all the
+     * same.
      */
     protected fun signOutHere() {
+        openSettings()
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
         val answer = hasTestTag("sign-out-anyway") or hasTestTag("sign-out-confirm")
         // The question comes, or signing out goes ahead without it (the button says so, or
-        // the account's screen is gone already).
+        // the settings are gone already).
         waitUntil("the question, or signing out") {
             app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
                 app.onAllNodes(hasTestTag("sign-out") and hasText(t("Signing out…")))
@@ -467,7 +470,6 @@ abstract class AppTest {
         if (app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty()) app.onNode(answer).performClick()
     }
 
-    /** Goes to one of the tabs of the account's screen: profile, settings, security or devices. */
     /**
      * To the emoji of a verification that both sides have agreed to: on a device with a camera
      * (the emulator has one) they are a step away from the code that the other one shows.
@@ -482,9 +484,43 @@ abstract class AppTest {
         waitFor("the emoji", hasTestTag("emoji"))
     }
 
-    protected fun accountTab(name: String) {
-        waitFor("the tab $name of the account", hasTestTag("tab-$name"))
-        app.onNodeWithTag("tab-$name").performClick()
+    /** Whether something is there that `matcher` finds. */
+    private fun there(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+
+    /**
+     * Opens the settings (SettingsList.kt), at the subject `page` where one is given, else at their
+     * list: from the rooms by one's own picture over them, from another page of the settings by
+     * the list again, as a finger would.
+     */
+    protected fun openSettings(page: SettingsPage? = null) {
+        val list = hasTestTag("settings-list")
+        val title = hasTestTag("settings-title")
+        // (From a page they were opened at straight away, back is out of the settings: in again.)
+        repeat(3) {
+            app.waitForIdle()
+            waitUntil("the rooms, or the settings") { there(title) || there(hasTestTag("me")) }
+            when {
+                there(list) -> return@repeat
+                there(title) -> app.onNodeWithTag("settings-back").performClick()
+                else -> app.onNodeWithTag("me").performClick()
+            }
+        }
+        waitFor("the settings' list", list)
+        if (page == null) return
+        app.onNodeWithTag("settings-${page.key}").performScrollTo().performClick()
+        waitFor("the settings' page ${page.key}", hasTestTag("settings-page-${page.key}"))
+        // (The list has slid away: what is found next is on the page.)
+        app.waitForIdle()
+    }
+
+    /** Out of the settings, from whichever page of them: back, and back again from their list. */
+    protected fun leaveSettings() {
+        repeat(3) {
+            app.waitForIdle()
+            if (!there(hasTestTag("settings-title"))) return
+            app.onNodeWithTag("settings-back").performClick()
+        }
+        waitUntil("the settings left") { !there(hasTestTag("settings-title")) }
     }
 
     /**

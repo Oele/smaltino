@@ -321,7 +321,7 @@ final class RoomListMoreTests: RoomListTest {
 
         // Signing out forgets what was written: signed in again, it is not there.
         back()
-        tap(app.buttons["account"], until: app.buttons["sign-out"], "the account's menu")
+        openSettings()
         signOutHere()
         let username = app.textFields["username"]
         XCTAssertTrue(username.waitForExistence(timeout: 30), "the sign-in form after signing out")

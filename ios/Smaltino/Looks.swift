@@ -296,7 +296,7 @@ extension View {
     /// theme too, iOS's own row's colour (`Palette.formRow`). At half height iOS draws the sheet
     /// as glass, and the rows it gives the form there let through what lies under the sheet:
     /// the quiet words of an empty field (`Text.quiet`) were 4.5:1 in dark on such a row,
-    /// #C6C6C6 on #535354 over the account's screen (ThemesTests), where black's rows and a
+    /// #C6C6C6 on #535354 over the settings (ThemesTests), where black's rows and a
     /// known scheme's, the app's own, kept 11:1.
     func solidRows() -> some View {
         listRowBackground(FormRowGround())

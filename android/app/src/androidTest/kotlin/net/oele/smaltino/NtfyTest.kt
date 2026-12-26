@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -19,6 +18,7 @@ import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.SyncState
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -138,8 +138,7 @@ class NtfyTest : AppTest() {
 
         // ntfy chosen in the settings: it gives an endpoint at its server, where the gateway is
         // found, and the homeserver is told of both.
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         app.onNodeWithTag("woken-$NTFY").performScrollTo().performClick()
         waitForPushers("ntfy's endpoint told to the homeserver", token) { it.size == 1 }
         val pusher = distributors(token).single()

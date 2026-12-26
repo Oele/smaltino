@@ -1947,7 +1947,7 @@ final class MessageActionTests: RoomTest {
             back()
             _ = row.waitForExistence(timeout: 5)
         }
-        openSettings()
+        openSettings("appearance")
         let appearance = app.segmentedControls["appearance"]
         reach(appearance, "the choice of light or dark")
         appearance.buttons["Dark"].tap()

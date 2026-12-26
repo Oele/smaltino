@@ -72,7 +72,7 @@ final class ScrollPressTests: RoomTest {
         let name = "sam\(Lab.run)"
         try await lab.register(name, "sam-secret-1")
         signIn(lab, name, "sam-secret-1")
-        openAccount()
+        openSettings("security")
         let create = element("create-recovery-key")
         tap(element("security"), until: create, "the security screen")
         scrolls(from: create, by: -150, "a recovery key") { what in

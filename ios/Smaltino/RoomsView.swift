@@ -41,12 +41,13 @@ struct RoomsView: View {
     @State private var securing = false
     /// Whether that was opened to answer who asks to verify: it goes with the verification.
     @State private var answering = false
-    /// Whether the account's screen is open (AccountView.swift).
+    /// Whether the settings are open (AccountView.swift).
     @State private var accounting = false
     /// Whether it opened at the choice of when pictures show (MediaOffer.swift).
     @State private var accountAtPictures = false
-    /// Whether it opens at the devices: the account's new identity is not the user's (ReplacedView.swift).
-    @State private var accountAtDevices = false
+    /// The page it opens at: that of conversations for the choice of pictures, the devices where the
+    /// account's new identity is not the user's (ReplacedView.swift); nil for its list.
+    @State private var accountAt: SettingsPage?
     /// What is being started from the "+", while its form is open.
     @State private var starting: Starting?
     /// A room that a link from outside leads to and the user is not in, while joining it is
@@ -171,6 +172,7 @@ struct RoomsView: View {
         // choice (MediaOffer.swift).
         .environment(\.pictureSetting) {
             accountAtPictures = true
+            accountAt = .conversations
             accounting = true
         }
         // What lies over either: it stays where a large iPhone is turned, from one to the other.
@@ -187,10 +189,10 @@ struct RoomsView: View {
         }
         .sheet(isPresented: $accounting, onDismiss: {
             accountAtPictures = false
-            accountAtDevices = false
+            accountAt = nil
         }) {
             ParentalGate(session: session) {
-                AccountView(session: session, atPictures: accountAtPictures, atDevices: accountAtDevices)
+                AccountView(session: session, at: accountAt, atPictures: accountAtPictures)
             }
         }
         .sheet(item: $starting) { kind in
@@ -286,7 +288,7 @@ struct RoomsView: View {
     }
 
     /// Follows a link the app was opened at (OutsideLinks.swift). What lay over the list goes
-    /// first: the account's screen, the security, a form for something new.
+    /// first: the settings, the security, a form for something new.
     private func followOutside(_ link: String) async {
         let target = try? await session.client.linkTarget(link: link)
         let covered = securing || accounting || starting != nil || session.listState.covered || linkJoining != nil || linkedPerson != nil || nowhere
@@ -394,7 +396,7 @@ struct RoomsView: View {
             if !compact {
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
                 ToolbarItem(placement: .topBarLeading) {
-                    // The account's screen: who is signed in, the settings (notifications
+                    // The settings: who is signed in, and a page a subject (notifications
                     // among them), security, the devices, and signing out. (The user's own
                     // picture and name, as on Android: AccountPicture.swift.)
                     AccountPicture(session: session, again: accounting) { accounting = true }
@@ -496,7 +498,7 @@ struct RoomsView: View {
         // (The account's identity replaced on another device: first whether that was the user.)
         if let replaced = session.security?.replaced {
             let banner = ReplacedBanner(replaced: replaced, placement: placement, yes: { securing = true }, no: {
-                accountAtDevices = true
+                accountAt = .devices
                 accounting = true
             })
             if placement == .card { banner.bannerRow() } else { banner }

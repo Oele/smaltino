@@ -9,7 +9,6 @@ import android.provider.Settings
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
@@ -21,6 +20,7 @@ import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.UUID
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -129,8 +129,7 @@ class OutsideLinkTest : AppTest() {
         register("ulao$run", "ula-secret-1")
         signIn("ulao$run", "ula-secret-1")
         waitFor("the room list", hasTestTag("search-open"))
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.CONVERSATIONS)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             // Android asks which app opens such a link: nothing to set.
             assertTrue(app.onAllNodes(hasText(t("Matrix links"))).fetchSemanticsNodes().isEmpty())
@@ -158,8 +157,7 @@ class OutsideLinkTest : AppTest() {
         try {
             startAgain()
             waitFor("the room list again", hasTestTag("search-open"))
-            app.onNode(hasContentDescription(t("Account"))).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.CONVERSATIONS)
             waitFor("the row, allowed", hasTestTag("matrix-links-allowed"))
             app.onNodeWithTag("matrix-links-allowed").performScrollTo()
             waitFor("what it says", hasText(t("Links to rooms, messages and people open in Smaltino, those from matrix.to too.")))

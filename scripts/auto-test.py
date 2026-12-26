@@ -347,10 +347,10 @@ def app_signed_in(server, name, password):
 
 
 def stay_connected():
-    """smaltino's "Stay connected" turned on as a person does it: the room list's Account, its
-    Settings, the switch (further down the page); then its notification is there."""
+    """smaltino's "Stay connected" turned on as a person does it: the room list's Account, the
+    settings' Notifications, the switch (further down the page); then its notification is there."""
     tap(wait("the room list's Account", lambda: find(screen(), "Account")))
-    tap(wait("the account's Settings", lambda: find(screen(), "Settings")))
+    tap(wait("the settings' Notifications", lambda: find(screen(), "Notifications")))
     for _ in range(12):
         row = find(screen(), "Stay connected")
         if row:
@@ -395,11 +395,11 @@ def keep(stem):
 
 def notifications_show(choice, says):
     """smaltino's "Show in notifications" set to `choice` ("Everything", "Name only" or
-    "Nothing") as a person does it: the room list's Account, its Settings, the choice, which
-    then `says` what it means; then the phone goes back to the home screen."""
+    "Nothing") as a person does it: the room list's Account, the settings' Notifications, the
+    choice, which then `says` what it means; then the phone goes back to the home screen."""
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity", timeout=60)
     tap(wait("the room list's Account", lambda: find(screen(), "Account")))
-    tap(wait("the account's Settings", lambda: find(screen(), "Settings")))
+    tap(wait("the settings' Notifications", lambda: find(screen(), "Notifications")))
     tap(wait(f"“{choice}” in Show in notifications", lambda: find(screen(), choice)))
     wait(f"“{choice}” chosen", lambda: find(screen(), says), seconds=10)
     adb("shell", "input", "keyevent", "KEYCODE_HOME")

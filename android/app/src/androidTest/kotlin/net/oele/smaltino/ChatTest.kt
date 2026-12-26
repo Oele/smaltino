@@ -101,6 +101,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 
 /** Rooms and messages: what two people do with each other. */
 @RunWith(AndroidJUnit4::class)
@@ -397,8 +398,6 @@ class ChatTest : AppTest() {
         assertTrue("no conversation open", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
 
         // One's own picture and name over the list lead to the account.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText(t("Sign in")))
         assertTrue(account.stage.value is Stage.SignedOut)
@@ -1565,12 +1564,11 @@ class ChatTest : AppTest() {
             // Maps switched on for encrypted rooms: there is the map.
             app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
             waitFor("the list, with what it is", hasText("[${t("Location")}]", substring = true))
-            app.onNode(hasContentDescription(t("Account"))).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.PRIVACY)
             waitFor("the switch", hasTestTag("maps-on"))
             app.onNodeWithTag("maps-on").performScrollTo().performClick()
             waitFor("the switch, turned", hasTestTag("maps-off"))
-            app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+            leaveSettings()
             app.onNodeWithText("Kiln").performClick()
             waitFor("the map of the kiln", hasContentDescription(t("Map of {place}", "place" to "The kiln")))
             shot("place")
@@ -1998,8 +1996,7 @@ class ChatTest : AppTest() {
 
         // Ann keeps both to herself.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the switches", hasTestTag("online-status-off"))
         app.onNodeWithTag("read-receipts-off").performScrollTo().performClick()
         waitFor("read receipts off", hasTestTag("read-receipts-on"))
@@ -2047,8 +2044,7 @@ class ChatTest : AppTest() {
 
         // Ann's own, from the suggestions.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("her status", hasTestTag("set-status"))
         app.onNodeWithTag("set-status").performScrollTo().performClick()
         waitFor("the suggestions", hasText("🌴 ${t("On holiday")}"))

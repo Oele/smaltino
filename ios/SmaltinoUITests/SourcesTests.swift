@@ -45,7 +45,7 @@ final class SourcesTests: FurnitureTest {
         back()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
         back()
-        openSettings()
+        openSettings("about")
         let developer = toggle("developer-mode")
         XCTAssertFalse(isOn(developer), "off, as it comes")
         shot("devtools-setting")

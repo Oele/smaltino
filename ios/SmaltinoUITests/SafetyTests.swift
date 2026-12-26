@@ -84,13 +84,13 @@ final class SafetyTests: AppTest {
         XCTAssertFalse(app.buttons["start"].exists, "no rooms")
     }
 
-    /// Under About in the account's screen: a mail to the project, its help, the rules, the version.
+    /// The settings' page About and help: a mail to the project, its help, the rules, the version.
     func testAboutSaysWhereToWriteAndWhereHelpIs() async throws {
         let lab = try Lab()
         let me = "cas\(Lab.run)"
         try await lab.register(me, "cas-secret-1")
         signIn(lab, me, "cas-secret-1")
-        openAccount()
+        openSettings("about")
         reach(element("about-rules"), "the rules, under About")
         // The app and its UI tests share CURRENT_PROJECT_VERSION and the generated Build.swift.
         let number = try XCTUnwrap(Bundle(for: SafetyTests.self).object(forInfoDictionaryKey: "CFBundleVersion") as? String)
@@ -113,7 +113,7 @@ final class SafetyTests: AppTest {
         let room = "Clay \(run)"
         _ = try await mine.createRoom(named: room, invite: [])
         signIn(lab, me, "max-secret-1")
-        openAccount()
+        openSettings("about")
         let report = element("about-report")
         let preview = element("report-preview")
         let close = app.buttons["report-close"]
@@ -177,7 +177,7 @@ final class SafetyTests: AppTest {
 
         // Shared only through the device's own sheet, where the user picks with whom.
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        openAccount()
+        openSettings("about")
         reach(report, "reporting a problem once more")
         tap(report, until: preview, "the preview once more")
         app.buttons["report-share"].tap()
@@ -188,7 +188,7 @@ final class SafetyTests: AppTest {
         app.terminate()
         app.launchArguments = ["--mute", "-brightness", "dark"]
         app.launch()
-        openAccount()
+        openSettings("about")
         reach(report, "reporting a problem, in dark")
         tap(report, until: preview, "the preview in dark")
         settle()
@@ -230,7 +230,7 @@ final class SafetyTests: AppTest {
         XCTAssertFalse(element("public Glaze \(run) night").exists, "the room marked 18+ left out")
         element("cancel").tap()
 
-        openSettings()
+        openSettings("conversations")
         let adult = toggle("adult-rooms")
         XCTAssertFalse(isOn(adult), "off, as an account comes")
         XCTAssertTrue(adult.label.contains("Show rooms marked as adult in the directory"), adult.label)

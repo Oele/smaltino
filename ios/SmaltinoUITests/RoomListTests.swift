@@ -209,7 +209,7 @@ final class RoomListTests: RoomListTest {
         shot("unread-counts")
 
         let key = "show-unread-counts"
-        openSettings()
+        openSettings("conversations")
         let counts = toggle(key)
         XCTAssertTrue(isOn(counts))
         XCTAssertTrue(counts.label.contains("Show unread counts"))
@@ -248,7 +248,7 @@ final class RoomListTests: RoomListTest {
         try await eventually("the manual dot") { abs(width(plain, gold) - 10) < 2 }
         shot("unread-marked")
 
-        openSettings()
+        openSettings("conversations")
         XCTAssertFalse(isOn(toggle(key)))
         flip(key)
         XCTAssertTrue(isOn(counts))

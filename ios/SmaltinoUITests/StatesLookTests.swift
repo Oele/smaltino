@@ -208,11 +208,11 @@ final class StatesLookTests: RoomTest {
         signIn(lab, login, password)
         let entry = app.buttons["room \(title)"]
         XCTAssertTrue(entry.waitForExistence(timeout: 60))
-        openSettings()
+        openSettings("language")
         let spanish = element("language-es")
         reach(spanish, "the languages")
         spanish.tap()
-        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Idioma"].waitForExistence(timeout: 10))
         XCTAssertTrue(spanish.isSelected)
         closeAccount()
 
@@ -317,13 +317,14 @@ final class StatesLookTests: RoomTest {
         XCTAssertTrue(entry.waitForExistence(timeout: 60))
 
         // Sign in at the defaults. Each new test starts with --forget-everything.
-        openSettings()
+        openSettings("language")
         let spanish = element("language-es")
         reach(spanish, "the languages")
         XCTAssertTrue(element("language-device").isSelected)
         spanish.tap()
-        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Idioma"].waitForExistence(timeout: 10))
         XCTAssertTrue(spanish.isSelected)
+        openSettings("appearance")
         let menu = element("font-interface")
         reach(menu, "the interface typeface")
         // Read the choice in one query. Asking for .label on a missing
@@ -1128,8 +1129,7 @@ final class StatesLookTests: RoomTest {
         // The devices, while the server is asked for them.
         XCTAssertTrue(app.buttons["room \(bare)"].waitForExistence(timeout: 30), "the list")
         held = try await rule(proxy, ["action": "hold", "path": "/devices$"])
-        openAccount()
-        element("devices").tap()
+        openSettings("devices")
         try await placeholdersGiveWay("devices", proxy, held, words: "Loading devices…", row: nil)
         XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "this device")
     }
@@ -1421,7 +1421,7 @@ final class StatesLookTests: RoomTest {
         signIn(lab, name, "olav-secret-1")
         let words = "The two new passwords are not the same."
         let differ = {
-            self.openAccount()
+            self.openSettings("account")
             self.reach(self.element("change-password"), "the way to another password")
             self.element("change-password").tap()
             self.write("not the password", in: "password-old")

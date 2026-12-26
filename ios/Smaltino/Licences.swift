@@ -30,7 +30,7 @@ struct Licences: Decodable {
     }()
 }
 
-/// The open-source licences, from About on the account's screen, as Element X has them in its
+/// The open-source licences, from the settings' page About and help, as Element X has them in its
 /// settings: that the app is open source and under which licence, the way to its source code,
 /// and every part of others' with its version and licence, a group at a time. As on Android
 /// and the web.

@@ -69,14 +69,12 @@ struct SealedRoomSettings: View {
 }
 
 /// In the settings: whether messages may play their effects (confetti and the like) over
-/// the conversation. As on Android (ui/Account.kt, `EffectsSetting`).
+/// the conversation, a row. As on Android (ui/Account.kt, `EffectsSetting`).
 struct EffectsSetting: View {
     var body: some View {
         let choices = ConversationChoices.shared
-        Section {
-            Setting(t("Effects"),
-                    t("A message with 🎉, 🎆, ❄️, 💝, 🎈 or 🫧 plays confetti, fireworks, snow, hearts, balloons or bubbles over the conversation as it arrives. Also with /confetti, /fireworks, /snow, /hearts, /balloons and /bubbles. Never where the device asks for less motion."),
-                    on: choices.effects, id: "effects") { choices.playEffects($0) }
-        }
+        Setting(t("Effects"),
+                t("A message with 🎉, 🎆, ❄️, 💝, 🎈 or 🫧 plays confetti, fireworks, snow, hearts, balloons or bubbles over the conversation as it arrives. Also with /confetti, /fireworks, /snow, /hearts, /balloons and /bubbles. Never where the device asks for less motion."),
+                on: choices.effects, id: "effects") { choices.playEffects($0) }
     }
 }

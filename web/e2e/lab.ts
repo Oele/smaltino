@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { SettingsPage } from "../src/settingsPlace";
 // Direct Matrix API calls against the lab homeserver, for arranging test situations that
 // the app itself cannot create yet.
 
@@ -320,17 +321,58 @@ export async function startNew(page: Page, what: "Chat with someone" | "New room
   await page.getByRole("menuitem", { name: what }).click();
 }
 
+/** What the settings' pages are called, in English, by the names of their own they have in the app. */
+export const SUBJECTS: Record<SettingsPage, string> = {
+  account: "Account",
+  devices: "Devices",
+  security: "Security",
+  notifications: "Notifications",
+  privacy: "Privacy",
+  conversations: "Conversations",
+  appearance: "Appearance",
+  language: "Language",
+  about: "About and help",
+};
+
+/** The settings, whatever is open in them: the list of subjects, a page, or both beside each other. */
+export function settingsDialog(page: Page): Locator {
+  return page.locator("dialog.settings");
+}
+
+/** The page of the settings that is open, or that of `subject`. */
+export function settingsPage(page: Page, subject?: SettingsPage): Locator {
+  return settingsDialog(page).locator(subject ? `.settings-page[data-page="${subject}"]` : ".settings-page");
+}
+
 /**
- * Signs out at the foot of the account's profile, where Android has it too. Where signing
+ * Opens the settings, at the page of `subject`, and resolves to that page; without one at the
+ * list, and resolves to the whole. From wherever one is, the settings open or not, on a wide
+ * window and on a narrow one, and in any language.
+ */
+export async function openSettings(page: Page, subject?: SettingsPage): Promise<Locator> {
+  const settings = settingsDialog(page);
+  if (!(await settings.isVisible())) await page.locator("button.me").click();
+  await expect(settings).toBeVisible();
+  const list = settings.locator(".settings-list");
+  await expect(list.or(settings.locator(".settings-page")).first()).toBeVisible();
+  // (On a narrow window the page that is open stands over the list.)
+  if (!(await list.isVisible())) await settings.locator("header .dialog-back").click();
+  if (!subject) return settings;
+  await list.getByTestId(`settings-${subject}`).click();
+  const opened = settingsPage(page, subject);
+  await expect(opened).toBeVisible();
+  return opened;
+}
+
+/**
+ * Signs out at the foot of the settings' list, where Android and iOS have it too. Where signing
  * out would cost encrypted messages that is asked first, and answered with signing out all
  * the same.
  */
 export async function signOut(page: Page): Promise<void> {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: "Sign out", exact: true }).click();
   const answer = page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ });
-  const account = page.getByRole("dialog", { name: "Account" });
   // The question comes, or the page goes on without it (and is loaded again, signed out).
   await expect
     .poll(
@@ -339,7 +381,7 @@ export async function signOut(page: Page): Promise<void> {
           await answer.click();
           return true;
         }
-        return (await account.count().catch(() => 1)) === 0;
+        return (await settings.count().catch(() => 1)) === 0;
       },
       { timeout: 30_000 },
     )

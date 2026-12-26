@@ -934,7 +934,7 @@ final class CallTests: RoomTest {
 
         app.launchArguments += ["--no-microphone", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
         signIn(lab, me, "ann-secret-1")
-        openSettings()
+        openSettings("appearance")
         let sizes = app.segmentedControls["text-size"]
         reach(sizes, "the sizes of text")
         sizes.buttons["Largest"].tap()
@@ -947,7 +947,7 @@ final class CallTests: RoomTest {
         let screen = element("call-screen")
         let out = element("call-leave")
         for language in ["nl", "es"] {
-            openSettings()
+            openSettings("language")
             reach(element("language-\(language)"), "the languages")
             element("language-\(language)").tap()
             closeAccount()

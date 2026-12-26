@@ -459,7 +459,7 @@ extension RoomTest {
     /// Chooses light, dark or black (`which`, as the segment says it) in the settings, and
     /// comes back to the rooms.
     func appearance(_ which: String) {
-        openSettings()
+        openSettings("appearance")
         let choices = app.segmentedControls["appearance"]
         reach(choices, "the choice of light or dark")
         choices.buttons[which].tap()

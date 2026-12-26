@@ -312,7 +312,7 @@ final class TrustTests: AppTest {
     /// Chooses light, dark or black (as the segment says it) in the settings, and comes back
     /// to the rooms.
     private func appearance(_ which: String) {
-        openSettings()
+        openSettings("appearance")
         let choices = app.segmentedControls["appearance"]
         reach(choices, "the choice of light or dark")
         choices.buttons[which].tap()
@@ -322,7 +322,7 @@ final class TrustTests: AppTest {
 
     /// Opens the account and touches "Sign out", drawn up to it.
     private func askToSignOut() {
-        openAccount()
+        openSettings()
         reach(app.buttons["sign-out"], "Sign out")
         app.buttons["sign-out"].tap()
     }
@@ -421,7 +421,7 @@ final class TrustTests: AppTest {
         // The other device signs out; once this one has heard (a sync later), it is the last.
         try await other.client.logout()
         let strong = app.alerts["Sign out without recovery?"]
-        openAccount()
+        openSettings()
         reach(app.buttons["sign-out"], "Sign out")
         let until = Date().addingTimeInterval(60)
         while true {

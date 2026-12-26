@@ -6,13 +6,6 @@ final class LookTests: RoomTest {
     /// Every screen pictured is looked over for accessibility as well (Audit.swift).
     override var audited: Bool { true }
 
-    /// Back from a page of the account's screen to its first.
-    private func backToTheAccount() {
-        let bars = app.navigationBars
-        bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
-        XCTAssertTrue(element("sign-out").waitForExistence(timeout: 10), "the account's first page")
-    }
-
     /// Chooses `face` in the list that drops down from the choice the tests know as `id`
     /// (`font-interface` or `font-chat`), and waits until the choice says it.
     private func choose(_ face: String, in id: String) {
@@ -191,7 +184,7 @@ final class LookTests: RoomTest {
         back()
 
         // The account's security, a sheet of its own that is no list: its ground pure black.
-        openAccount()
+        openSettings("security")
         tap(element("security"), until: app.buttons["security-close"], "the account's security")
         try await eventually("the account's security on pure black") {
             let ground = self.colour(at: CGPoint(x: 3, y: self.app.windows.firstMatch.frame.midY))
@@ -268,8 +261,8 @@ final class LookTests: RoomTest {
         back()
 
         // Letting a new device in by a QR code: a screen of its own that is no list.
-        openAccount()
-        tap(element("devices"), until: app.buttons["link-device-open"], "the devices, with the way to link one")
+        openSettings("devices")
+        XCTAssertTrue(app.buttons["link-device-open"].waitForExistence(timeout: 60), "the devices, with the way to link one")
         app.buttons["link-device-open"].tap()
         XCTAssertTrue(app.buttons["link-show"].waitForExistence(timeout: 15), "the way to show a code")
         try await ground(beside: app.buttons["link-show"], "linking a device on pure black", "black-link-device",
@@ -641,7 +634,7 @@ final class LookTests: RoomTest {
             if larger {
                 // (At this size the settings have a chip for each look, in the segments' order:
                 // Choices.swift, `chipsAtLargeText`.)
-                openSettings()
+                openSettings("appearance")
                 let chip = element("appearance-\(["system", "light", "dark", "black"].firstIndex(of: look) ?? 0)")
                 reach(chip, "the chip for \(look)")
                 chip.tap()
@@ -693,7 +686,7 @@ final class LookTests: RoomTest {
     /// The grounds are iOS's own in light and dark, and only the accent is the theme's
     /// (design step 9, Q1: neutral grounds on all three apps, the theme's colour for buttons,
     /// links, chosen things, badges): the room list and the conversation white by day and
-    /// black by night; a page of cards (the account's screen, a room's info) and a sheet (a new
+    /// black by night; a page of cards (the settings, a room's info) and a sheet (a new
     /// room) in iOS's grouped greys, white cards on grey by day, its dark grey by night; not
     /// the theme's own surfaces, and nowhere a warm tint (as the theme's had until 28
     /// November 2026). A count of what is unread is on the
@@ -740,16 +733,15 @@ final class LookTests: RoomTest {
             flat(beside: row, day: day, look, "the room list")
             shot("step9a-rooms-\(look)")
 
-            // The account's screen: a page of cards; and the settings.
-            openAccount()
-            let settings = element("settings")
+            // The settings' list: a page of cards; and a page of them.
+            openSettings()
             settle()
-            cards(beside: settings, inSheet: true, day: day, look, "the account's screen")
+            cards(beside: element("settings-devices"), inSheet: true, day: day, look, "the settings' list")
             shot("step9a-account-\(look)")
-            tap(settings, until: app.navigationBars["Settings"], "\(look): the settings")
-            settle()
+            openSettings("notifications")
             shot("step9a-settings-\(look)")
             // A code for parental control, set (the second time and after, changed).
+            openSettings("parental")
             let way = element(codeSet ? "parental-change-code" : "parental-setup")
             reach(way, "\(look): the way to a code for parental control")
             way.tap()
@@ -821,11 +813,11 @@ final class LookTests: RoomTest {
         // A row's chevron in the quiet role, as Android's and the web's: in black as light as
         // the quiet words (#D3C4B4), not iOS's dim grey (some 80 on its dark ground). (The
         // chevron alone: of the row, the 20 points that end 10 before its end, past any words.)
-        openAccount()
-        let frame = element("settings").frame
+        openSettings()
+        let frame = element("settings-devices").frame
         XCTAssertTrue(anyPixel(in: CGRect(x: frame.maxX - 30, y: frame.midY - 4, width: 20, height: 8)) {
             $0.red + $0.green + $0.blue > 3 * 0xB0
-        }, "the chevron of the settings' row in the quiet role, not iOS's dim grey")
+        }, "the chevron of a subject's row in the quiet role, not iOS's dim grey")
         closeAccount()
     }
 
@@ -906,12 +898,12 @@ final class LookTests: RoomTest {
         back()
 
         // As an account comes.
-        openAccount()
+        openSettings("account")
         let name = element("own-name-shown")
         let inRoboto = name.frame.width
         XCTAssertGreaterThan(inRoboto, 0, "one's own name")
         shot("typeface-account-roboto")
-        tap(element("settings"), until: app.navigationBars["Settings"], "the settings")
+        openSettings("appearance")
         reach(element("font-chat"), "the typefaces")
         XCTAssertEqual(element("font-interface-chosen").label, "Roboto", "the interface in Roboto, as an account comes")
         XCTAssertEqual(element("font-chat-chosen").label, "Inter", "conversations in Inter")
@@ -920,13 +912,13 @@ final class LookTests: RoomTest {
         // Roboto Serif for the interface: one's name is drawn wider.
         choose("Roboto Serif", in: "font-interface")
         shot("typefaces-interface-serif")
-        backToTheAccount()
+        openSettings("account")
         try await eventually("one's name, in Roboto Serif") { abs(name.frame.width - inRoboto) > 3 }
         let inSerif = name.frame.width
         shot("typeface-account-serif")
 
         // Roboto Mono for conversations: each letter as wide as an m, so more lines.
-        tap(element("settings"), until: app.navigationBars["Settings"], "the settings again")
+        openSettings("appearance")
         choose("Roboto Mono", in: "font-chat")
         shot("typefaces-chat-mono")
         closeAccount()
@@ -943,10 +935,10 @@ final class LookTests: RoomTest {
         XCTAssertTrue(said.waitForExistence(timeout: 60), "the conversation, after a new start")
         try await eventually("still in Roboto Mono") { abs(said.frame.height - inMono) < 2 }
         back()
-        openAccount()
+        openSettings("account")
         try await eventually("one's name still in Roboto Serif") { abs(name.frame.width - inSerif) < 2 }
         shot("typeface-account-serif-after-a-new-start")
-        tap(element("settings"), until: app.navigationBars["Settings"], "the settings after a new start")
+        openSettings("appearance")
         reach(element("font-chat"), "the typefaces")
         XCTAssertEqual(element("font-interface-chosen").label, "Roboto Serif", "kept")
         XCTAssertEqual(element("font-chat-chosen").label, "Roboto Mono", "kept")
@@ -960,11 +952,10 @@ final class LookTests: RoomTest {
         shot("typeface-conversation-inter-again")
     }
 
-    /// The settings as Android's are (ui/Account.kt, its Settings tab): in its order, with its
-    /// words, and with its kinds of control: switches, chips for what is heard of and for
-    /// the language, segments for pictures, light or dark and the size of text, a list that
-    /// drops down for each typeface. (Then the lock, which Android has under Security, and
-    /// parental control.) A chip does what it says: the account hears of conversations of
+    /// The settings as Android's are (ui/Account.kt): the same subjects in the same order, each
+    /// page's settings in its order, with its words, and with its kinds of control: switches,
+    /// chips for what is heard of and for the language, segments for pictures, light or dark and
+    /// the size of text, a list that drops down for each typeface. A chip does what it says: the account hears of conversations of
     /// two only when mentioned, at the server, and of all of them again.
     func testTheSettingsAreAndroidsInItsOrderWordsAndControls() async throws {
         let lab = try Lab()
@@ -972,7 +963,7 @@ final class LookTests: RoomTest {
         let ines = try await lab.register(me, "ines-secret-1", signedIn: true)
 
         signIn(lab, me, "ines-secret-1")
-        openSettings()
+        openSettings("notifications")
         // A chip, touched: mentions and keywords only, in conversations of two.
         let mentions = app.buttons["hearing-one-to-one-mentions"]
         reach(mentions, "the chips for conversations of two")
@@ -987,6 +978,7 @@ final class LookTests: RoomTest {
         app.buttons["hearing-one-to-one-all"].tap()
         try await eventually("all messages again, at the server") { try await ines.hearsAllOfConversationsOfTwo() }
         // Three segments for when pictures show.
+        openSettings("conversations")
         let shown = app.segmentedControls["show-media"]
         reach(shown, "when pictures show")
         XCTAssertEqual(shown.buttons.count, 3, "three segments for pictures")
@@ -994,12 +986,21 @@ final class LookTests: RoomTest {
                       "Always, In private rooms, Never")
         XCTAssertTrue(shown.buttons["In private rooms"].isSelected, "in private rooms, as an account comes")
 
-        // From the top again.
+        // The subjects, from the top down; then what each page has, with what it says and what
+        // kind of control it is. (A build for the simulator has no push: word of that stands
+        // for the switch.)
         closeAccount()
         openSettings()
-        // What there is, from the top down, with what it says and what kind of control it is.
-        // (A build for the simulator has no push: word of that stands for the switch.)
-        let order: [(XCUIElement, String)] = [
+        try await inOrder([
+            (element("settings-account"), "ines"), (element("settings-devices"), "Devices"),
+            (element("settings-security"), "Security"), (element("settings-notifications"), "Notifications"),
+            (element("settings-privacy"), "Privacy"), (element("settings-parental"), "Parental control"),
+            (element("settings-conversations"), "Conversations"), (element("settings-appearance"), "Appearance"),
+            (element("settings-language"), "Language"), (element("settings-about"), "About and help"),
+            (app.buttons["sign-out"], "Sign out"),
+        ])
+        openSettings("notifications")
+        try await inOrder([
             (element("push"), "Push"),
             (app.buttons["hearing-one-to-one-all"], "All messages"),
             (app.buttons["hearing-one-to-one-mentions"], "Mentions and keywords"),
@@ -1007,24 +1008,52 @@ final class LookTests: RoomTest {
             (app.switches["room-mentions"], "Messages to everyone (@room)"),
             (app.switches["invitations"], "Invitations"),
             (app.textFields["keyword-entry"], ""),
+        ])
+        openSettings("privacy")
+        try await inOrder([
             (app.switches["read-receipts"], "Read receipts"),
             (app.switches["online-status"], "Online status"),
             (app.switches["previews"], "Link previews in encrypted rooms"),
             (app.switches["maps"], "Maps in encrypted rooms"),
+            (element("ignored-people"), "Ignored people"),
+        ])
+        openSettings("conversations")
+        try await inOrder([
             (app.segmentedControls["show-media"], ""),
             (app.switches["invite-pictures"], "Pictures in invitations"),
-            (app.switches["adult-rooms"], "Show rooms marked as adult in the directory"),
             (app.switches["send-smaller"], "Send pictures smaller"),
-            (app.buttons["language-device"], "As the device has it"),
-            (app.buttons["language-nl"], "Nederlands"),
+            (app.switches["show-unread-counts"], "Show unread counts"),
+            (app.switches["effects"], "Effects"),
+            (app.switches["adult-rooms"], "Show rooms marked as adult in the directory"),
+        ])
+        openSettings("appearance")
+        try await inOrder([
             (app.segmentedControls["appearance"], ""),
             (app.segmentedControls["text-size"], ""),
-            (app.switches["effects"], "Effects"),
             (app.buttons["font-interface"], "Typeface of the interface"),
             (app.buttons["font-chat"], "Typeface of conversations"),
-            (app.switches["app-lock"], "App lock"),
-            (element("parental"), "Parental control"),
-        ]
+        ])
+        openSettings("language")
+        try await inOrder([
+            (app.buttons["language-device"], "As the device has it"),
+            (app.buttons["language-nl"], "Nederlands"),
+        ])
+        openSettings("security")
+        try await inOrder([(element("security"), "Verification and recovery"), (app.switches["app-lock"], "App lock")])
+        openSettings("parental")
+        try await inOrder([(element("parental-setup"), "")])
+        openSettings("about")
+        try await inOrder([
+            (element("about-account"), "Account"),
+            (element("about-licences"), "Open-source licences"),
+            (app.switches["developer-mode"], "Developer mode"),
+        ])
+        shot("settings-end")
+    }
+
+    /// That each of `order`, on the page that is open, says its words and stands further down the
+    /// page than the one before.
+    private func inOrder(_ order: [(XCUIElement, String)]) async throws {
         // (What an element is known by is not asked of it: that would look for it on the page,
         // where one that scrolled away is no more.)
         let named = { (control: XCUIElement) in control.description }
@@ -1048,7 +1077,6 @@ final class LookTests: RoomTest {
             }
             before = control
         }
-        shot("settings-end")
     }
 }
 
