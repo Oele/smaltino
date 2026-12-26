@@ -1,3 +1,17 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -113,6 +113,10 @@
+ version = "2.1.1"
+ default-features = false
+ 
++# smaltino: the version that ruma-html has. See vendor/README.md (messages whose HTML is without end).
++[dependencies.html5ever]
++version = "0.39.0"
++
+ [dependencies.imbl]
+ version = "7.0.2"
+ features = ["serde"]
 diff -ruN a/src/encryption_sync_service.rs b/src/encryption_sync_service.rs
 --- a/src/encryption_sync_service.rs
 +++ b/src/encryption_sync_service.rs
@@ -101,10 +115,259 @@ diff -ruN a/src/encryption_sync_service.rs b/src/encryption_sync_service.rs
          Ok(sync.next().await)
      }
  
+diff -ruN a/src/html_bounds.rs b/src/html_bounds.rs
+--- a/src/html_bounds.rs
++++ b/src/html_bounds.rs
+@@ -0,0 +1,240 @@
++// Made for smaltino on 2026-12-26, under the licence of the rest of this crate (Apache-2.0). See
++// vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
++
++//! Whether the HTML of a message can be read without harm.
++//!
++//! An event of 64 KB has room for twenty thousand elements inside each other.
++//! ruma-html takes such a tree apart with a function that calls itself for
++//! every level, which runs out of stack. And it has room for formatting that
++//! HTML's rules repeat in every paragraph after it, which makes millions of
++//! elements of it. So the tree is measured first, with the same parser and
++//! without making it: all that is kept of it is what is inside what.
++
++use std::{cell::RefCell, rc::Rc};
++
++use html5ever::{
++    Attribute, ExpandedName, LocalName, ParseOpts, QualName, ns, parse_fragment,
++    tendril::{StrTendril, TendrilSink},
++    tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink},
++};
++use ruma::events::room::message::MessageType;
++
++/// How many elements may be inside each other. (The specification has clients
++/// show a hundred; the sanitizer takes away what is deeper.)
++const DEEPEST: usize = 500;
++
++/// How many elements, attributes and pieces of text the tree may have. More
++/// than an event has room for, where nothing is repeated.
++const MOST: usize = 50_000;
++
++/// How many bytes are read before the tree is measured again.
++const STEP: usize = 256;
++
++/// Takes the formatting off a message whose HTML is not [`bounded`]: its plain
++/// text remains. To be called before the message is sanitized.
++pub(crate) fn drop_unbounded(message: &mut MessageType) {
++    let formatted = match message {
++        MessageType::Emote(content) => &mut content.formatted,
++        MessageType::Notice(content) => &mut content.formatted,
++        MessageType::Text(content) => &mut content.formatted,
++        _ => return,
++    };
++    if formatted.as_ref().is_some_and(|formatted| !bounded(&formatted.body)) {
++        *formatted = None;
++    }
++}
++
++/// Whether `html` makes a tree that is not too deep to be taken apart, nor too
++/// large to be held. (Tested in crates/smaltino-core/src/timeline.rs.)
++pub fn bounded(html: &str) -> bool {
++    // Each tag puts at most one element in the tree, and has at most all of the
++    // formatting before it repeated.
++    let tags = html.bytes().filter(|byte| *byte == b'<').count();
++    if tags * 2 < DEEPEST && (tags + 1).saturating_mul(html.len()) < MOST {
++        return true;
++    }
++    let measured = Rc::new(RefCell::new(Measured::default()));
++    let mut parser = parse_fragment(
++        Measure(measured.clone()),
++        ParseOpts::default(),
++        QualName::new(None, ns!(html), LocalName::from("div")),
++        Vec::new(),
++        true,
++    );
++    let mut rest = html;
++    while !rest.is_empty() {
++        let (step, after) = rest.split_at(rest.ceil_char_boundary(STEP));
++        parser.process(step.into());
++        if !measured.borrow().is_bounded() {
++            return false;
++        }
++        rest = after;
++    }
++    parser.finish();
++    let bounded = measured.borrow().is_bounded();
++    bounded
++}
++
++/// What is known of the tree so far.
++#[derive(Default)]
++struct Measured {
++    /// Of each element, in the order in which they were made, the one it is in.
++    parents: Vec<Option<usize>>,
++    /// Of each element, whether the last thing in it is text.
++    ends_in_text: Vec<bool>,
++    /// How many elements, attributes and pieces of text were made.
++    made: usize,
++}
++
++impl Measured {
++    fn is_bounded(&self) -> bool {
++        self.made <= MOST && self.depth() <= DEEPEST
++    }
++
++    fn depth(&self) -> usize {
++        let mut depths = vec![0; self.parents.len()];
++        let mut way_up = Vec::new();
++        for element in 0..self.parents.len() {
++            let mut at = Some(element);
++            let mut depth = 0;
++            while let Some(this) = at {
++                if depths[this] > 0 {
++                    depth = depths[this];
++                    break;
++                }
++                way_up.push(this);
++                at = self.parents[this];
++            }
++            while let Some(this) = way_up.pop() {
++                depth += 1;
++                depths[this] = depth;
++            }
++        }
++        depths.into_iter().max().unwrap_or(0)
++    }
++
++    fn make(&mut self, attributes: usize) -> usize {
++        self.made += 1 + attributes;
++        self.parents.push(None);
++        self.ends_in_text.push(false);
++        self.parents.len() - 1
++    }
++}
++
++/// An element: its place in what is [`Measured`], and its name.
++#[derive(Clone)]
++struct Element(Rc<(usize, QualName)>);
++
++impl Element {
++    fn place(&self) -> usize {
++        self.0.0
++    }
++}
++
++/// Measures the tree that the parser would have made.
++struct Measure(Rc<RefCell<Measured>>);
++
++impl Measure {
++    fn make(&self, name: QualName, attributes: usize) -> Element {
++        Element(Rc::new((self.0.borrow_mut().make(attributes), name)))
++    }
++
++    fn nameless(&self) -> Element {
++        self.make(QualName::new(None, ns!(), LocalName::from("")), 0)
++    }
++}
++
++impl TreeSink for Measure {
++    type Handle = Element;
++    type Output = ();
++    type ElemName<'a> = ExpandedName<'a>;
++
++    fn finish(self) {}
++
++    fn parse_error(&self, _: std::borrow::Cow<'static, str>) {}
++
++    fn get_document(&self) -> Element {
++        self.nameless()
++    }
++
++    fn elem_name<'a>(&'a self, target: &'a Element) -> ExpandedName<'a> {
++        target.0.1.expanded()
++    }
++
++    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _: ElementFlags) -> Element {
++        self.make(name, attrs.len())
++    }
++
++    fn create_comment(&self, _: StrTendril) -> Element {
++        self.nameless()
++    }
++
++    fn create_pi(&self, _: StrTendril, _: StrTendril) -> Element {
++        self.nameless()
++    }
++
++    fn append(&self, parent: &Element, child: NodeOrText<Element>) {
++        let mut measured = self.0.borrow_mut();
++        let is_text = matches!(child, NodeOrText::AppendText(_));
++        let goes_on = std::mem::replace(&mut measured.ends_in_text[parent.place()], is_text);
++        match child {
++            NodeOrText::AppendNode(node) => {
++                measured.parents[node.place()] = Some(parent.place());
++            }
++            NodeOrText::AppendText(_) if goes_on => {}
++            NodeOrText::AppendText(_) => measured.made += 1,
++        }
++    }
++
++    fn append_based_on_parent_node(
++        &self,
++        element: &Element,
++        prev_element: &Element,
++        child: NodeOrText<Element>,
++    ) {
++        let in_something = self.0.borrow().parents[element.place()].is_some();
++        if in_something {
++            self.append_before_sibling(element, child);
++        } else {
++            self.append(prev_element, child);
++        }
++    }
++
++    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
++
++    fn get_template_contents(&self, target: &Element) -> Element {
++        target.clone()
++    }
++
++    fn same_node(&self, x: &Element, y: &Element) -> bool {
++        x.place() == y.place()
++    }
++
++    fn set_quirks_mode(&self, _: QuirksMode) {}
++
++    fn append_before_sibling(&self, sibling: &Element, new_node: NodeOrText<Element>) {
++        let mut measured = self.0.borrow_mut();
++        match new_node {
++            NodeOrText::AppendNode(node) => {
++                measured.parents[node.place()] = measured.parents[sibling.place()];
++            }
++            NodeOrText::AppendText(_) => measured.made += 1,
++        }
++    }
++
++    fn add_attrs_if_missing(&self, _: &Element, attrs: Vec<Attribute>) {
++        self.0.borrow_mut().made += attrs.len();
++    }
++
++    fn remove_from_parent(&self, target: &Element) {
++        self.0.borrow_mut().parents[target.place()] = None;
++    }
++
++    fn reparent_children(&self, node: &Element, new_parent: &Element) {
++        for parent in &mut self.0.borrow_mut().parents {
++            if *parent == Some(node.place()) {
++                *parent = Some(new_parent.place());
++            }
++        }
++    }
++}
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -23,6 +23,8 @@
+@@ -20,9 +20,13 @@
+ use ruma::html::HtmlSanitizerMode;
+ 
+ pub mod encryption_sync_service;
++// smaltino: see vendor/README.md (messages whose HTML is without end).
++pub mod html_bounds;
  pub mod image_packs;
  pub mod notification_client;
  pub mod room_list_service;
@@ -167,7 +430,7 @@ diff -ruN a/src/notification_client.rs b/src/notification_client.rs
  
          if is_event_redacted(&event_for_redaction_check) {
              return Ok(NotificationStatus::EventRedacted);
-@@ -1185,7 +1195,8 @@
+@@ -1185,11 +1195,14 @@
      ) -> Result<Self, Error> {
          let event = match &raw_event {
              RawNotificationEvent::Timeline(raw_event) => {
@@ -177,6 +440,12 @@ diff -ruN a/src/notification_client.rs b/src/notification_client.rs
                  if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
                      SyncRoomMessageEvent::Original(ev),
                  )) = &mut event
+                 {
++                    // (smaltino: see vendor/README.md.)
++                    crate::html_bounds::drop_unbounded(&mut ev.content.msgtype);
+                     ev.content.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::Yes);
+                 }
+                 NotificationEvent::Timeline(Box::new(event))
 diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
 --- a/src/room_list_service/mod.rs
 +++ b/src/room_list_service/mod.rs
@@ -1202,6 +1471,44 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
          self.meta.aggregations.add(target.clone(), aggregation.clone());
          find_item_and_apply_aggregation(
              &self.meta.aggregations,
+diff -ruN a/src/timeline/event_item/content/message.rs b/src/timeline/event_item/content/message.rs
+--- a/src/timeline/event_item/content/message.rs
++++ b/src/timeline/event_item/content/message.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: a message whose HTML is too deep or too large to be read is
++// taken without it. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! Timeline item content bits for `m.room.message` events.
+ 
+@@ -33,7 +36,7 @@
+ };
+ use tracing::{error, trace};
+ 
+-use crate::DEFAULT_SANITIZER_MODE;
++use crate::{DEFAULT_SANITIZER_MODE, html_bounds::drop_unbounded};
+ 
+ /// An `m.room.message` event or extensible event, including edits.
+ #[derive(Clone)]
+@@ -51,6 +54,7 @@
+         edit: Option<RoomMessageEventContentWithoutRelation>,
+         remove_reply_fallback: RemoveReplyFallback,
+     ) -> Self {
++        drop_unbounded(&mut msgtype);
+         msgtype.sanitize(DEFAULT_SANITIZER_MODE, remove_reply_fallback);
+ 
+         let mut ret = Self { msgtype, edited: false, mentions };
+@@ -66,6 +70,7 @@
+     pub(crate) fn apply_edit(&mut self, mut new_content: RoomMessageEventContentWithoutRelation) {
+         trace!("applying edit to a Message");
+         // Edit's content is never supposed to contain the reply fallback.
++        drop_unbounded(&mut new_content.msgtype);
+         new_content.msgtype.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::No);
+         self.msgtype = new_content.msgtype;
+         self.mentions = new_content.mentions;
 diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/content/mod.rs
 --- a/src/timeline/event_item/content/mod.rs
 +++ b/src/timeline/event_item/content/mod.rs

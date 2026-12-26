@@ -4415,6 +4415,26 @@ test("a message from a time there is no date for is shown as any other", async (
   await expect(messages(a).locator("li.message").filter({ hasText: "and from here" })).toBeVisible();
 });
 
+// An event has room for formatting without end: fifteen thousand elements inside each other. The
+// page shows such a message in its plain words, and goes on.
+test("a message formatted without end is shown in plain words", async ({ browser }) => {
+  const run = runId();
+  const token = await apiToken(await register(`depthsol${run}`));
+  const ria = await register(`depthria${run}`);
+  const name = `Depths ${run}`;
+  const roomId = await createPlainRoom(token, name, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  const a = await openPage(browser);
+  await signIn(a, ria);
+  const html = { msgtype: "m.text", format: "org.matrix.custom.html" };
+  await sendRaw(token, roomId, { ...html, body: "so deep a kiln", formatted_body: "<b>".repeat(15_000) });
+  await expect(row(a, name)).toContainText("so deep a kiln");
+  await row(a, name).click();
+  await expect(messages(a).locator("li.message").filter({ hasText: "so deep a kiln" })).toBeVisible();
+  await sendRaw(token, roomId, { ...html, body: "a *kiln*", formatted_body: "a <b>kiln</b>" });
+  await expect(messages(a).locator("li.message").filter({ hasText: "a kiln" }).locator("b")).toHaveText("kiln");
+});
+
 /** Gives `user` the display name `name`, as another client could. */
 async function nameAs(token: string, user: User, name: string): Promise<void> {
   const answer = await fetch(`${LAB}/_matrix/client/v3/profile/${encodeURIComponent(user.userId)}/displayname`, {

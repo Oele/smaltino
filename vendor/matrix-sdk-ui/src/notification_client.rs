@@ -1201,6 +1201,8 @@ impl NotificationItem {
                     SyncRoomMessageEvent::Original(ev),
                 )) = &mut event
                 {
+                    // (smaltino: see vendor/README.md.)
+                    crate::html_bounds::drop_unbounded(&mut ev.content.msgtype);
                     ev.content.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::Yes);
                 }
                 NotificationEvent::Timeline(Box::new(event))

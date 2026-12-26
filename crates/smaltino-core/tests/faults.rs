@@ -6971,6 +6971,70 @@ async fn a_room_that_did_not_open_at_a_message_opens_there_when_asked_again() {
     drop(there);
 }
 
+/// A message whose formatting is without end is shown in its plain words, in the list and in the
+/// conversation, also where it comes as a correction, and what comes after it is shown too. (To
+/// take fifteen thousand elements inside each other apart, the app ran out of stack; to hold
+/// formatting that every paragraph repeats, out of memory.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_formatted_without_end_is_shown_in_plain_words() {
+    use reqwest::Method;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("deep{}", common::run());
+    register(&lab, &name, "deep-secret-1").await;
+    let (deep, _sub, mut rooms) = syncing(&store_in(&dir), &lab, &name, "deep-secret-1").await;
+    let access = token(&deep);
+    let room = deep
+        .create_room(Some("Kiln depths"), &[], false, None)
+        .await
+        .unwrap();
+    let first = say(&deep, &room, "a crack in the lid").await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = deep.open_timeline(&room, on_items).await.unwrap();
+
+    let nested = "<b>".repeat(15_000);
+    let formatting: Vec<_> = (0..400).map(|n| format!("<i a={n}>")).collect();
+    let repeated = format!("<p>{}{}", formatting.concat(), "<p>x".repeat(5_000));
+    let said = |text: &str, html: &str| {
+        json!({
+            "msgtype": "m.text", "body": text,
+            "format": "org.matrix.custom.html", "formatted_body": html,
+        })
+    };
+    let mut corrected = said("* a crack in the wall", "");
+    corrected["m.new_content"] = said("a crack in the wall", &nested);
+    corrected["m.relates_to"] = json!({ "rel_type": "m.replace", "event_id": first });
+    for (n, (text, content)) in [
+        ("so deep a kiln", said("so deep a kiln", &nested)),
+        ("so wide a kiln", said("so wide a kiln", &repeated)),
+        ("a crack in the wall", corrected),
+        ("a kiln", said("a kiln", "a <b>kiln</b>")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("rooms/{room}/send/m.room.message/depth{n}");
+        api(&lab, &access, Method::PUT, &path, content).await;
+        let formatted = (text == "a kiln").then_some("a <b>kiln</b>");
+        wait_for(&mut items, text, |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    body:
+                        EventBody::Text {
+                            text: said, html, ..
+                        },
+                    ..
+                } if said == text => (html.as_deref() == formatted).then_some(()),
+                _ => None,
+            })
+        })
+        .await;
+        if n != 2 {
+            wait_for(&mut rooms, text, |rooms| latest_is(rooms, &room, text)).await;
+        }
+    }
+}
+
 /// A new encrypted room of `app`'s, called `name`, with its conversation open.
 async fn open_new_encrypted_room(
     app: &App,

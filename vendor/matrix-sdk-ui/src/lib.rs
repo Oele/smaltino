@@ -20,6 +20,8 @@ pub use eyeball_im;
 use ruma::html::HtmlSanitizerMode;
 
 pub mod encryption_sync_service;
+// smaltino: see vendor/README.md (messages whose HTML is without end).
+pub mod html_bounds;
 pub mod image_packs;
 pub mod notification_client;
 pub mod room_list_service;

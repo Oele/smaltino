@@ -2040,3 +2040,28 @@ none on the server either (an invitation accepted right after starting a convers
 one whose sync is held.
 
 When it can go: when a release of matrix-sdk applies its own change of `m.direct`.
+
+## matrix-sdk-ui 0.21.0 + a message whose formatting is without end is taken without it
+
+Ours, 2026-12-26: `matrix-sdk-ui.patch` (`src/html_bounds.rs`, a file of ours, and its calls in
+`src/timeline/event_item/content/message.rs` and `src/notification_client.rs`; and `html5ever`
+in its `Cargo.toml`, the version that ruma-html has). Not reported upstream.
+
+Why it is needed: matrix-sdk-ui sanitizes the HTML of every message with ruma-html, whose tree is
+taken apart by functions that call themselves for every level. An event has room for fifteen
+thousand `<b>`, which took the app out of its stack: in WebAssembly from some ten thousand levels
+on, and natively from some twenty thousand for each megabyte of stack. And as HTML has formatting
+go on in the paragraphs after it, four hundred elements and five thousand paragraphs made two
+million.
+
+What it does: where the number of tags cannot say that it is all right, the same parser is run
+once without making the tree, and what is deeper than five hundred or larger than an event can be
+by itself is dropped: the message has its plain text. The core asks the same before it reads the
+HTML of a caption (`safe_html`).
+
+`crates/smaltino-core/src/timeline.rs` has it (`a_message_too_deep_to_be_read_has_no_formatting`
+and its neighbours), and `tests/faults.rs`
+(`a_message_formatted_without_end_is_shown_in_plain_words`).
+
+When it can go: when ruma-html bounds what it makes of a string, and takes it apart without
+calling itself.
