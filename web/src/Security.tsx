@@ -1016,9 +1016,9 @@ export function SettingsDialog({
   const opened = page && (
     <section className="settings-page account-parts" aria-label={PAGE_NAMES[page]} data-page={page}>
       {wide && (
-        <h3 ref={heading} tabIndex={-1}>
+        <h2 ref={heading} tabIndex={-1}>
           {PAGE_NAMES[page]}
-        </h3>
+        </h2>
       )}
       {pages[page]()}
     </section>

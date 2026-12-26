@@ -1475,8 +1475,7 @@ dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; m
 .settings-panes > * { min-width: 0; overflow-y: auto; padding-bottom: var(--space-xl); scroll-padding-block: var(--space-l); }
 .settings-page { align-content: start; grid-template-columns: minmax(0, 1fr); }
 .settings-panes > .settings-page { max-width: 40rem; }
-.settings-page > h3 { margin: 0; font: var(--md-sys-typescale-title-large); }
-.settings-page > h3:focus { outline: none; }
+.settings-panes .settings-page > h2 { margin: 0; font: var(--md-sys-typescale-title-large); }
 
 /* A page of the settings, as Android's: its parts 16px apart, each a card under its
    header (a section header in the primary, its words in line with the card's: Security.tsx,

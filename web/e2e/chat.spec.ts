@@ -20949,7 +20949,8 @@ test("settings are rows: a switch the whole row turns, what does something red w
   const colour = (target: Locator) => target.evaluate((el) => getComputedStyle(el).color);
   /** A header in the primary colour, its words at `at`. */
   const header = async (scope: Locator, title: string | RegExp, at: number) => {
-    const heading = scope.getByRole("heading", { name: title, exact: typeof title === "string" });
+    // (Not the page's own title, which may be the same: "Appearance".)
+    const heading = scope.getByRole("heading", { name: title, exact: typeof title === "string" }).and(a.locator(":not(.settings-page > h2)"));
     await expect(heading).toHaveClass(/section-header/);
     const words = heading.locator(".section-header-title");
     expect(await colour(words), `${title}: its colour`).toBe(primary);
@@ -22873,9 +22874,9 @@ test("the core's own words are in the page's language: an error, the list of roo
 });
 
 /**
- * Holds `page`'s requests for its account's email addresses (asked for as the profile opens)
- * until the server has answered the next sign-out, and then sends them on, to be refused
- * with M_UNKNOWN_TOKEN; the sign-out's answer reaches the page a moment after their refusal.
+ * Holds `page`'s requests for its account's email addresses (asked for as the settings' page of
+ * the account opens) until the server has answered the next sign-out, and then sends them on, to
+ * be refused with M_UNKNOWN_TOKEN; the sign-out's answer reaches the page a moment after that.
  * As it went where the server signs out at once, faster than such a request takes to set
  * out (the lab asaroton; Synapse now and then). Resolves to the statuses of those held, for
  * once the sign-out is done; and lets go of the routes.
@@ -22972,6 +22973,7 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   // sign-out is answered: that is her sign-out, not one from elsewhere. (The form came,
   // saying this device was signed out, with the way back to Ben.)
   const refused = await refusedBeforeSignedOut(a);
+  await openSettings(a, "account");
   await signOut(a);
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ben.name, { timeout: 30_000 });
   expect(await refused()).toContain(401);
@@ -24768,7 +24770,7 @@ for (const [code, locale] of [
     // The settings: each subject, named in this language.
     const account = await openSettings(a);
     for (const page of SETTINGS_PAGES) await expect(await openSettings(a, page)).toHaveAccessibleName(L(SUBJECTS[page]));
-    await account.getByRole("button", { name: L("Close") }).click();
+    await account.getByRole("button", { name: L("Close"), exact: true }).click();
 
     // Emoji, GIFs and stickers: from one to the other and back.
     await a.getByRole("button", { name: L("Emoji"), exact: true }).click();
