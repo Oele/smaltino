@@ -1388,8 +1388,9 @@ final class ConversationTests: FurnitureTest {
         // (To within a pixel, a third of a point: the foot of a conversation that grew was
         // seen a pixel apart from where it stands opened anew, 676 against 675.67, on both
         // lab servers, as the layout rounds to the screen's pixels. A message that did not
-        // end its rise would stand up to 8 points off.)
-        XCTAssertEqual(composer.frame.minY - place.maxY, gap, accuracy: 0.4, "as far over the box as the latest stood")
+        // end its rise would stand up to 8 points off. The distance has two edges, each to
+        // within its pixel: 50 against 49.33, 26 December 2026.)
+        XCTAssertEqual(composer.frame.minY - place.maxY, gap, accuracy: 0.7, "as far over the box as the latest stood")
         XCTAssertTrue(inSight(came), "in sight")
         back()
         XCTAssertTrue(came.waitForNonExistence(timeout: 10), "the list again")
@@ -1469,7 +1470,7 @@ final class ConversationTests: FurnitureTest {
         XCTAssertTrue(app.buttons["reader"].waitForExistence(timeout: 15), "the list of who has read it, from a touch under its row")
         app.buttons["readers-close"].tap()
         XCTAssertTrue(app.buttons["reader"].waitForNonExistence(timeout: 15), "the conversation again")
-        standsStill(said, at: place, "nothing moved for any of it")
+        standsStill(said, at: place, "nothing moved for any of it", within: onePixel + 0.1)
 
         // Beside the search's cross, past its drawing: the box is emptied.
         tap(app.buttons["room-search"], until: element("search"), "the search of this conversation")

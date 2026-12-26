@@ -342,6 +342,24 @@ impl EventBody {
         }
     }
 
+    /// Whether no app has a word for it, and so none shows it: a change of what is pinned, of the
+    /// room's settings, of a membership in a way that this version does not know (`isVisible` and
+    /// `narration` in each app).
+    fn untold(&self) -> bool {
+        match self {
+            Self::Membership { change, .. } => change.is_none(),
+            Self::State { event_type } => !matches!(
+                event_type.as_str(),
+                "m.room.create"
+                    | "m.room.name"
+                    | "m.room.topic"
+                    | "m.room.avatar"
+                    | "m.room.encryption"
+            ),
+            _ => false,
+        }
+    }
+
     /// Its plain text and its formatting, where it has any: of a file, those of its caption.
     pub(crate) fn formatted(&self) -> Option<(&str, &str)> {
         match self {
@@ -2126,7 +2144,8 @@ fn read_up_to(shown: &[Arc<TimelineItem>], left_at: &EventId) -> Option<usize> {
 /// came while they had the end of the conversation before them (since `since`, in
 /// milliseconds since the Unix epoch): the last of `shown`, which the line goes under. None
 /// where something under it was there before they looked: that stays marked as new for as
-/// long as they are here. (Not a message of the reader's own that is not among the room's
+/// long as they are here, unless it is nothing they are shown ([`EventBody::untold`]: something
+/// pinned meanwhile kept the line over the message that came after it). (Not a message of the reader's own that is not among the room's
 /// events yet: see `Left::own_read`.)
 fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId> {
     let line = shown
@@ -2138,11 +2157,12 @@ fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId>
             event_id: Some(event),
             timestamp,
             is_own,
+            body,
             send_state: None,
             ..
         } = item.as_ref()
         {
-            if !is_own && *timestamp < since {
+            if !is_own && *timestamp < since && !body.untold() {
                 return None;
             }
             last = Some(event);
@@ -5373,6 +5393,29 @@ mod tests {
             ]),
             None
         );
+        // What no app shows does not count among what was there: something pinned, for one.
+        let changed = |event_type: &str| {
+            let mut item = message("change", false);
+            if let TimelineItem::Event {
+                timestamp, body, ..
+            } = &mut item
+            {
+                *timestamp = 50;
+                *body = EventBody::State {
+                    event_type: event_type.to_owned(),
+                };
+            }
+            std::sync::Arc::new(item)
+        };
+        let after = |event_type: &str| {
+            seen(vec![
+                at("a", false, 10),
+                changed(event_type),
+                at("b", false, 100),
+            ])
+        };
+        assert_eq!(after("m.room.pinned_events").as_deref(), Some("$b"));
+        assert_eq!(after("m.room.topic"), None);
     }
 
     /// Several files sent as one message are those files, each as it is alone, and in one line
