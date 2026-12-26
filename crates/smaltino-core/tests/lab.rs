@@ -2799,6 +2799,210 @@ async fn replies_edits_reactions_and_deletion() {
     );
 }
 
+/// The events of `room`'s history that `token`'s user can load, the latest first.
+async fn history(lab: &str, token: &str, room: &str) -> Vec<serde_json::Value> {
+    let answer: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=100"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    answer["chunk"].as_array().unwrap().clone()
+}
+
+/// Whoever deletes a message deletes what it was corrected to with it: its sender, and one who
+/// keeps order in the room. One line is left of each, also for a device that signs in later.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_deleted_message_takes_its_corrections_along() {
+    const CORRECTION_OF: &str = "net.oele.smaltino.correction_of";
+    let Some(lab) = lab_url() else { return };
+    let (dir, later_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let kept_in = |dir: &tempfile::TempDir| StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let store = kept_in(&dir);
+    let run = common::run();
+    let (ada_name, ben_name) = (format!("adacorr{run}"), format!("bencorr{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    let ben_id = register(&lab, &ben_name, "ben-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) = syncing(&store, &lab, &ada_name, "ada-secret-1").await;
+    let (ben, _ben_sub, mut ben_rooms) = syncing(&store, &lab, &ben_name, "ben-secret-1").await;
+    for encrypted in [false, true] {
+        let room = ada
+            .create_room(Some("Weir"), &[ben_id.to_string()], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut ben_rooms, "ben's invitation", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        ben.join_room(&room).await.unwrap();
+        wait_for(&mut ada_rooms, "ben in the room", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.member_count == 2)
+                .map(|_| ())
+        })
+        .await;
+        let (on_items, mut ada_items) = channel::<Vec<TimelineItem>>();
+        let ada_timeline = ada.open_timeline(&room, on_items).await.unwrap();
+        let (on_items, mut ben_items) = channel::<Vec<TimelineItem>>();
+        let ben_timeline = ben.open_timeline(&room, on_items).await.unwrap();
+
+        // Each corrects a message of their own twice.
+        let mut said = Vec::new();
+        for (timeline, items, who) in [
+            (&ada_timeline, &mut ada_items, "ada"),
+            (&ben_timeline, &mut ben_items, "ben"),
+        ] {
+            let first = format!("{who}: the first words");
+            timeline.send_text(&first).await.unwrap();
+            let (item, id) = wait_for(items, "it is sent", |items| sent_ids(items, &first)).await;
+            let mut last = String::new();
+            for nth in ["second", "third"] {
+                last = format!("{who}: the {nth} words");
+                timeline.edit(&item, &last).await.unwrap();
+                wait_for(items, "it is corrected", |items| {
+                    items
+                        .iter()
+                        .any(|item| {
+                            matches!(item, TimelineItem::Event { edited: true, .. })
+                                && text_of(item) == Some(last.as_str())
+                        })
+                        .then_some(())
+                })
+                .await;
+            }
+            said.push((id, last));
+        }
+        wait_for(&mut ada_items, "what ben says at ada's", |items| {
+            sent_ids(items, &said[1].1)
+        })
+        .await;
+        let corrections = async |of: &str| {
+            for _ in 0..100 {
+                let found: Vec<String> = history(&lab, &token(&ada), &room)
+                    .await
+                    .iter()
+                    .filter(|e| {
+                        e["content"]["m.relates_to"]["rel_type"] == "m.replace"
+                            && e["content"]["m.relates_to"]["event_id"] == of
+                    })
+                    .map(|e| e["event_id"].as_str().unwrap().to_owned())
+                    .collect();
+                if found.len() == 2 {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("no two corrections of {of}");
+        };
+        let mut gone = Vec::new();
+        for (id, _) in &said {
+            gone.push(corrections(id).await);
+        }
+
+        // Ada deletes both, her own and ben's.
+        for (_, last) in &said {
+            let (item, _) = wait_for(&mut ada_items, "it is at ada's", |items| {
+                sent_ids(items, last)
+            })
+            .await;
+            ada_timeline
+                .delete_with_reason(&item, Some("old plans"))
+                .await
+                .unwrap();
+        }
+        let of = |event: &serde_json::Value| {
+            let content = &event["content"];
+            (content["redacts"].as_str())
+                .or(event["redacts"].as_str())
+                .map(ToOwned::to_owned)
+        };
+        let mut kept = true;
+        for ((id, _), corrections) in said.iter().zip(&gone) {
+            for correction in corrections {
+                let mut deleted = None;
+                for _ in 0..100 {
+                    let events = history(&lab, &token(&ada), &room).await;
+                    let because = events
+                        .iter()
+                        .find(|e| {
+                            e["type"] == "m.room.redaction" && of(e).as_ref() == Some(correction)
+                        })
+                        .cloned();
+                    let left = events.iter().find(|e| e["event_id"] == correction.as_str());
+                    if let (Some(because), Some(left)) = (because, left) {
+                        deleted = Some((because, left["content"].clone()));
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                let (because, left) = deleted.expect("the correction is deleted");
+                assert_eq!(left, serde_json::json!({}), "nothing is left of its words");
+                assert_eq!(because["content"]["reason"], "old plans");
+                match because["content"].get(CORRECTION_OF) {
+                    Some(corrected) => assert_eq!(corrected, id.as_str()),
+                    // (Not every server keeps a field that the specification does not name.)
+                    None => kept = false,
+                }
+            }
+        }
+
+        // One line is left of each message: for both of them, and on a device that signs in
+        // after it all, which has the history from the server.
+        let lines = |items: &[TimelineItem]| {
+            items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            body: EventBody::Redacted,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        for items in [&mut ada_items, &mut ben_items] {
+            wait_for(items, "a line is left of each", |items| {
+                (lines(items) == 2).then_some(())
+            })
+            .await;
+        }
+        let (later, _later_sub, mut later_rooms) =
+            syncing(&kept_in(&later_dir), &lab, &ben_name, "ben-secret-1").await;
+        wait_for(&mut later_rooms, "the room on the new device", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        let (on_items, mut later_items) = channel::<Vec<TimelineItem>>();
+        let later_timeline = later.open_timeline(&room, on_items).await.unwrap();
+        while !later_timeline.paginate_backwards(50).await.unwrap() {}
+        let shown = wait_for(&mut later_items, "the history on the new device", |items| {
+            items
+                .iter()
+                .any(|item| matches!(item, TimelineItem::TimelineStart { .. }))
+                .then(|| lines(items))
+        })
+        .await;
+        println!("{lab}: encrypted {encrypted}, the server keeps the field: {kept}");
+        assert_eq!(shown, if kept { 2 } else { 6 });
+        later.logout().await.unwrap();
+    }
+}
+
 /// The formatting of the message with this text, if it has any.
 fn html_of<'a>(items: &'a [TimelineItem], wanted: &str) -> Option<&'a str> {
     items.iter().find_map(|item| match item {

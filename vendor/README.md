@@ -2277,3 +2277,29 @@ every function that holds a guard too long: the next one would be forgotten.
 `crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
 
 When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.
+
+## matrix-sdk and matrix-sdk-base 0.21.0 + a correction deleted with its message says so
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`src/room/redact_correction.rs`, which is new, and
+`Room::redact_correction` in `src/room/mod.rs`; `RoomSendQueue::redact_correction` in
+`src/send_queue/mod.rs`) and `matrix-sdk-base.patch` (`corrects` in `QueuedRequestKind::Redaction`
+and `SentRequestKey::Redaction`, `src/store/send_queue.rs`). Not reported upstream: the field is
+our own.
+
+Why it is needed: a message that is deleted takes its corrections along
+(`crates/smaltino-core/src/deleted_whole.rs`). What is left of a deleted correction does not say
+that it was one, so whoever loads the history later sees one more deleted message. The deletion
+says it, in `net.oele.smaltino.correction_of` (the ID of the message), where the server keeps a
+field of the request that the specification does not name: Synapse does (looked at on
+2026-12-26). The request of ruma has no room for another field, and what the send queue holds
+had none for it either; and a deletion should go through that queue, as the message's own does,
+to be sent also when there is no connection at the moment.
+
+What it does: the same request with one more field, where the queue was told that what is
+deleted is a correction. What an older version of the app left in the queue is read as it was,
+and an older version reads what this one left there, without the field.
+
+`crates/smaltino-core/tests/lab.rs` has it: `a_deleted_message_takes_its_corrections_along`.
+
+When it can go: when Matrix has a way to delete a message with all that belongs to it (MSC3912
+proposes one) and the servers have it, or when matrix-sdk lets a deletion carry more fields.

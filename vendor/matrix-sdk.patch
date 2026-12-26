@@ -5067,8 +5067,8 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  // limitations under the License.
 +//
 +// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`. See vendor/README.md and
-+// vendor/matrix-sdk.patch.
++// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and `redact_correction`. See
++// vendor/README.md and vendor/matrix-sdk.patch.
  
  //! High-level room API
  
@@ -5089,7 +5089,15 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      executor::{JoinHandle, spawn},
      timeout::timeout,
  };
-@@ -397,6 +402,16 @@
+@@ -201,6 +206,7 @@
+ mod member;
+ mod messages;
+ pub mod power_levels;
++pub mod redact_correction;
+ pub mod reply;
+ 
+ pub mod calls;
+@@ -397,6 +403,16 @@
      }};
  }
  
@@ -5106,7 +5114,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  impl Room {
      /// Create a new `Room`
      ///
-@@ -911,6 +926,67 @@
+@@ -911,6 +927,67 @@
          // comment pointing to this comment to avoid duplicated explanations.
      }
  
@@ -5174,7 +5182,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      /// Try to load the event and its relations from the
      /// [`EventCache`][crate::event_cache], if it's enabled, or fetch it from
      /// the homeserver.
-@@ -1940,6 +2016,7 @@
+@@ -1940,6 +2017,7 @@
          let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
  
          self.client.send(request).await?;
@@ -5182,10 +5190,110 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
          Ok(())
      }
  
+@@ -3511,6 +3589,23 @@
+         self.client.send(request).await
+     }
+ 
++    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
++    /// message `corrects`, and saying so: see [`redact_correction`].
++    pub(crate) async fn redact_correction(
++        &self,
++        event_id: &EventId,
++        reason: Option<&str>,
++        txn_id: OwnedTransactionId,
++        corrects: OwnedEventId,
++    ) -> HttpResult<redact_event::v3::Response> {
++        let redact = assign!(
++            redact_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned(), txn_id),
++            { reason: reason.map(ToOwned::to_owned) }
++        );
++
++        self.client.send(redact_correction::RedactCorrection { redact, corrects }).await
++    }
++
+     /// Get a list of servers that should know this room.
+     ///
+     /// Uses the synced members of the room and the suggested
+diff -ruN a/src/room/redact_correction.rs b/src/room/redact_correction.rs
+--- a/src/room/redact_correction.rs
++++ b/src/room/redact_correction.rs
+@@ -0,0 +1,72 @@
++// smaltino: not in matrix-sdk. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
++
++//! (smaltino) The redaction of a correction (`m.replace`) that goes along with the redaction of
++//! the message it corrected, and says so.
++//!
++//! What is left of a redacted event says nothing of what it was related to, so a correction
++//! looks like a message of its own that was deleted. The redaction says in a field of its own
++//! ([`CORRECTION_OF`]) which message it was of, where the server keeps it: the specification
++//! names no such field, and lets events have more than it names.
++
++use std::borrow::Cow;
++
++use ruma::{
++    OwnedEventId,
++    api::{
++        Metadata, OutgoingBodyJson, OutgoingRequest, SupportedVersions,
++        client::redact::redact_event::v3, error::IntoHttpError,
++    },
++};
++use serde::Serialize;
++
++/// The field of a redaction's content with the ID of the message whose correction it redacts.
++pub const CORRECTION_OF: &str = "net.oele.smaltino.correction_of";
++
++/// `PUT /_matrix/client/*/rooms/{roomId}/redact/{eventId}/{txnId}`, with [`CORRECTION_OF`].
++#[derive(Clone, Debug)]
++pub(super) struct RedactCorrection {
++    pub(super) redact: v3::Request,
++    pub(super) corrects: OwnedEventId,
++}
++
++/// Its body.
++#[doc(hidden)]
++#[derive(Clone, Debug, Serialize, OutgoingBodyJson)]
++pub struct Body {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    reason: Option<String>,
++    /// [`CORRECTION_OF`].
++    #[serde(rename = "net.oele.smaltino.correction_of")]
++    corrects: OwnedEventId,
++}
++
++impl Metadata for RedactCorrection {
++    const METHOD: ::http::Method = v3::Request::METHOD;
++    const RATE_LIMITED: bool = v3::Request::RATE_LIMITED;
++    const PATH_BUILDER: Self::PathBuilder = v3::Request::PATH_BUILDER;
++
++    type Authentication = <v3::Request as Metadata>::Authentication;
++    type PathBuilder = <v3::Request as Metadata>::PathBuilder;
++}
++
++impl OutgoingRequest for RedactCorrection {
++    type Body = Body;
++    type EndpointError = <v3::Request as OutgoingRequest>::EndpointError;
++    type IncomingResponse = v3::Response;
++
++    fn try_into_http_request_inner(
++        self,
++        base_url: &str,
++        considering: Cow<'_, SupportedVersions>,
++    ) -> Result<::http::Request<Body>, IntoHttpError> {
++        let Self { redact, corrects } = self;
++        let body = Body { reason: redact.reason, corrects };
++        let path: [&dyn std::fmt::Display; 3] =
++            [&redact.room_id, &redact.event_id, &redact.txn_id];
++        Ok(::http::Request::builder()
++            .method(Self::METHOD)
++            .uri(Self::make_endpoint_url(considering, base_url, &path, "")?)
++            .body(body)?)
++    }
++}
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -5193,11 +5301,57 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 +// Changed for smaltino on 2026-12-04: the event the send queue puts into the event cache once
 +// the server has taken it carries the transaction ID it was sent under, as the server's own
 +// copy of it does for this device, so that a timeline never shows it beside its local echo.
++// On 2026-12-26: `redact_correction`, and what it needs in the queue.
 +// See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  //! A send queue facility to serializing queuing and sending of messages.
  //!
-@@ -888,7 +893,7 @@
+@@ -192,7 +198,7 @@
+     client::WeakClient,
+     config::RequestConfig,
+     error::RetryKind,
+-    room::{WeakRoom, edit::EditedContent},
++    room::{WeakRoom, edit::EditedContent, redact_correction::CORRECTION_OF},
+ };
+ 
+ mod progress;
+@@ -698,6 +704,27 @@
+         redacts: OwnedEventId,
+         reason: Option<&str>,
+     ) -> Result<SendHandle, RoomSendQueueError> {
++        self.queue_redaction(redacts, reason, None).await
++    }
++
++    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
++    /// message `corrects`, which is redacted along with that message: the
++    /// redaction says so ([`crate::room::redact_correction::CORRECTION_OF`]).
++    pub async fn redact_correction(
++        &self,
++        redacts: OwnedEventId,
++        reason: Option<&str>,
++        corrects: OwnedEventId,
++    ) -> Result<SendHandle, RoomSendQueueError> {
++        self.queue_redaction(redacts, reason, Some(corrects)).await
++    }
++
++    async fn queue_redaction(
++        &self,
++        redacts: OwnedEventId,
++        reason: Option<&str>,
++        corrects: Option<OwnedEventId>,
++    ) -> Result<SendHandle, RoomSendQueueError> {
+         let Some(room) = self.inner.room.get() else {
+             return Err(RoomSendQueueError::RoomDisappeared);
+         };
+@@ -708,6 +735,7 @@
+         let request = QueuedRequestKind::Redaction {
+             redacts: redacts.clone(),
+             reason: reason.map(str::to_owned),
++            corrects,
+         };
+ 
+         let created_at = MilliSecondsSinceUnixEpoch::now();
+@@ -888,7 +916,7 @@
                                  &update_sender,
                                  room_id,
                                  RoomSendQueueUpdate::SentEvent {
@@ -5206,7 +5360,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      event_id: event_id.clone(),
                                  },
                              );
-@@ -925,6 +930,7 @@
+@@ -925,6 +953,7 @@
                              {
                                  let event = build_timeline_event(
                                      &event_id,
@@ -5214,7 +5368,74 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      MilliSecondsSinceUnixEpoch::now().get(),
                                      room.client().user_id().expect("Client must be logged-in"),
                                      &event_type,
-@@ -3542,8 +3548,13 @@
+@@ -1004,7 +1033,7 @@
+                             });
+                         }
+ 
+-                        SentRequestKey::Redaction { event_id, redacts, reason } => {
++                        SentRequestKey::Redaction { event_id, redacts, reason, corrects } => {
+                             send_update(
+                                 &global_update_sender,
+                                 &update_sender,
+@@ -1029,7 +1058,7 @@
+                                         .is_some_and(|rules| rules.redaction.content_field_redacts)
+                                 });
+ 
+-                                let event = build_redaction_event(
++                                let mut event = build_redaction_event(
+                                     &event_id,
+                                     MilliSecondsSinceUnixEpoch::now().get(),
+                                     room.client().user_id().expect("Client must be logged-in"),
+@@ -1037,6 +1066,9 @@
+                                     reason.as_deref(),
+                                     content_field_redacts,
+                                 );
++                                if let Some(corrects) = corrects {
++                                    event["content"][CORRECTION_OF] = corrects.to_string().into();
++                                }
+ 
+                                 let timeline_event = match serde_json::value::to_raw_value(&event)
+                                     .map(Raw::from_json)
+@@ -1356,15 +1388,24 @@
+                 }
+             }
+ 
+-            QueuedRequestKind::Redaction { redacts, reason } => {
+-                let result = room
+-                    .redact(&redacts, reason.as_deref(), Some(request.transaction_id.clone()))
+-                    .await?;
++            QueuedRequestKind::Redaction { redacts, reason, corrects } => {
++                let txn_id = request.transaction_id.clone();
++                let result = match corrects.clone() {
++                    Some(corrects) => {
++                        room.redact_correction(&redacts, reason.as_deref(), txn_id, corrects).await?
++                    }
++                    None => room.redact(&redacts, reason.as_deref(), Some(txn_id)).await?,
++                };
+ 
+                 trace!(txn_id = %request.transaction_id, event_id = %result.event_id, "redaction successfully sent");
+ 
+                 Ok((
+-                    Some(SentRequestKey::Redaction { event_id: result.event_id, redacts, reason }),
++                    Some(SentRequestKey::Redaction {
++                        event_id: result.event_id,
++                        redacts,
++                        reason,
++                        corrects,
++                    }),
+                     None,
+                 ))
+             }
+@@ -2320,7 +2361,7 @@
+                         return None;
+                     }
+ 
+-                    QueuedRequestKind::Redaction { redacts, reason } => {
++                    QueuedRequestKind::Redaction { redacts, reason, corrects: _ } => {
+                         LocalEchoContent::Redaction {
+                             redacts,
+                             reason,
+@@ -3542,8 +3583,13 @@
      by_txn.into_values().flat_map(|entries| entries.into_iter().cloned()).collect()
  }
  
@@ -5228,7 +5449,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      now: UInt,
      sender: &UserId,
      event_type: &str,
-@@ -3554,7 +3565,8 @@
+@@ -3554,7 +3600,8 @@
          "origin_server_ts": now,
          "sender": sender,
          "type": event_type,
@@ -5238,7 +5459,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      })
  }
  
-@@ -3931,6 +3943,7 @@
+@@ -3931,6 +3978,7 @@
  
          let event = build_timeline_event(
              event_id!("$123"),

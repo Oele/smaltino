@@ -105,6 +105,7 @@ impl App {
                 || timeline::left_out_message(event)
                 || (invitations && timeline::call_invitation(event)))
                 && ignored.shows(event)
+                && !crate::deleted_whole::went_along(event)
         });
         // Focused on the stretch's last event, the timeline has a store of its own, which it
         // fills from the server going forwards and back: the room's own (the live timeline's)
@@ -156,6 +157,7 @@ impl App {
                             (default_event_filter(event, rules)
                                 || timeline::left_out_message(event))
                                 && ignored.shows(event)
+                                && !crate::deleted_whole::went_along(event)
                         }
                     })
                     .build()
