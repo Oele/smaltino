@@ -490,12 +490,13 @@ pub fn room_address_part(typed: String) -> String {
     smaltino_core::room_address_part(&typed)
 }
 
-/// The first link in `text` that a preview could be of, as a preview names it: see
-/// `smaltino_core::first_link`. What a box being written in keys its preview by.
+/// The first link in `text`, which is being written, that a preview could be of, as a preview
+/// names it (`smaltino_core::first_link_written`: none that will be hidden). What a box being
+/// written in keys its preview by.
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 pub fn first_link(text: String) -> Option<String> {
-    smaltino_core::first_link(&text)
+    smaltino_core::first_link_written(&text)
 }
 
 /// The address proposed for a new public room of this name, the part before the colon:

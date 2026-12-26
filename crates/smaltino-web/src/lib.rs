@@ -1205,10 +1205,11 @@ impl Client {
     }
 
     /// The first link in `text` that a preview could be of, as a preview names it (see
-    /// `smaltino_core::first_link`): what a box being written in keys its preview by.
+    /// `smaltino_core::first_link_written`: none that will be hidden): what a box being written in
+    /// keys its preview by.
     #[wasm_bindgen(js_name = firstLink)]
     pub fn first_link(&self, text: &str) -> Option<String> {
-        smaltino_core::first_link(text)
+        smaltino_core::first_link_written(text)
     }
 
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a

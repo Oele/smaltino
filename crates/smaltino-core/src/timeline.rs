@@ -268,13 +268,16 @@ impl EventBody {
         one_line::hides_something(html).then(|| crate::previews::links_of(html))
     }
 
-    /// What was typed, where its plain text does not say all of it: a message in words that
-    /// underlines some. (The words under a file go as they are typed.)
+    /// What was typed, where its plain text does not say all of it: one that hides something,
+    /// or a message in words that underlines some. (The words under a file go as they are typed,
+    /// but for what they hide.)
     fn typed(&self) -> Option<String> {
+        let (text, html) = self.formatted()?;
+        if one_line::hides_something(html) {
+            return crate::as_typed::as_typed(html);
+        }
         match self {
-            Self::Text { text, html } | Self::Emote { text, html } => {
-                crate::underline::typed(text, html.as_deref()?)
-            }
+            Self::Text { .. } | Self::Emote { .. } => crate::underline::typed(text, html),
             _ => None,
         }
     }
@@ -575,7 +578,8 @@ pub enum TimelineItem {
         /// hides nothing.
         links: Option<Vec<crate::MessageLink>>,
         /// What goes into the box to correct it, where that is not its `text`: with the marks
-        /// for what is underlined, which the plain text goes without (`underline.rs`).
+        /// for what is underlined, which the plain text goes without (`underline.rs`), and with
+        /// what it hides, which the plain text does not say (`spoilers.rs`).
         typed: Option<String>,
         /// A change of the room that says little by itself (`folds`): where three or more of
         /// them follow each other, an app shows them as one line that opens.
@@ -2061,6 +2065,8 @@ enum Kind {
     Text,
     /// Something the sender does (`/me waves`), which reads as "* Ann waves".
     Emote,
+    /// The same, all of it hidden until its reader asks for it (`/spoiler`).
+    Hidden,
     /// A message sent exactly as written, its Markdown left alone (`/plain`).
     Plain,
 }
@@ -2087,7 +2093,7 @@ const FACES: [(&str, &str, &str); 4] = [
 /// Reads what was written as the other clients do. A message that starts with a slash
 /// and a word is a command: `/me` for something one does, `/slap` for the one thing mIRC
 /// had everyone do to one another, `/plain` for a message without
-/// formatting, `/shrug`, `/tableflip`, `/unflip` and `/lenny` for a face before the
+/// formatting, `/spoiler` for one that is hidden until its reader asks for it, `/shrug`, `/tableflip`, `/unflip` and `/lenny` for a face before the
 /// words. Two slashes send what follows the first as an ordinary message, for one that
 /// has to start with a slash. Any other command is refused, since sending it as written
 /// is never what was meant; a path such as `/etc/hosts` is no command and is sent as it is.
@@ -2145,6 +2151,7 @@ fn said(text: &str) -> Result<Said> {
     let kind = match command.as_str() {
         "me" | "slap" => Kind::Emote,
         "plain" => Kind::Plain,
+        "spoiler" => Kind::Hidden,
         _ => return Err(Error::UnknownCommand(command)),
     };
     if rest.is_empty() {
@@ -2186,7 +2193,8 @@ fn effect_command(command: &str) -> Option<Effect> {
 /// the person, which clients show as a pill: where they stand as a word of their own,
 /// outside code and links (see [`chosen_html`]). A name of one of `people` written with an
 /// "@" is such a mention too, though it was not chosen as one (see [`named_html`]). Each
-/// `:name:` of one of `emoticons` is shown as its picture. The plain text stays as written.
+/// `:name:` of one of `emoticons` is shown as its picture. The plain text stays as written, but
+/// for what [`with_formatting`] leaves out of it.
 pub(crate) fn compose(
     text: &str,
     mentions: &[Mention],
@@ -2201,11 +2209,12 @@ pub(crate) fn compose(
     // "@room" as a word of its own is meant for everyone; whether they hear of it is for
     // the room's rules to say, which ask that the sender may notify the room.
     let everyone = body
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?'))
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '|'))
         .any(|word| word == "@room");
     let (body, formatted) = match kind {
         Kind::Plain => (body, None),
-        Kind::Text | Kind::Emote => with_formatting(body, &markdown),
+        Kind::Text | Kind::Emote => with_formatting(body, &markdown, false),
+        Kind::Hidden => with_formatting(body, &markdown, true),
     };
     let as_written = matches!(kind, Kind::Plain);
     let msgtype = match (kind, formatted) {
@@ -2241,9 +2250,27 @@ pub(crate) fn compose(
 }
 
 /// What was typed as `body` as it goes, plain and formatted: `markdown` made into formatting,
-/// if it has any. The plain text stays as typed but for the marks of an underlining, which
-/// Markdown has none for (`underline.rs`).
-fn with_formatting(body: String, markdown: &str) -> (String, Option<FormattedBody>) {
+/// if it has any, and all of it hidden where that is asked for (`hide`). The plain text stays as
+/// typed but for what it hides, which it does not say (`spoilers.rs`), and the marks of an
+/// underlining, which Markdown has none for (`underline.rs`).
+pub(crate) fn with_formatting(
+    body: String,
+    markdown: &str,
+    hide: bool,
+) -> (String, Option<FormattedBody>) {
+    if let Some(hiding) = crate::spoilers::hiding(markdown, hide) {
+        // (Where the two are not the same, a face stands before the same words in both.)
+        let there = |at: usize| (at + body.len()).saturating_sub(markdown.len());
+        let parts: Vec<_> = hiding
+            .parts
+            .iter()
+            .map(|part| there(part.start)..there(part.end))
+            .collect();
+        let (cuts, html) = crate::underline::marked(&body, &hiding.html)
+            .unwrap_or_else(|| (Vec::new(), hiding.html));
+        let plain = crate::spoilers::replaced(&body, &parts, &cuts);
+        return (plain, Some(FormattedBody::html(html)));
+    }
     let Some(formatted) = FormattedBody::markdown(crate::quotes::ended(markdown)) else {
         return (body, None);
     };
@@ -2251,6 +2278,23 @@ fn with_formatting(body: String, markdown: &str) -> (String, Option<FormattedBod
         Some((plain, html)) => (plain, Some(FormattedBody::html(html))),
         None => (body, Some(formatted)),
     }
+}
+
+/// The HTML an app would show of `typed` once it is sent, to see what comes of it; empty where
+/// it has no formatting.
+pub(crate) fn made_of(typed: &str) -> String {
+    let (_, formatted) = with_formatting(typed.to_owned(), typed, false);
+    safe_html(formatted.as_ref()).unwrap_or_default()
+}
+
+/// The first link in what is being written, whose page a preview may be asked of: as
+/// [`first_link`](crate::previews::first_link), but none that will be hidden.
+pub fn first_link_written(text: &str) -> Option<String> {
+    let hides = |said: &Said| matches!(said.kind, Kind::Hidden);
+    if text.starts_with('/') && said(text).as_ref().is_ok_and(hides) {
+        return None;
+    }
+    crate::previews::first_link(&crate::spoilers::in_sight(text))
 }
 
 /// The emoji of one's own (custom emoji) that can be written in `room`, if `text` names
@@ -2491,7 +2535,8 @@ fn with_mentions_in_html(
 
 /// The words under a file as they go: plain, as written, with each name of one of
 /// `people` written with an "@" made into a mention of them (see [`named_html`]), and who
-/// they are. None for no words.
+/// they are. None for no words. Only words that hide something go with their formatting, as a
+/// message does: what somebody hid is not to be read under a picture either.
 fn caption_with_names(
     caption: &str,
     people: &[Nameable],
@@ -2500,7 +2545,14 @@ fn caption_with_names(
         return (None, Vec::new());
     }
     let mut text = TextMessageEventContent::plain(caption);
-    let named = match named_html(&plain_html(caption), people) {
+    if crate::spoilers::hiding(caption, false).is_some() {
+        (text.body, text.formatted) = with_formatting(caption.to_owned(), caption, false);
+    }
+    let html = match &text.formatted {
+        Some(formatted) => formatted.body.clone(),
+        None => plain_html(caption),
+    };
+    let named = match named_html(&html, people) {
         Some((html, who)) => {
             text.formatted = Some(FormattedBody::html(html));
             who
@@ -4090,7 +4142,7 @@ impl TimelineHandle {
         } else {
             let emoticons = emoticons_for(text, self.timeline().room()).await;
             // (As `compose` has it: the words as typed, and what Markdown makes of them.)
-            let (text, formatted) = with_formatting(text.to_owned(), text);
+            let (text, formatted) = with_formatting(text.to_owned(), text, false);
             // Something one does stays that when its words are corrected.
             let msgtype = if matches!(
                 item.content().as_message().map(Message::msgtype),
@@ -5285,6 +5337,129 @@ mod tests {
         assert_eq!(
             sent("/plain <u>as is</u>"),
             ("<u>as is</u>".to_owned(), None, Vec::new())
+        );
+    }
+
+    /// What is hidden (a spoiler) is in the formatting alone, and its writer gets it back in the
+    /// box: as formatted as any words are, with those it mentions.
+    #[test]
+    fn what_is_hidden_is_not_in_the_plain_text() {
+        let to = link("@ann:example.org", "ann");
+        for (typed, plain, html) in [
+            (
+                "it was ||Fin||",
+                "it was [Spoiler]",
+                "it was <||Fin||>".to_owned(),
+            ),
+            (
+                "/me saw ||*it*||",
+                "saw [Spoiler]",
+                "saw <||<em>it</em>||>".to_owned(),
+            ),
+            ("||@ann, look||", "[Spoiler]", format!("<||{to}, look||>")),
+            ("||a|| @ann", "[Spoiler] @ann", format!("<||a||> {to}")),
+            (
+                "<u>a</u> ||<u>b</u>|| `<u>`",
+                "a [Spoiler] `<u>`",
+                "<u>a</u> <||<u>b</u>||> <code>&lt;u&gt;</code>".to_owned(),
+            ),
+            (
+                "<u>a ||b|| c</u>",
+                "a [Spoiler] c",
+                "<u>a <||b||> c</u>".to_owned(),
+            ),
+            // The command, for all of it.
+            (
+                "/spoiler it **was**",
+                "[Spoiler]",
+                "<||it <strong>was</strong>||>".to_owned(),
+            ),
+            ("/Spoiler a || b", "[Spoiler]", "<||a || b||>".to_owned()),
+            (
+                "/shrug ||well||",
+                r"¯\_(ツ)_/¯ [Spoiler]",
+                r"¯\_(ツ)_/¯ <||well||>".to_owned(),
+            ),
+            // An answer right under a quote (`quotes.rs`).
+            (
+                "> a\nb ||c|| d",
+                "> a\nb [Spoiler] d",
+                "<blockquote>\n<p>a</p>\n</blockquote>\n<p>b <||c||> d</p>\n".to_owned(),
+            ),
+        ] {
+            let html = html
+                .replace("<||", "<span data-mx-spoiler>")
+                .replace("||>", "</span>");
+            let (body, formatted, _) = sent(typed);
+            assert_eq!((body.as_str(), formatted), (plain, Some(html)), "{typed}");
+        }
+        assert_eq!(sent("||@ann||").2, ["@ann:example.org"]);
+        assert_eq!(
+            sent("/plain ||as is||"),
+            ("||as is||".to_owned(), None, Vec::new())
+        );
+        assert!(matches!(
+            said("/spoiler"),
+            Err(crate::Error::NothingSaid(_))
+        ));
+        // An emoji of one's own is a picture there too, and everyone can be meant.
+        let wave = [emoji("wave")];
+        let content = compose("||:wave: @room||", &[], &wave, &[]).unwrap();
+        assert!(content.mentions.is_some_and(|m| m.room));
+        let MessageType::Text(text) = &content.msgtype else {
+            panic!()
+        };
+        assert!(
+            text.formatted
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("<span data-mx-spoiler><img ")
+        );
+        // As it is shown, and what its writer corrects.
+        let body = super::describe_msgtype(&content.msgtype, text.body.clone());
+        assert_eq!(body.preview(), "Message with a spoiler");
+        assert_eq!(body.typed().as_deref(), Some("||:wave: @room||"));
+    }
+
+    /// Under a file words go as they are typed; but what somebody hides is hidden there too.
+    #[test]
+    fn what_is_hidden_under_a_file_is_hidden() {
+        let (caption, who) = caption_with_names("||**Fin** wins||, @smaltino", &room());
+        let caption = caption.unwrap();
+        assert_eq!(caption.body, "[Spoiler], @smaltino");
+        let to = link("@claude:example.org", "smaltino");
+        assert_eq!(
+            caption.formatted.unwrap().body,
+            format!("<span data-mx-spoiler><strong>Fin</strong> wins</span>, {to}")
+        );
+        assert_eq!(who.len(), 1);
+        assert!(
+            caption_with_names("**Fin** wins", &room())
+                .0
+                .unwrap()
+                .formatted
+                .is_none()
+        );
+    }
+
+    /// Nobody is asked for the page of a link that will be hidden.
+    #[test]
+    fn a_hidden_link_is_not_asked_about() {
+        let first = super::first_link_written;
+        assert_eq!(
+            first("see https://a.example/b").as_deref(),
+            Some("https://a.example/b")
+        );
+        assert_eq!(first("||https://a.example/b||"), None);
+        assert_eq!(first("/spoiler https://a.example/b"), None);
+        assert_eq!(
+            first("/me https://a.example/b").as_deref(),
+            Some("https://a.example/b")
+        );
+        assert_eq!(
+            first("||https://a.example/b|| https://c.example").as_deref(),
+            Some("https://c.example")
         );
     }
 

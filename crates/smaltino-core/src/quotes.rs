@@ -6,12 +6,18 @@
 //! by a user on 2026-12-24). So here a quote ends where the `>` does, and one within another
 //! likewise.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 /// `text`, for the Markdown it is written in, with every quote ended after its last line
 /// that has a `>`. What stands in a block of code is left alone.
 pub(crate) fn ended(text: &str) -> Cow<'_, str> {
+    ended_where(text).0
+}
+
+/// The same, with where in it something was put that is not in `text`, in order.
+pub(crate) fn ended_where(text: &str) -> (Cow<'_, str>, Vec<Range<usize>>) {
     let mut out = String::new();
+    let mut added = Vec::new();
     // How much of `text` is in `out`.
     let mut done = 0;
     let mut at = 0;
@@ -21,30 +27,40 @@ pub(crate) fn ended(text: &str) -> Cow<'_, str> {
     for line in text.split_inclusive('\n') {
         let start = at;
         at += line.len();
-        if let Some(fence) = &code {
-            if fence.closed_by(line) {
-                code = None;
-            }
+        if code.is_some() {
+            follow_code(&mut code, line);
             continue;
         }
         let (depth, said) = quoted(line);
         if depth < open && !line.trim().is_empty() {
             out.push_str(&text[done..start]);
             // An empty line, in the outer quote where there is one.
+            let from = out.len();
             out.push_str(&">".repeat(depth));
             out.push('\n');
+            added.push(from..out.len());
             done = start;
         }
         open = if said.trim().is_empty() { 0 } else { depth };
         if depth == 0 {
-            code = Fence::opened_by(line);
+            follow_code(&mut code, line);
         }
     }
     if done == 0 {
-        return Cow::Borrowed(text);
+        return (Cow::Borrowed(text), added);
     }
     out.push_str(&text[done..]);
-    Cow::Owned(out)
+    (Cow::Owned(out), added)
+}
+
+/// Whether a block of code is open after `line`, which follows what `code` was after: none
+/// where this line ends it.
+pub(crate) fn follow_code(code: &mut Option<Fence>, line: &str) {
+    *code = match code.take() {
+        Some(fence) if fence.closed_by(line) => None,
+        Some(fence) => Some(fence),
+        None => Fence::opened_by(line),
+    };
 }
 
 /// How many quotes deep a line is, and what it says in them.
@@ -66,7 +82,7 @@ fn quoted(line: &str) -> (usize, &str) {
 }
 
 /// The line of backticks or tildes that opened a block of code.
-struct Fence {
+pub(crate) struct Fence {
     mark: char,
     long: usize,
 }

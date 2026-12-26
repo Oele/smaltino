@@ -18,6 +18,7 @@ mod account;
 pub mod android_tls;
 mod announcements;
 mod app;
+mod as_typed;
 mod bidi;
 mod bundled;
 mod call_answer;
@@ -86,6 +87,7 @@ mod settings;
 mod several;
 mod sources;
 mod spaces;
+mod spoilers;
 mod status;
 mod stickers;
 mod stopper;
@@ -172,7 +174,7 @@ pub use theme_choice::ThemeChoice;
 pub use threads::{MessageVersion, RoomThread};
 pub use timeline::{
     Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
-    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem, first_link_written,
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;

@@ -6,6 +6,8 @@
 //! left out. So the plain text of one's own message no longer says all that was typed, and what
 //! goes back into the box to be corrected is put together from both.
 
+use std::ops::Range;
+
 use matrix_sdk::ruma::events::room::message::FormattedBody;
 
 use crate::one_line::{AMONG_WORDS, Part, attribute, name_of, parts, read};
@@ -18,6 +20,13 @@ const CLOSES: &str = "</u>";
 /// `None` for a message that underlines nothing, or whose marks are not in pairs: that goes as
 /// it is. (In code the marks are what someone writes about, and stay.)
 pub(crate) fn sent(text: &str, html: &str) -> Option<(String, String)> {
+    let (cuts, html) = marked(text, html)?;
+    let plain = crate::spoilers::replaced(text, &[], &cuts);
+    (!plain.trim().is_empty()).then_some((plain, html))
+}
+
+/// The same, with where in `text` the marks are that its plain text goes without, in order.
+pub(crate) fn marked(text: &str, html: &str) -> Option<(Vec<Range<usize>>, String)> {
     let typed = marks(text, &[(OPENS, true), (CLOSES, false)]);
     // The same marks where Markdown left them: as they are, or in code as words.
     let made = marks(
@@ -32,8 +41,7 @@ pub(crate) fn sent(text: &str, html: &str) -> Option<(String, String)> {
     if typed.len() != made.len() {
         return None;
     }
-    let mut plain = String::with_capacity(text.len());
-    let mut done = 0;
+    let mut cuts = Vec::new();
     let mut open = false;
     for ((at, opens), (there, opens_there)) in typed.into_iter().zip(made) {
         if opens != opens_there {
@@ -46,14 +54,9 @@ pub(crate) fn sent(text: &str, html: &str) -> Option<(String, String)> {
             return None;
         }
         open = opens;
-        plain.push_str(&text[done..at]);
-        done = at + if opens { OPENS.len() } else { CLOSES.len() };
+        cuts.push(at..at + if opens { OPENS.len() } else { CLOSES.len() });
     }
-    if done == 0 || open {
-        return None;
-    }
-    plain.push_str(&text[done..]);
-    (!plain.trim().is_empty()).then(|| (plain, by_paragraph(html)))
+    (!cuts.is_empty() && !open).then(|| (cuts, by_paragraph(html)))
 }
 
 /// What to put in the box to correct a message with this plain text and (safe) HTML, where that
