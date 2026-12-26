@@ -331,10 +331,15 @@ unstick() {
         [ -n "$(find "$file" -mmin "+$minutes" 2> /dev/null)" ] || continue
         echo "android-$1: nothing heard for $minutes minutes, in $(sed -n 's/^INSTRUMENTATION_STATUS: test=//p' "$file" | tail -1): the app is ended"
         pid=$("$adb" shell pidof net.oele.smaltino 2> /dev/null | tr -d '\r' || true)
-        if [ -n "$pid" ] && "$adb" shell "su 0 kill -3 $pid" > /dev/null 2>&1; then
-            sleep 5
-            trace=$("$adb" shell 'su 0 ls -t /data/anr' 2> /dev/null | tr -d '\r' | head -1 || true)
-            [ -z "$trace" ] || "$adb" shell "su 0 cat /data/anr/$trace" > "$kept/$1.stuck.txt" 2> /dev/null || true
+        if [ -n "$pid" ] && "$adb" shell "su 0 rm -f /data/anr/trace_*; su 0 kill -3 $pid" > /dev/null 2>&1; then
+            # (Of this app and to its end: a busy one takes its time, and the newest trace there
+            # was yesterday's once.)
+            for _ in $(seq 30); do
+                sleep 2
+                trace=$("$adb" shell "su 0 grep -l -e '----- end $pid -----' /data/anr/trace_*" 2> /dev/null | tr -d '\r' | head -1 || true)
+                [ -z "$trace" ] || break
+            done
+            [ -z "$trace" ] || "$adb" shell "su 0 cat $trace" > "$kept/$1.stuck.txt" 2> /dev/null || true
         fi
         "$adb" shell am force-stop net.oele.smaltino > /dev/null 2>&1 || true
         return 0
