@@ -2331,6 +2331,10 @@ impl App {
 mod early_tests;
 
 #[cfg(test)]
+#[path = "verification_server_tests.rs"]
+mod server_tests;
+
+#[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 
