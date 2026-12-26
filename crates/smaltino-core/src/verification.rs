@@ -294,6 +294,11 @@ const ANSWER_HOLDS: Duration = Duration::from_secs(30);
 const REMEMBERED: usize = 32;
 const REMEMBERED_OF_ONE: usize = 8;
 
+/// How long the screen is left empty between a verification and the request that waited for it:
+/// what showed the one has gone by then, and does not turn into the other under the finger that
+/// closed it.
+const BEFORE_THE_NEXT: Duration = Duration::from_millis(500);
+
 /// How long a request to verify stands, counted from when it was sent: the ten minutes
 /// of the Matrix specification. An older one that becomes readable is history.
 const REQUEST_STANDS: Duration = Duration::from_secs(600);
@@ -428,7 +433,8 @@ struct Again {
     accepted: Option<(OwnedUserId, u64)>,
 }
 
-/// A request from a device that is not known here yet: see [`Verifier::learn_who_asks`].
+/// A request that waits: from a device that is not known here yet ([`Verifier::learn_who_asks`]),
+/// or for the end of another verification ([`Verifier::keep_for_later`]).
 struct Early {
     from: OwnedDeviceId,
     flow_id: String,
@@ -467,6 +473,9 @@ pub(crate) struct Verifier {
     /// Who asks to verify from a device that is not known here yet; the keys of each are
     /// being asked for (see [`Self::learn_who_asks`]).
     early: Mutex<BTreeMap<OwnedUserId, WhoAsks>>,
+    /// Who asked to verify while another verification was on screen, whoever came first in front.
+    /// One request of each at most: the SDK allows one with someone at a time.
+    later: Mutex<VecDeque<(OwnedUserId, Early)>>,
     /// Whose keys were asked for within the last minute. Kept beyond the requests: another
     /// one is not to begin it all anew.
     keys_asked: Mutex<BTreeMap<OwnedUserId, KeysAsked>>,
@@ -521,6 +530,7 @@ impl Verifier {
             again: Mutex::default(),
             sending: tokio::sync::Mutex::new(()),
             early: Mutex::default(),
+            later: Mutex::default(),
             keys_asked: Mutex::default(),
             watching: Mutex::default(),
             nudges: watch::Sender::new(0),
@@ -724,7 +734,8 @@ impl Verifier {
             flow.asked_by.as_deref() == Some(from) && with == Some(sender)
         };
         if self.busy() && !asks_again {
-            tracing::debug!(%sender, flow_id, "not taking up a verification request");
+            self.keep_for_later(sender, from, flow_id, user_name, room)
+                .await;
             return;
         }
         let is_self = self.client.user_id() == Some(sender);
@@ -846,6 +857,84 @@ impl Verifier {
             room,
         };
         self.learn_who_asks(sender, early);
+    }
+
+    /// [`Self::incoming`], for a request that came while another verification is under way: it is
+    /// looked at once that one is off the screen. (Until December 2026 it was left out for good:
+    /// whoever asked waited for an answer to what nobody was shown.)
+    async fn keep_for_later(
+        self: &Arc<Self>,
+        sender: &UserId,
+        from: &DeviceId,
+        flow_id: &str,
+        user_name: Option<String>,
+        room: Option<&RoomId>,
+    ) {
+        // (The sync can bring the request on screen a second time.)
+        let on_screen = {
+            let flow = self.flow();
+            flow.request
+                .as_ref()
+                .is_some_and(|r| r.other_user_id() == sender && r.flow_id() == flow_id)
+        };
+        if on_screen {
+            return;
+        }
+        tracing::debug!(%sender, flow_id, "a verification request waits for the end of another");
+        let room = match room {
+            Some(room) => Some(self.full_rooms.hold(room).await),
+            None => None,
+        };
+        let request = Early {
+            from: from.to_owned(),
+            flow_id: flow_id.to_owned(),
+            user_name,
+            room,
+        };
+        {
+            let mut later = self.later();
+            // Another of theirs takes the place of the one before it, not a place further back.
+            if let Some((_, theirs)) = later.iter_mut().find(|(user, _)| user == sender) {
+                *theirs = request;
+            } else if later.len() < WHO_ASK_AT_MOST {
+                later.push_back((sender.to_owned(), request));
+            }
+        }
+        // (The other one may have gone in the meantime.)
+        if *self.stage.borrow() == Verification::Idle {
+            self.next_in_line();
+        }
+    }
+
+    fn later(&self) -> std::sync::MutexGuard<'_, VecDeque<(OwnedUserId, Early)>> {
+        self.later.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Puts the next request that waited on screen, now that nothing is there; one that was
+    /// called off meanwhile, answered on another device or too old is passed over
+    /// ([`Self::incoming`] sees to that).
+    fn next_in_line(self: &Arc<Self>) {
+        if self.later().is_empty() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        matrix_sdk::executor::spawn(async move {
+            sleep(BEFORE_THE_NEXT).await;
+            while let Some(this) = weak.upgrade() {
+                if *this.stage.borrow() != Verification::Idle {
+                    return;
+                }
+                let Some((sender, next)) = this.later().pop_front() else {
+                    return;
+                };
+                if this.client.is_user_ignored(&sender).await {
+                    continue;
+                }
+                let room = next.room.as_ref().map(HeldRoom::id);
+                let name = next.user_name.clone();
+                Box::pin(this.incoming(&sender, &next.from, &next.flow_id, name, room)).await;
+            }
+        });
     }
 
     fn early(&self) -> std::sync::MutexGuard<'_, BTreeMap<OwnedUserId, WhoAsks>> {
@@ -2323,6 +2412,7 @@ impl App {
         if in_room {
             self.verifier.nudge().await;
         }
+        self.verifier.next_in_line();
     }
 }
 
