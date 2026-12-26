@@ -894,22 +894,8 @@ impl App {
             ]);
             entries.push((pack_name(&image.name)?, entry));
         }
-        self.change_own(|whole| {
-            let before = whole.len();
-            let mut taken = whole.names_taken();
-            for (mut name, entry) in entries {
-                if beside {
-                    name = emoji_zip::unique_name(name, &mut taken);
-                }
-                whole.put(name, entry, usage);
-            }
-            if whole.len() > own::PICTURES_AT_MOST && whole.len() > before {
-                return Err(Error::OwnPackFull);
-            }
-            whole.owe(attribution);
-            Ok(())
-        })
-        .await
+        self.change_own(|whole| whole.put_all(entries, attribution, usage, beside))
+            .await
     }
 
     /// Uploads a picture, for a pack: resolves to its `mxc://` address. Not encrypted,

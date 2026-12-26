@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.longClick
@@ -26,6 +27,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.ImagePack
@@ -82,8 +84,12 @@ class PacksTest : AppTest() {
     /** The packs with pictures that the room itself holds. */
     private fun held(room: String): List<ImagePack> = runBlocking { mine.roomPacks(room).packs }.filter { it.images.isNotEmpty() }
 
-    /** Answers for another service on this device, and keeps what it was asked. */
-    private class StandIn(answers: (String) -> Map<String, ByteArray>) : AutoCloseable {
+    /**
+     * Answers for another service on this device, and keeps what it was asked. What is asked
+     * for at one of the paths [late] waits for its answer until [open].
+     */
+    private class StandIn(private val late: Set<String> = emptySet(), answers: (String) -> Map<String, ByteArray>) : AutoCloseable {
+        private val opened = CountDownLatch(1)
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val address = "http://127.0.0.1:${socket.localPort}"
         val asked = CopyOnWriteArrayList<String>()
@@ -99,6 +105,7 @@ class PacksTest : AppTest() {
                                 val path = lines.readLine().split(' ')[1]
                                 asked += path
                                 while (true) headers += lines.readLine()?.takeIf(String::isNotEmpty)?.lowercase() ?: break
+                                if (path in late) opened.await()
                                 val body = all[path]
                                 val out = it.getOutputStream()
                                 out.write("HTTP/1.1 ${if (body == null) "404 Not Found" else "200 OK"}\r\n".toByteArray())
@@ -114,7 +121,11 @@ class PacksTest : AppTest() {
         /** None of what it was asked says who asks. */
         fun toldNobody() = assertTrue("$headers", headers.none { it.startsWith("cookie") || it.startsWith("authorization") || it.startsWith("referer") })
 
+        /** Has what waits answered, and what is asked from now on at once. */
+        fun open() = opened.countDown()
+
         override fun close() {
+            open()
             socket.close()
             serving.join(5_000)
         }
@@ -283,6 +294,60 @@ class PacksTest : AppTest() {
                 assertEquals(listOf("bowl"), images.map { it.name })
             }
             server.toldNobody()
+        }
+    }
+
+    /**
+     * An import that goes on says how far it is, and Cancel ends it with nothing written, for the
+     * room as for oneself. (Two pictures come at once, and the others not before it was left.)
+     */
+    @Test
+    fun anImportThatIsLeftWritesNothing() {
+        val names = List(6) { "cup$it" }
+        val server = StandIn(late = names.drop(2).map { "/$it.png" }.toSet()) { at ->
+            val list = JSONArray()
+            for (name in names) list.put(JSONObject().put("shortcode", name).put("url", "$at/$name.png").put("visible_in_picker", true))
+            mapOf("/api/v1/custom_emojis" to list.toString().toByteArray()) + names.associate { "/$it.png" to picture(Color.BLUE) }
+        }
+        server.use {
+            var room = ""
+            fun own() = runBlocking { mine.emoticonPacks(room) }.filter { it.roomId == null }.flatMap { it.images }.map { it.name to it.url }
+            openPicker("leave$run", "Kiln", "tab-Emoji") {
+                room = runBlocking {
+                    val url = mine.uploadForPack("image/png", picture(Color.RED))
+                    mine.putInOwnPack(listOf(PackImage("wheel", url, "wheel", "image/png", 32u, 32u, null)), null, PackUse.BOTH)
+                    mine.createRoom("Kiln", emptyList(), false, null)
+                }
+            }
+            val before = own()
+            assertEquals(listOf("wheel"), before.map { it.first })
+            for (whom in listOf("outside-room", "outside-mine")) {
+                waitFor("the way to add emoji", hasTestTag("add-emoji"))
+                app.onNodeWithTag("add-emoji").performClick()
+                waitFor("the ways to", hasTestTag("emoji-from-server"))
+                app.onNodeWithTag("emoji-from-server").performScrollTo().performClick()
+                waitFor("the field for its name", hasTestTag("emoji-server"))
+                app.onNodeWithTag("emoji-server").performTextReplacement(server.address)
+                waitFor("a server to ask", hasTestTag("emoji-server-ask") and isEnabled())
+                app.onNodeWithTag("emoji-server-ask").performClick()
+                waitFor("its emoji", hasTestTag("server-emoji") and hasContentDescription(":cup5:"))
+                app.onNodeWithTag("outside-all").performClick()
+                waitFor("all chosen", hasTestTag("outside-chosen") and hasText(t("{n} chosen", "n" to 6)))
+                app.onNodeWithTag("outside-list").performScrollToNode(hasTestTag("outside-owner"))
+                waitFor("for whom", hasTestTag(whom))
+                app.onNodeWithTag(whom).performScrollTo().performClick()
+                waitFor("chosen so", hasTestTag(whom) and isSelected())
+                app.onNodeWithTag("outside-add").performClick()
+                // (Those that wait are given up after 20 seconds: no pictures of the screen here.)
+                waitFor("how far it is", hasText(t("Importing emoji, {n} of {total}…", "n" to 2, "total" to 6)))
+                app.onNodeWithTag("outside-cancel").performClick()
+                waitUntil("the dialog gone") { gone(hasTestTag("outside-cancel")) }
+            }
+            // An import that went on would have them all now, and write its pack.
+            server.open()
+            goOnFor(3_000)
+            assertEquals("no pack in the room", emptyList<ImagePack>(), held(room))
+            assertEquals("one's own as it was", before, own())
         }
     }
 

@@ -256,6 +256,30 @@ impl Whole {
         self.pictures.insert(name, Picture { entry, usage });
     }
 
+    /// Puts pictures in, which are owed to `credit`. With `beside`, one whose name is taken by
+    /// then gets a number, and none that is there makes way for it.
+    pub(super) fn put_all(
+        &mut self,
+        pictures: Vec<(String, Map<String, Value>)>,
+        credit: Option<&str>,
+        usage: PackUse,
+        beside: bool,
+    ) -> Result<()> {
+        let before = self.len();
+        let mut taken = self.names_taken();
+        for (mut name, entry) in pictures {
+            if beside {
+                name = unique_name(name, &mut taken);
+            }
+            self.put(name, entry, usage);
+        }
+        if self.len() > PICTURES_AT_MOST && self.len() > before {
+            return Err(Error::OwnPackFull);
+        }
+        self.owe(credit);
+        Ok(())
+    }
+
     /// Says whom pictures that came in are owed to, beside whom the others are.
     pub(super) fn owe(&mut self, credit: Option<&str>) {
         self.credit = owed_to_both(self.credit.as_deref(), credit);
@@ -2333,6 +2357,49 @@ mod tests {
         };
         assert!(!levels(100).closed && levels(0).closed);
         assert!(upgraded.closed && later.order() < upgraded.order());
+    }
+
+    /// An import was named minutes before, against what this device had then. What another
+    /// device added under one of those names since is in the pack that the server has.
+    #[test]
+    fn an_import_takes_the_place_of_no_picture_that_came_meanwhile() {
+        let there = |whole: &Whole| -> Vec<(String, String)> {
+            let pictures = whole.pictures.iter();
+            let id = |url: &str| url.rsplit('/').next().unwrap().to_owned();
+            pictures
+                .map(|(name, picture)| (name.clone(), id(picture.url())))
+                .collect()
+        };
+        let named = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            let pairs = pairs.iter();
+            pairs
+                .map(|(name, id)| ((*name).to_owned(), (*id).to_owned()))
+                .collect()
+        };
+        let import = || -> Vec<(String, Map<String, Value>)> {
+            [("cup", "mine"), ("wheel", "wheel")]
+                .iter()
+                .map(|(name, id)| ((*name).to_owned(), entry(id).as_object().unwrap().clone()))
+                .collect()
+        };
+        let mut whole = Whole::default();
+        whole.take(&json!({"images": {"Cup": entry("theirs"), "cup_2": entry("second")}}));
+        whole.put_all(import(), None, PackUse::Emoji, true).unwrap();
+        let both = [
+            ("Cup", "theirs"),
+            ("cup_2", "second"),
+            ("cup_3", "mine"),
+            ("wheel", "wheel"),
+        ];
+        assert_eq!(there(&whole), named(&both));
+
+        // Who puts a picture in under a name themselves means that name.
+        let mut whole = Whole::default();
+        whole.take(&json!({"images": {"cup": entry("theirs")}}));
+        whole
+            .put_all(import(), None, PackUse::Emoji, false)
+            .unwrap();
+        assert_eq!(there(&whole), named(&[("cup", "mine"), ("wheel", "wheel")]));
     }
 
     /// Has the client know rooms with this state, by what the user is in each.
