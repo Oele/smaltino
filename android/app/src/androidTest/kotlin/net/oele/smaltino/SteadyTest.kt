@@ -178,7 +178,7 @@ class SteadyTest : AppTest() {
             sems.toggleReaction(atSem(asked)!!.id, "👍")
             sems.toggleReaction(atSem(linked)!!.id, "🎉")
         }
-        waitFor("the reactions", hasTestTag("reaction"))
+        waitUntil("both reactions") { app.onAllNodes(hasTestTag("reaction")).fetchSemanticsNodes().size == 2 }
         // Sem has read it all: who has read up to where is settled before anything is measured
         // (its row moves the conversation as it goes from one message to the next, as it should).
         runBlocking { sems.markAsRead() }

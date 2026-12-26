@@ -367,8 +367,9 @@ class WideTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasText(t("Room info")))
         waitFor("one of its rows", hasText(t("Files")) and hasClickAction())
-        val row = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
-        assertTrue("a row of the info $row dp wide, not a page's 640", abs(row - 640f) < 2f)
+        // (Once the page has come in: it grows to its width.)
+        fun row() = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
+        waitUntil("a row of the info as wide as a page: 640dp") { abs(row() - 640f) < 2f }
         shot("wide-info")
         back()
         waitFor("the conversation again", hasTestTag("composer"))
@@ -604,8 +605,10 @@ class WideTest : AppTest() {
         fun shape() = app.onNode(alone).fetchSemanticsNode().boundsInWindow
         waitUntil("the picture wider than high") { shape().let { it.width > it.height * 1.2f } }
         val dp = instrumentation.targetContext.resources.displayMetrics.density
+        // (The arrow, and beside it who sent it and when.)
         val wayBack = app.onNode(hasContentDescription(t("Back to {room}", "room" to "Narrow shelf"))).fetchSemanticsNode().boundsInWindow
-        assertTrue("the way back is $wayBack at $dp", wayBack.width >= 90 * dp)
+        val from = app.onNodeWithTag("viewer-from").fetchSemanticsNode().boundsInWindow
+        assertTrue("the way back is $wayBack, who sent it $from at $dp", from.right - wayBack.left >= 90 * dp && from.left >= wayBack.right)
         for (words in listOf("Share", "Details", "Download")) waitFor(words, hasContentDescription(t(words)) and hasClickAction())
         assertTrue("turning is in the bar too", !shownNow(hasContentDescription(t("Turn right"))))
         shot("viewer-narrow-bar")

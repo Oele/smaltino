@@ -554,8 +554,10 @@ class TrustTest : AppTest() {
             app.onAllNodesWithText(description).assertCountEquals(times)
         }
         shotInEach("emoji")
-        // Each emoji over its word, 12 apart across and down, as on iOS and the web (design
-        // step 10): each one's place is that of its two lines, the emoji and the word.
+        // Each emoji over its word, four to a line and as far from one another as the next, 12
+        // apart down, as on iOS and the web: each one's place is that of its two lines, the
+        // emoji and the word, in the middle of what a quarter of the line gives it. (Fewer to a
+        // line, and wider, where a word needs more.)
         val lines = app.onAllNodes(
             hasAnyAncestor(hasTestTag("emoji")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text),
             useUnmergedTree = true,
@@ -563,10 +565,13 @@ class TrustTest : AppTest() {
         check(lines.size == 14) { "seven emoji over seven words expected, found ${lines.size} lines" }
         val each = lines.chunked(2) { (emoji, word) -> Rect(minOf(emoji.left, word.left), emoji.top, maxOf(emoji.right, word.right), word.bottom) }
         val rows = each.groupBy { (it.top / dp).roundToInt() }.toSortedMap().values.map { row -> row.sortedBy { it.left } }
-        // (Seven short words can fit on one line, and then there is nothing to measure down.)
-        for (row in rows) {
+        val quarter = app.onNodeWithTag("emoji").fetchSemanticsNode().size.width / 4f
+        assertTrue("${rows.map { it.size }} to a line, not four at the most", rows.size >= 2 && rows.all { it.size <= 4 })
+        val narrow = each.all { it.width <= quarter }
+        for (row in rows.takeIf { narrow }.orEmpty()) {
             for ((one, next) in row.zipWithNext()) {
-                assertTrue("emoji ${(next.left - one.right) / dp} dp apart across, not 12", abs((next.left - one.right) / dp - 12f) < 1f)
+                val across = (next.center.x - one.center.x) / dp
+                assertTrue("emoji $across dp from the next, not ${quarter / dp}", abs(across - quarter / dp) < 1.5f)
             }
         }
         for ((one, next) in rows.zipWithNext()) {
