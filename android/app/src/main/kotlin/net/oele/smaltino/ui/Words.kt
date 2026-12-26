@@ -280,6 +280,9 @@ fun wording(ring: Ring): String {
     }
 }
 
+/** Whether a ring is for a voice or a video call, said under who is calling. */
+fun ringKind(video: Boolean): String = if (video) t("Incoming video call") else t("Incoming voice call")
+
 /** A file's size as people read it. */
 fun fileSize(bytes: Long): String = when {
     bytes < 1000 -> "$bytes B"

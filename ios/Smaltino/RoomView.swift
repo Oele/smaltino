@@ -687,6 +687,8 @@ struct RoomView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// Whether the bar has no room for three buttons beside the name (RoomBarButtons.swift).
     @State private var narrowBar = false
+    /// Calling back somebody (`callingBack`), while it is got ready: ended where the conversation is left meanwhile.
+    @State private var pendingCall: Task<Void, Never>?
 
     /// The open room: of this view's own, or the room as it goes on that the conversation around
     /// it keeps open (Found.swift, `live`).
@@ -876,6 +878,24 @@ struct RoomView: View {
         return { [session] in Task { await Calls.shared.join(session, room: room) } }
     }
 
+    /// Calling back from the word of a call nobody answered, where a call is offered (`callBack`):
+    /// the one person this is a conversation with by voice, else the room.
+    private var callingBack: (() -> Void)? {
+        guard let room, thread == nil, let offer = RoomCall.offer(room, in: session), offer != .join else { return nil }
+        guard case .person(let person) = offer else { return callJoining }
+        return { [session, roomId, work] in
+            guard pendingCall == nil else { return }
+            pendingCall = Task {
+                do {
+                    try await Calls.shared.dial(session, roomId: roomId, person: person, video: false)
+                } catch {
+                    if !Task.isCancelled { work.tell(said(error)) }
+                }
+                pendingCall = nil
+            }
+        }
+    }
+
     var body: some View {
         // What moves the conversation is at hand in all of it: sending a message leads to
         // its latest.
@@ -995,6 +1015,7 @@ struct RoomView: View {
         // The way into the room's call from the word of one that goes on, as the bar over the
         // conversation has it: not while this app is in it, nor in a thread.
         .environment(\.joinCall, callJoining)
+        .environment(\.callBack, callingBack)
         // Someone's menu on their name or picture beside a message (PersonMenu.swift).
         .environment(\.personWays, PersonWays(roomId: roomId, facts: personFacts, show: { person = Looked(id: $0, ask: $1) },
                                               mention: boxed ? { mention($0, $1) } : nil, problem: { conversation.tell($0) }))
@@ -1125,6 +1146,8 @@ struct RoomView: View {
         .onDisappear {
             Push.shared.notShowing(onScreen)
             conversation.leave()
+            pendingCall?.cancel()
+            pendingCall = nil
             // What plays, and what is being recorded, are this conversation's: left with it.
             // What was said until then lies ready here for when one comes back.
             Sounds.shared.stop()

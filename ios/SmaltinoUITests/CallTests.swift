@@ -217,14 +217,21 @@ final class CallTests: RoomTest {
         try await cas.leaveCall(in: roomId)
         try await eventually("the call, over, with how long it lasted") { self.showing("Call ended · ").exists }
         try await eventually("the way into it gone") { joins.count == 0 }
+        // With when it was, as a message has; and nothing to call back.
+        let over = showing("Call ended · ").label
+        XCTAssertNotNil(over.range(of: "Call ended · [0-9:]+\\s+[0-9]{1,2}:[0-9]{2}", options: .regularExpression), "when it was: \(over)")
+        let back = element("call-item-back")
+        XCTAssertFalse(back.exists, "a call that was had, called back")
 
-        // He rings, and gives up before ann answers: a missed call.
+        // He rings, and gives up before ann answers: a missed call, with the way to call back.
         try await cas.joinCall(in: roomId)
         try await cas.tellOfCall("ring", in: roomId)
         try await eventually("the way into the ring") { joins.count == 1 }
         try await cas.leaveCall(in: roomId)
         try await eventually("the ring, missed") { self.showing("Missed call").exists }
         try await eventually("the way into it gone") { joins.count == 0 }
+        try await eventually("the way to call back") { back.exists }
+        XCTAssertEqual(back.label, "Call back")
         shot("call-word-over")
 
         // Once more, and ann goes in by the word: she is in the call with him (or told why
@@ -233,6 +240,7 @@ final class CallTests: RoomTest {
         try await cas.joinCall(in: roomId)
         try await cas.tellOfCall("notification", in: roomId)
         try await eventually("the way into the call") { joins.count == 1 }
+        XCTAssertFalse(back.exists, "called back while a call goes on")
         join.tap()
         let told = element("call-told")
         let together = "In the call with cas\(run)."

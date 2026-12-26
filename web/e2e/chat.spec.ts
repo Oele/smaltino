@@ -24491,6 +24491,9 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await inCall(false);
   await expect(told).toContainText(/Call ended · \d+:\d\d/);
   await expect(told.getByRole("button", { name: "Join" })).toHaveCount(0);
+  // With when it was, as a message has; and nothing to call back.
+  await expect(told.locator("time")).toHaveText(/^\d{1,2}:\d{2}(\s?[AP]M)?$/i);
+  await expect(told.getByRole("button", { name: /^Call/ })).toHaveCount(0);
 
   // She rings, and gives up before Ben answers: a missed call.
   await inCall(true);
@@ -24500,6 +24503,8 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await inCall(false);
   await expect(rung).toContainText("Missed call");
   await expect(rung.getByRole("button", { name: "Join" })).toHaveCount(0);
+  await expect(rung.locator("time")).toBeVisible();
+  await expect(rung.getByRole("button", { name: "Call back" })).toBeVisible();
   // (The call before, over still.)
   await expect(told).toContainText(/Call ended · \d+:\d\d/);
   if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/call-word-over.png" });
@@ -24509,6 +24514,9 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   // again where he is in it, at once: simply left, though his SFU may not be reached yet.
   await inCall(true);
   const again = word(await tell("notification"));
+  await expect(again.getByRole("button", { name: "Join" })).toBeVisible();
+  // (While a call goes on, that one is joined: nobody is called back.)
+  await expect(rung.getByRole("button", { name: "Call back" })).toHaveCount(0);
   await again.getByRole("button", { name: "Join" }).click();
   const his = b.locator(".in-call-bar");
   await expect(his).toContainText(new RegExp(`In the call with ${ann.name}|The call ended`), { timeout: 30_000 });
@@ -25204,6 +25212,7 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
   await expect(ringing).toBeVisible({ timeout: 30_000 });
   await expect(ringing).toHaveAttribute("data-rings", "true");
+  await expect(ringing.locator(".ring-kind")).toHaveText("Incoming voice call");
   // (Ann, who called, is not rung herself.)
   await expect(a.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0);
   await ringing.getByRole("button", { name: "Answer" }).click();
@@ -25320,12 +25329,25 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await b.waitForTimeout(5_000);
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0);
 
-  // Ann calls once more and gives up before Ben answers: a missed call, said so.
-  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  // Ann calls once more, by video, and gives up before Ben answers: a missed call, said so.
+  await a.locator(".room > header").getByRole("button", { name: "Video call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: `${ann.name} is calling` })).toBeVisible({ timeout: 30_000 });
+  await expect(b.getByRole("alert").locator(".ring-kind")).toHaveText("Incoming video call");
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/ring-video.png" });
   await a.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(() => shownNotifications(b), { timeout: 30_000 }).toContainEqual({ title: "Missed call", body: ann.name });
+
+  // Its word in the conversation offers to call: Ann again, Ben back, by voice.
+  const word = (page: Page, text: string) => messages(page).locator(".narration").filter({ hasText: text }).last();
+  await expect(word(a, "No answer").getByRole("button", { name: "Call again" })).toBeVisible({ timeout: 30_000 });
+  await expect(word(a, "No answer").locator("time")).toBeVisible();
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/call-back.png" });
+  await word(b, "Missed call").getByRole("button", { name: "Call back" }).click();
+  const back = a.getByRole("alert").filter({ hasText: `${ben.name} is calling` });
+  await expect(back.locator(".ring-kind")).toHaveText("Incoming voice call", { timeout: 30_000 });
+  await b.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
+  await expect(back).toHaveCount(0, { timeout: 30_000 });
 });
 
 /**
@@ -27146,7 +27168,7 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     const push = await pushThroughDevtools(b);
     await b.goto("about:blank");
     const pushRing = (event_id: string) => push({ room_id: kiln, event_id, room_name: "Kiln", sender: ann.name, kind: "call", unread: 1 });
-    const ringing = { title: `${ann.name} is calling, in Kiln`, body: "", tag: kiln };
+    const ringing = { title: `${ann.name} is calling, in Kiln`, body: "Incoming voice call", tag: kiln };
     const missed = (n: number) => ({ title: n > 1 ? `${n} missed calls` : "Missed call", body: `${ann.name} in Kiln`, tag: `missed ${kiln}` });
 
     // (Headless Chromium closes a notification by itself some 25 seconds after it came, where

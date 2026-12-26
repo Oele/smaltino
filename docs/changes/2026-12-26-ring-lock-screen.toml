@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A call over the lock screen: the two buttons stand at the bottom, further apart, with their words under them."
+nl = "Een oproep over het vergrendelscherm: de twee knoppen staan onderaan, verder uit elkaar, met hun woorden eronder."
+es = "Una llamada sobre la pantalla de bloqueo: los dos botones están abajo, más separados y con sus palabras debajo."

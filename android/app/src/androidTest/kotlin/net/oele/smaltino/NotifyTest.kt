@@ -858,7 +858,7 @@ class NotifyTest : AppTest() {
             ActivityScenario.launch<IncomingCallActivity>(screen).use {
                 waitFor("the call's window", hasTestTag("incoming-call"))
                 waitFor("who calls", hasText("bob$run"))
-                waitFor("that it is a call", hasText(t("Incoming call")))
+                waitFor("that it is a call, by voice", hasText(t("Incoming voice call")))
                 app.onNodeWithContentDescription(t("Answer")).assertExists()
                 app.onNodeWithContentDescription(t("Decline")).assertExists()
                 assertTrue("not where", app.onAllNodes(hasText("Kiln", substring = true)).fetchSemanticsNodes().isEmpty())
@@ -870,6 +870,7 @@ class NotifyTest : AppTest() {
             ActivityScenario.launch<IncomingCallActivity>(screen).use { window ->
                 waitFor("the call's window, with nothing", hasTestTag("incoming-call"))
                 waitFor("that it is a call, with nothing", hasText(t("Incoming call")))
+                assertTrue("nor how, with nothing", app.onAllNodes(hasText(t("Incoming voice call"))).fetchSemanticsNodes().isEmpty())
                 assertTrue("not who, with nothing", app.onAllNodes(hasText("bob$run", substring = true)).fetchSemanticsNodes().isEmpty())
                 rung.giveUp()
                 waitUntil("the window gone with the ring") { window.state == Lifecycle.State.DESTROYED }
@@ -920,6 +921,7 @@ class NotifyTest : AppTest() {
                 val alert = manager.activeNotifications.single { it.id == rung.event.hashCode() }.notification
                 assertEquals(null, alert.fullScreenIntent)
                 assertEquals(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Kiln"), alert.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+                assertEquals(t("Incoming voice call"), alert.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
                 assertEquals(listOf(t("Answer"), t("Decline")), alert.actions.orEmpty().map { it.title.toString() })
                 rung.giveUp()
                 waitUntil("the notification gone with the ring") { !rung.shown() }
@@ -949,6 +951,7 @@ class NotifyTest : AppTest() {
         assertEquals("still on", rung.event, rung.live().ring.eventId)
         app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         waitFor("the bar", hasTestTag("ring-told"))
+        waitFor("what kind of call", hasTestTag("ring-kind") and hasText(t("Incoming voice call")))
         rung.giveUp()
         waitUntil("given up") { Ringing.rings.value.none { it.ring.eventId == rung.event } }
         waitUntil("silent once given up") { !Ringing.heard }

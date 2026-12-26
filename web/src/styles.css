@@ -2441,8 +2441,11 @@ body { font: var(--md-sys-typescale-body-large); }
   position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
   width: var(--narration-picture); height: var(--narration-picture);
 }
-/* The way into a call that goes on, after its word: a small action, in the accent, beside the
-   line rather than under it. */
+/* When a call was, after its word, as a message's time; and the way into one that goes on, or to
+   call back after one nobody answered: a small action, in the accent, beside the line rather than
+   under it. */
+.narration .stamp { margin-left: var(--space-s); }
+.narration.found .stamp { color: inherit; }
 .narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
 .narration .avatar.tiny {
   position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
@@ -2731,6 +2734,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
   background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
 }
 .ring p { flex: 1; min-width: 0; margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.ring-kind { display: block; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .ring button { flex: none; }
 /* (Its two answers, side by side: at the usual sizes as if they were the card's own.) */
 .ring-answers { display: contents; }

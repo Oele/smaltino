@@ -62,6 +62,7 @@ import net.oele.smaltino.ui.SmaltinoTheme
 import net.oele.smaltino.ui.Sound
 import net.oele.smaltino.ui.Space
 import net.oele.smaltino.ui.inChat
+import net.oele.smaltino.ui.ringKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -116,7 +117,7 @@ class LargeTextTest {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     Column(Modifier.widthIn(max = 360.dp).padding(horizontal = Space.m, vertical = Space.s)) {
                         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                            RingCard(picture = { Avatar(nobody, "@bart:example.org", null, "Bartholomew Vermeer", 36.dp) }, words = told) {
+                            RingCard(picture = { Avatar(nobody, "@bart:example.org", null, "Bartholomew Vermeer", 36.dp) }, words = told, kind = ringKind(video = true)) {
                                 RoundDrawnButton(
                                     Drawing.Phone, "Answer", ground = AnswerGreen, ink = Color.White, onClick = {},
                                     modifier = tagged("ring-answer"), size = 48.dp,
@@ -148,7 +149,8 @@ class LargeTextTest {
     /**
      * The window of a ringing call, over the lock screen: the caller's name wraps between its
      * words at twice the size, and the two answers stay side by side under it, in reach on a
-     * narrow screen; at the usual size the same.
+     * narrow screen; at the usual size the same. Each has its word under it, and they stand far
+     * apart, at the window's foot.
      */
     @Test
     fun aCallersNameStaysWholeInTheCallsWindow() {
@@ -158,7 +160,7 @@ class LargeTextTest {
             SmaltinoTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     Column(Modifier.widthIn(max = 360.dp)) {
-                        IncomingCall(nobody, Person("@bart:example.org", name, null), onAnswer = {}, onDecline = {})
+                        IncomingCall(nobody, Person("@bart:example.org", name, null), video = true, onAnswer = {}, onDecline = {})
                     }
                 }
             }
@@ -175,6 +177,13 @@ class LargeTextTest {
             assertTrue("$size: side by side, declining first: $decline, $answer", abs(answer.top.value - decline.top.value) < 1f && answer.left > decline.right)
             assertTrue("$size: within the window: $decline, $answer, $window", decline.left >= window.left && answer.right <= window.right)
             assertTrue("$size: under the name", decline.top >= words(name).bottom)
+            words(ringKind(video = true))
+            assertTrue("$size: far apart: $decline, $answer", answer.left - decline.right >= 64.dp)
+            for ((word, button) in listOf(t("Decline") to decline, t("Answer") to answer)) {
+                val said = words(word)
+                assertTrue("$size: $word under its button: $said, $button", said.top >= button.bottom && abs((said.left + said.right - button.left - button.right).value) < 3f)
+            }
+            if (size == 1f) assertTrue("at the window's foot: $decline, $window", window.bottom - decline.bottom < 96.dp)
         }
     }
 

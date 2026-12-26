@@ -516,7 +516,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return said
         }
         said.title = ringNotificationWording(ring, shows: shows)
-        said.body = ""
+        said.body = ring.rings && shows != .nothing ? ringKind(ring) : ""
         said.subtitle = several ? userId : ""
         said.categoryIdentifier = ""
         said.userInfo.removeValue(forKey: MessageNotification.written)

@@ -293,7 +293,7 @@ struct RingingBar: View {
                         BesideOrUnder(gap: Space.s, under: Space.s, large: typeSize.isAccessibilitySize) {
                             told(ring)
                             HStack(spacing: Space.s) { answers(ring) }
-                            HiddenWords(text: ringWording(ring), font: .titleSmall)
+                            HiddenWords(text: ring.rings ? "\(ringWording(ring)) \(ringKind(ring))" : ringWording(ring), font: .titleSmall)
                         }
                     }
                     .padding(.leading, Space.m)
@@ -310,12 +310,20 @@ struct RingingBar: View {
         }
     }
 
-    /// Who is calling, and where.
+    /// Who is calling, and where; and under it, by voice or by video.
     private func told(_ ring: Ring) -> some View {
-        Text(ringWording(ring))
-            .font(.titleSmall)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("ring-told")
+        VStack(alignment: .leading, spacing: 0) {
+            Text(ringWording(ring))
+                .font(.titleSmall)
+                .accessibilityIdentifier("ring-told")
+            if ring.rings {
+                Text(ringKind(ring))
+                    .font(.bodyMedium)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .accessibilityIdentifier("ring-kind")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The two answers, side by side. Drawn as a telephone's, without words, as on Android

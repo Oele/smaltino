@@ -697,7 +697,12 @@ export function RoomView({
                 />
               )}
             </Unfold>
-            <JoinTimelineCall.Provider value={room.may_call && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
+            <TimelineCalls.Provider
+              value={{
+                join: room.may_call && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined,
+                back: room.in_call.length > 0 ? undefined : callActions[0]?.onSelect,
+              }}
+            >
             <Conversation
               client={client}
               roomId={room.id}
@@ -715,7 +720,7 @@ export function RoomView({
                 else if (outcome.left) onBack();
               }}
             />
-            </JoinTimelineCall.Provider>
+            </TimelineCalls.Provider>
             </>
           )}
         </div>
@@ -1048,12 +1053,17 @@ function useRoomPeople(client: Client, roomId: string) {
   }, [client, members]);
 }
 
-// Only the room's main conversation offers this action, as its call bar does.
-const JoinTimelineCall = createContext<(() => void) | undefined>(undefined);
+// Only the room's main conversation offers these, as its call bar does: the way into the call
+// that is going on, and, with none, the first of the calls the room offers (in a conversation of
+// two by voice).
+const TimelineCalls = createContext<{ join?: () => void; back?: () => void }>({});
 
-function TimelineCallJoin() {
-  const join = useContext(JoinTimelineCall);
-  return join ? <button type="button" className="call-join" onClick={join}>{t("Join")}</button> : null;
+/** Beside the word of a call: the way into it while it goes on, and to call back where nobody answered. */
+function TimelineCall({ standing }: { standing: "started" | "ongoing" | "ended" | "unanswered" | "missed" }) {
+  const { join, back } = useContext(TimelineCalls);
+  const label = standing === "ongoing" ? t("Join") : standing === "missed" ? t("Call back") : standing === "unanswered" ? t("Call again") : undefined;
+  const call = standing === "ongoing" ? join : back;
+  return call && label ? <button type="button" className="call-join" onClick={call}>{label}</button> : null;
 }
 
 /**
@@ -3510,15 +3520,22 @@ const EventRow = memo(function EventRow({
   if (line !== undefined) {
     // Whom the line is about: who joined or left, which need not be who did it.
     const about = item.body.type === "membership" || item.body.type === "profile_change" ? item.body.user_id : item.sender;
-    // A call that goes on, by its latest word: the way into it, as the bar over the
-    // conversation has it, where the page is not in it already.
+    // The word of a call has its time, and what can be done about it, where the page is not in
+    // it already.
     return (
       <li className={found ? "narration found" : "narration"} data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
         <button type="button" title={t("About this person")} onClick={() => onPerson(about)}>
           <Avatar client={client} id={item.sender} url={item.sender_avatar} name={sender} tiny />
           {line}
         </button>
-        {item.body.type === "call" && item.body.standing.kind === "ongoing" && <TimelineCallJoin />}
+        {item.body.type === "call" && (
+          <>
+            <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+              {clockTime(item.timestamp)}
+            </time>
+            <TimelineCall standing={item.body.standing.kind} />
+          </>
+        )}
       </li>
     );
   }

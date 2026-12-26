@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -559,6 +560,10 @@ fun RoomScreen(
             }
         }
     }
+    // The calls the room offers, in the bar over the conversation and from the word of a call in it.
+    val calls = if (joined && thread == null && call?.roomId != room.id && joinCall != null) {
+        roomCallActions(client, room, joinCall) { failed(t("Android has not allowed it.")) }
+    } else emptyList()
     Scaffold(
         topBar = {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -579,9 +584,6 @@ fun RoomScreen(
                         val kept = pins?.messages?.size ?: 0
                         val here = joined && thread == null
                         val parental = LocalParentalLock.current
-                        val calls = if (here && call?.roomId != room.id && joinCall != null) {
-                            roomCallActions(client, room, joinCall) { failed(t("Android has not allowed it.")) }
-                        } else emptyList()
                         RoomBarActions(
                             listOfNotNull(
                                 BarAction(
@@ -675,6 +677,8 @@ fun RoomScreen(
                     // The way into the room's call from the word of one that goes on, as the
                     // bar over the conversation has it: not while this app is in it.
                     LocalCallJoin provides joinCall.takeIf { thread == null && call?.roomId != room.id },
+                    // And to call back from the word of one nobody answered.
+                    LocalCallBack provides calls.firstOrNull()?.start.takeIf { room.inCall.isEmpty() },
                     LocalInRoom provides joined,
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
@@ -2785,6 +2789,9 @@ private val LocalGoToMessage = compositionLocalOf<(String) -> Unit> { error("No 
 /** The way into the room's call, from the word of a call that goes on; none while not offered. */
 private val LocalCallJoin = compositionLocalOf<(() -> Unit)?> { null }
 
+/** The first of the calls the room offers (in a conversation of two by voice), from the word of one nobody answered; none while one goes on. */
+private val LocalCallBack = compositionLocalOf<(() -> Unit)?> { null }
+
 /**
  * Who sent a message, as the name over it says: their name, or the first part of their
  * Matrix ID where they have none. A name that someone else in the conversation has too
@@ -2795,7 +2802,7 @@ internal fun senderOf(item: TimelineItem.Event): String {
     return if (item.senderNameAmbiguous) "$name (${item.sender})" else name
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun EventRow(
     client: Client,
@@ -2828,12 +2835,13 @@ private fun EventRow(
             is EventBody.ProfileChange -> body.userId
             else -> item.sender
         }
-        // A call that goes on, by its latest word: the way into it, beside the line.
-        val join = LocalCallJoin.current?.takeIf { (item.body as? EventBody.Call)?.standing is CallStanding.Ongoing }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        val standing = (item.body as? EventBody.Call)?.standing
+        // The word of a call has its time beside it, as a message has, and then the way into the
+        // call while it goes on, or to call back where nobody answered; on the next line where
+        // they do not fit.
+        FlowRow(Modifier.padding(start = GUTTER - Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
-                    .padding(start = GUTTER - Space.xs)
                     .clip(RoundedCornerShape(Radius.xs))
                     // (Gone to, it is marked as a message is.)
                     .then(if (found) Modifier.background(foundColor()).semantics { foundMessage() } else Modifier)
@@ -2850,9 +2858,21 @@ private fun EventRow(
                 Avatar(client, item.sender, item.senderAvatar, sender, 14.dp)
                 Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            if (join != null) {
-                TextButton(onClick = join, modifier = Modifier.testTag("call-item-join")) { Text(t("Join")) }
+            if (standing != null) {
+                Text(
+                    clockTime(LocalContext.current, item.timestamp.toLong()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Space.xs).testTag("call-item-time"),
+                )
             }
+            val (way, label, tag) = when (standing) {
+                is CallStanding.Ongoing -> Triple(LocalCallJoin.current, t("Join"), "call-item-join")
+                is CallStanding.Missed -> Triple(LocalCallBack.current, t("Call back"), "call-item-back")
+                is CallStanding.Unanswered -> Triple(LocalCallBack.current, t("Call again"), "call-item-back")
+                else -> Triple(null, "", "")
+            }
+            if (way != null) TextButton(onClick = way, modifier = Modifier.testTag(tag)) { Text(label) }
         }
         return
     }

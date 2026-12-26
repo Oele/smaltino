@@ -265,14 +265,18 @@ struct NarrationLine: View {
     let line: String
     @Environment(\.showPerson) private var showPerson
     @Environment(\.joinCall) private var joinCall
+    @Environment(\.callBack) private var callBack
     @Environment(\.foundHere) private var found
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: Space.s) {
+        // (At an accessibility size of text what can be done about a call stands under its word.)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s)) : AnyLayout(HStackLayout(alignment: .center, spacing: Space.s))
+        layout {
             HStack(alignment: .center, spacing: Space.xs) {
                 Avatar(session: session, id: message.sender, name: message.who, mxc: message.senderAvatar, size: 14)
-                Text(line)
-                    .font(.bodySmall)
+                words
                     .foregroundStyle(found ? Theme.onTertiaryContainer : InChat.onSurfaceVariant)
                     .multilineTextAlignment(.leading)
             }
@@ -283,12 +287,11 @@ struct NarrationLine: View {
             .onTapGesture { showPerson(about) }
             .accessibilityElement(children: .combine)
             .accessibilityAction(named: t("About this person")) { showPerson(about) }
-            // A call that goes on, by its latest word: the way into it, beside the line.
-            if let joining {
-                Button(t("Join"), action: joining)
+            if let offer {
+                Button(offer.label, action: offer.act)
                     .buttonStyle(.borderless)
                     .font(.labelLarge)
-                    .accessibilityIdentifier("call-item-join")
+                    .accessibilityIdentifier(offer.id)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -296,10 +299,23 @@ struct NarrationLine: View {
         .padding(.vertical, Space.xs)
     }
 
-    /// The way into the call this line is the word of, while it goes on and is offered.
-    private var joining: (() -> Void)? {
-        guard case .call(.ongoing) = message.body else { return nil }
-        return joinCall
+    /// The line; the word of a call with its time after it, as a message has.
+    private var words: Text {
+        let said = Text(line).font(.bodySmall)
+        guard case .call = message.body else { return said }
+        return said + Text(verbatim: "\u{2002}" + clockTime(message.timestamp)).font(.labelSmall.monospacedDigit())
+    }
+
+    /// What can be done about the call this line is the word of, where it is offered: the way
+    /// into it while it goes on, and to call back where nobody answered.
+    private var offer: (label: String, id: String, act: () -> Void)? {
+        guard case let .call(standing) = message.body else { return nil }
+        return switch standing {
+        case .ongoing: joinCall.map { (t("Join"), "call-item-join", $0) }
+        case .missed: callBack.map { (t("Call back"), "call-item-back", $0) }
+        case .unanswered: callBack.map { (t("Call again"), "call-item-back", $0) }
+        case .started, .ended: nil
+        }
     }
 
     /// Whom the line is about: who joined or left, which need not be who did it.
@@ -315,12 +331,23 @@ private struct JoinCallKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+private struct CallBackKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// The way into the room's call from the word of one that goes on (`NarrationLine`), as
     /// the bar over the conversation has it: a conversation sets it where it is offered.
     var joinCall: (() -> Void)? {
         get { self[JoinCallKey.self] }
         set { self[JoinCallKey.self] = newValue }
+    }
+
+    /// The first of the calls the room offers (in a conversation of two by voice), to call back
+    /// from the word of one nobody answered (`NarrationLine`): none while one goes on.
+    var callBack: (() -> Void)? {
+        get { self[CallBackKey.self] }
+        set { self[CallBackKey.self] = newValue }
     }
 }
 

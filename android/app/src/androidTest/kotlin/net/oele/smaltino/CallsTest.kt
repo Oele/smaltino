@@ -896,14 +896,19 @@ class CallsTest : AppTest() {
         inCall(false)
         waitFor("the call, over, with how long it lasted", hasText(t("Call ended · {length}").substringBefore("{length}"), substring = true))
         waitUntil("the way into it gone") { joins() == 0 }
+        // With when it was, as a message has; and nothing to call back.
+        waitFor("when it was", hasTestTag("call-item-time"))
+        fun backs() = app.onAllNodes(hasTestTag("call-item-back")).fetchSemanticsNodes().size
+        assertEquals("a call that was had, called back", 0, backs())
 
-        // He rings, and gives up before ann answers: a missed call.
+        // He rings, and gives up before ann answers: a missed call, with the way to call back.
         inCall(true)
         tell("ring")
         waitUntil("the way into the ring") { joins() == 1 }
         inCall(false)
         waitFor("the ring, missed", hasText(t("Missed call")))
         waitUntil("the way into it gone") { joins() == 0 }
+        waitFor("the way to call back", hasTestTag("call-item-back") and hasText(t("Call back")))
         shot("call-word-over")
 
         // Once more, and ann goes in by the word: she is in the call (or told why not, where
@@ -911,6 +916,7 @@ class CallsTest : AppTest() {
         inCall(true)
         tell("notification")
         waitUntil("the way into the call") { joins() == 1 }
+        waitUntil("nobody called back while a call goes on") { backs() == 0 }
         app.onNodeWithTag("call-item-join").performClick()
         waitUntil("ann in the call, or told why not") { Calls.state.value?.roomId == room }
         instrumentation.runOnMainSync { Calls.leave() }
