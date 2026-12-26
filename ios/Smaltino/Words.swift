@@ -215,8 +215,8 @@ func messageText(_ body: EventBody) -> (text: String, standIn: Bool) {
     }
 }
 
-/// One file of a message, by an ID of its own; `words` are the core's for it, and `together` what
-/// was said of all that were sent with it.
+/// One file of a message, by an ID of its own (by which the core forwards that file alone);
+/// `words` are the core's for it, and `together` what was said of all that were sent with it.
 struct OneFile: Identifiable {
     let id: String
     let body: EventBody

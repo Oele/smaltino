@@ -94,6 +94,74 @@ final class MediaTests: AppTest {
         XCTAssertEqual(picture.label, "tile.png, full size")
     }
 
+    /// Several files sent as one message (MSC4274) stand among the room's files each by itself, in
+    /// their order; what is looked at from there says what was said of them all, and it alone is
+    /// forwarded; and from a file that is no picture there is a way to the message it came with.
+    func testFilesSentAsOneMessageStandEachAmongTheFiles() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "wina\(run)"
+        let mine = try await lab.register(me, "wina-secret-1", signedIn: true)
+        let notes = "Harbour notes \(run)", room = "Harbour \(run)"
+        let notesId = try await mine.createRoom(named: notes, invite: [])
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        let before = try await mine.sendFile(pngOf(.orange, width: 64, height: 48), named: "before.png", mime: "image/png", as: "m.image",
+                                             info: ["w": 64, "h": 48], to: roomId)
+        let sent = try await mine.events(in: roomId).first { $0["event_id"] as? String == before }
+        let address = try XCTUnwrap(sent.flatMap { content($0)["url"] as? String }, "the address of a picture at the server")
+        func one(_ kind: String, _ name: String) -> [String: Any] {
+            ["itemtype": kind, "body": name, "url": address, "info": ["mimetype": "image/png", "w": 64, "h": 48] as [String: Any]]
+        }
+        let together = try await mine.sendEvent("m.room.message", [
+            "msgtype": "dm.filament.gallery", "body": "the harbour, twice",
+            "itemtypes": [one("m.image", "morning.png"), one("m.image", "evening.png"), one("m.file", "tides.pdf")],
+        ], to: roomId)
+        signIn(lab, me, "wina-secret-1")
+        tap(app.buttons["room \(room)"], until: app.buttons["room-title"], "the conversation")
+        XCTAssertTrue(showing("the harbour, twice").waitForExistence(timeout: 30), "what was said of them all")
+
+        tap(app.buttons["room-title"], until: element("files-row"), "the room's info")
+        let files = app.descendants(matching: .any).matching(identifier: "room-file")
+        tap(element("files-row"), until: files.element(boundBy: 3), "each file a row")
+        let names = ["morning.png", "evening.png", "tides.pdf", "before.png"]
+        let listed = files.allElementsBoundByIndex.map(\.label)
+        XCTAssertEqual(listed.count, names.count, "\(listed)")
+        for (row, name) in zip(listed, names) { XCTAssertTrue(row.contains(name), "\(name) in its place: \(listed)") }
+        shot("files-together")
+
+        // Looked at, they go by in their order, after what was sent before them.
+        let picture = element("picture-alone")
+        files.element(boundBy: 1).tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        XCTAssertEqual(picture.label, "evening.png, full size")
+        XCTAssertEqual(element("picture-caption").label, "the harbour, twice")
+        for (way, name) in [("media-previous", "morning.png"), ("media-previous", "before.png"), ("media-next", "morning.png"), ("media-next", "evening.png")] {
+            element(way).tap()
+            try await eventually(name) { picture.exists && picture.label == "\(name), full size" }
+        }
+        element("picture-more").tap()
+        let there = element("forward-to \(notes)")
+        tap(element("picture-forward"), until: there, "where to")
+        there.tap()
+        element("send-to").tap()
+        XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
+        try await eventually("it alone went there") {
+            try await mine.events(in: notesId).filter { $0["type"] as? String == "m.room.message" }
+                .map { "\(content($0)["msgtype"] ?? "") \(content($0)["body"] ?? "")" } == ["m.image evening.png"]
+        }
+        element("sent-done").tap()
+        XCTAssertTrue(element("sent-done").waitForNonExistence(timeout: 10))
+        element("picture-close").tap()
+        XCTAssertTrue(picture.waitForNonExistence(timeout: 15), "the files again")
+
+        // From the file that is no picture to the message it came with.
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'file-in-conversation' AND label CONTAINS 'tides.pdf'")).firstMatch.tap()
+        let marked = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message' AND label CONTAINS 'Linked message' AND label CONTAINS 'the harbour, twice'")).firstMatch
+        XCTAssertTrue(marked.waitForExistence(timeout: 30), "their message, marked (\(together))")
+    }
+
     /// What can be done with a picture or video that is looked at, under "More" on its bar: it
     /// is about the one in sight, also after moving on, and from the room's files, which are
     /// known by their messages alone. Forwarded, from both; shown in the conversation; opened

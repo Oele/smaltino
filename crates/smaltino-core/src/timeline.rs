@@ -1233,25 +1233,25 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
     }
 }
 
-/// The type of a gallery: the name it has until it is part of Matrix, and that one.
-const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
+/// The type of a message with several files (MSC4274): the name it has until it is part of
+/// Matrix, and the one it is to have.
+pub(crate) const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
 
 /// How many files of one gallery are shown.
 const GALLERY_SHOWN: usize = 100;
 
-/// Several files sent as one message (MSC4274), read here from the message as it is: ruma reads
-/// it only with a feature that changes what the SDK keeps of what is being sent. Each file is
-/// written as a message with that file alone is, but for the name of its type. None of a file
-/// that cannot be read, or is of a kind this client does not know.
-fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+/// The files of several sent as one message (MSC4274), read here from the message as it is: ruma
+/// reads it only with a feature that changes what the SDK keeps of what is being sent. Each file
+/// is written as a message with that file alone is, but for the name of its type: here it is that
+/// message, and what it says. None of a file that cannot be read, or is of a kind this client does
+/// not know.
+fn gallery_files(other: &MessageType) -> Vec<(MessageType, EventBody)> {
     if !GALLERY_TYPES.contains(&other.msgtype()) {
-        return None;
+        return Vec::new();
     }
     let content = other.data();
-    let files: Vec<EventBody> = content
-        .get("itemtypes")?
-        .as_array()?
-        .iter()
+    let files = content.get("itemtypes").and_then(|files| files.as_array());
+    (files.into_iter().flatten())
         .filter_map(|file| {
             let mut file = file.as_object()?.clone();
             let kind = file.remove("itemtype")?;
@@ -1268,16 +1268,42 @@ fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
             if let Some(words) = words {
                 *text = words;
             }
-            Some(body)
+            Some((file, body))
         })
         .take(GALLERY_SHOWN)
+        .collect()
+}
+
+/// Several files sent as one message, as they are shown; nothing where none can be.
+fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+    let files: Vec<EventBody> = (gallery_files(other).into_iter())
+        .map(|(_, body)| body)
         .collect();
-    let formatted = serde_json::from_value::<FormattedBody>(content.into_owned().into()).ok();
-    (!files.is_empty()).then(|| EventBody::Gallery {
-        text: text.to_owned(),
-        html: safe_html(formatted.as_ref()),
-        files,
+    (!files.is_empty()).then(|| {
+        let content = other.data().into_owned();
+        let formatted = serde_json::from_value::<FormattedBody>(content.into()).ok();
+        EventBody::Gallery {
+            text: text.to_owned(),
+            html: safe_html(formatted.as_ref()),
+            files,
+        }
     })
+}
+
+/// What a file goes by that was sent with others as one message: what the message goes by, and
+/// its place among those shown of it (`files` of [`EventBody::Gallery`]).
+pub(crate) fn one_of_several(message: &str, at: usize) -> String {
+    format!("{message} {at}")
+}
+
+/// What goes to another room of a message that says `msgtype`: all of it, or the file at a place
+/// in it (of [`one_of_several`]) by itself, with its own words.
+fn to_forward(msgtype: &MessageType, at: Option<&str>) -> Option<MessageType> {
+    let Some(at) = at else {
+        return Some(msgtype.clone());
+    };
+    let (file, _) = (gallery_files(msgtype).into_iter()).nth(at.parse().ok()?)?;
+    Some(file)
 }
 
 /// A message of a type this client does not show as such: Element's effects as their
@@ -4403,6 +4429,9 @@ impl TimelineHandle {
     /// was, in which room, which one and when (`forwards.rs`). A file is not fetched and
     /// sent again: the new message points at the one the server already holds.
     ///
+    /// Of several files sent as one message, `id` can name one: with a space and its place in
+    /// `files` of [`EventBody::Gallery`] after the message's. That file goes by itself then.
+    ///
     /// It is queued there as a message written there is: in its place among what is sent
     /// in that room (`turns.rs`), shown there at once, and sent in the background.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
@@ -4450,13 +4479,11 @@ impl TimelineHandle {
     /// that room's turn; the transaction it is sent under.
     pub(crate) async fn queue_forward(&self, id: &str, room: &Room) -> Result<OwnedTransactionId> {
         let _turn = self.turn.of(room.room_id()).take(&self.pausing).await;
+        let (id, at) = (id.split_once(' ')).map_or((id, None), |(id, at)| (id, Some(at)));
         let item = self.item(id).await?;
-        let msgtype = item
-            .content()
-            .as_message()
-            .ok_or(Error::UnknownMessage)?
-            .msgtype()
-            .clone();
+        let msgtype = (item.content().as_message())
+            .and_then(|message| to_forward(message.msgtype(), at))
+            .ok_or(Error::UnknownMessage)?;
         let from = self.timeline().room().clone();
         let mut content = serde_json::to_value(RoomMessageEventContent::new(msgtype))?;
         if let (Some(origin), Some(fields)) = (
@@ -5274,6 +5301,40 @@ mod tests {
             assert!(!let_in(edit), "an edit of {known}");
         }
         assert!(!let_in(of("org.example.smell")));
+    }
+
+    /// One of several files sent as one message goes on by itself, by its place among those
+    /// shown: with its own words as they were written, and none of the others'.
+    #[test]
+    fn one_file_of_a_gallery_is_forwarded_by_itself() {
+        let gallery: MessageType = serde_json::from_value(serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": "Two things", "itemtypes": [
+                { "itemtype": "m.video" },
+                { "itemtype": "m.file", "body": "notes.pdf", "url": "mxc://example.org/b" },
+                {
+                    "itemtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                    "body": "the **big** one", "format": "org.matrix.custom.html",
+                    "formatted_body": "the <strong>big</strong> one", "info": { "w": 800 },
+                },
+            ],
+        }))
+        .unwrap();
+        let one =
+            |at| super::to_forward(&gallery, at).map(|file| serde_json::to_value(file).unwrap());
+        assert_eq!(
+            one(Some("1")).unwrap(),
+            serde_json::json!({
+                "msgtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                "body": "the **big** one", "format": "org.matrix.custom.html",
+                "formatted_body": "the <strong>big</strong> one", "info": { "w": 800 },
+            })
+        );
+        assert_eq!(one(Some("0")).unwrap()["body"], "notes.pdf");
+        assert_eq!(one(Some("2")), None);
+        assert_eq!(one(Some("one")), None);
+        assert_eq!(one(None).unwrap()["msgtype"], "dm.filament.gallery");
+        let words = MessageType::text_plain("no file");
+        assert!(super::to_forward(&words, Some("0")).is_none());
     }
 
     fn emoji(name: &str) -> PackImage {

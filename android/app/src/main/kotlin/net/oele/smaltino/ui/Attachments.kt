@@ -728,8 +728,7 @@ private const val TAPPED_LARGE = 2.5f
 
 /**
  * An entry in the open room's viewer, called [title], of the message [eventId] once the server
- * has it. The same file can occur in more than one message. [caption] is what was said under it;
- * [together]: sent as one message with other files, which cannot be forwarded one by one.
+ * has it. The same file can occur in more than one message. [caption] is what was said under it.
  */
 class Viewed(
     val id: String,
@@ -739,7 +738,6 @@ class Viewed(
     val sender: String,
     val sent: Long,
     val caption: String? = null,
-    val together: Boolean = false,
 )
 
 /**
@@ -748,7 +746,8 @@ class Viewed(
  * the viewer if it goes away (for example, when the message is removed).
  *
  * [here] is the conversation the one in sight is found in, where it is open ([inspect] asks
- * for that): from the bar's menu it is shown there ([onShow]) and forwarded ([onForward]).
+ * for that): from the bar's menu it is shown there ([onShow]) and forwarded ([onForward],
+ * with its message and what the file goes by).
  */
 @Composable
 internal fun MediaViewer(
@@ -762,7 +761,7 @@ internal fun MediaViewer(
     here: OpenTimeline?,
     inspect: (String) -> Unit = {},
     onShow: (String) -> Unit,
-    onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
     onProblem: (String) -> Unit,
     /** What the page under it says for a moment, said over this too: that a file could not be kept or shared. */
     told: MutableState<Told?>,
@@ -862,10 +861,10 @@ private fun ViewerWindow(
 @Composable
 private fun Modifier.clearOfBars(side: WindowInsetsSides) = windowInsetsPadding(WindowInsets.safeDrawing.only(side + WindowInsetsSides.Horizontal))
 
-/** Whether [body] still holds the very file [seen]: another put in its place is not the one looked at. */
-private fun sameFile(body: EventBody, seen: EventBody.Media): Boolean =
-    body is EventBody.Media && body.source == seen.source && body.media == seen.media && body.filename == seen.filename && body.mime == seen.mime ||
-        body is EventBody.Gallery && body.files.any { sameFile(it, seen) }
+/** The very file [seen] among those [item] still holds: another put in its place is not the one looked at. */
+private fun fileIn(item: TimelineItem.Event, seen: EventBody.Media): OneFile? = filesOf(item).firstOrNull {
+    it.body.source == seen.source && it.body.media == seen.media && it.body.filename == seen.filename && it.body.mime == seen.mime
+}
 
 /**
  * What else can be done with the picture or video in sight, in a menu at the end of its bar:
@@ -888,7 +887,7 @@ internal fun ViewerActions(
     inspect: (String) -> Unit,
     selected: () -> Boolean,
     onShow: (String) -> Unit,
-    onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
     onProblem: (String) -> Unit,
     onClose: () -> Unit,
     behind: List<ViewerWay> = emptyList(),
@@ -919,7 +918,7 @@ internal fun ViewerActions(
             // (Read from state, so that the menu follows what happens to the message.)
             return here.changes.items.value.firstOrNull {
                 if (it !is TimelineItem.Event || it.eventId != event) return@firstOrNull false
-                sameFile(it.body, viewed.media)
+                fileIn(it, viewed.media) != null
             } as? TimelineItem.Event
         }
         val item = current()
@@ -934,7 +933,7 @@ internal fun ViewerActions(
                 val loading = sourceList == null || (here?.timeline == null && here?.problem == null)
                 DropdownMenuItem(text = { Text(if (loading) t("Loading…") else t("That message cannot be shown.")) }, enabled = false, onClick = {})
             } else {
-                if (rooms.isNotEmpty() && !viewed.together) DropdownMenuItem(
+                if (rooms.isNotEmpty()) DropdownMenuItem(
                     text = { Text(t("Forward")) },
                     leadingIcon = { Icon(Drawing.Forward.image, null) },
                     modifier = Modifier.testTag("viewer-forward"),
@@ -983,12 +982,13 @@ internal fun ViewerActions(
                 LaunchedEffect(Unit) { choosing = false }
             } else ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
                 val target = current()
+                val file = target?.let { fileIn(it, viewed.media) }
                 val available = destinations(listed.value?.rooms.orEmpty(), roomId)
-                if (choosing && target != null && forwardable(target) && !suspended && account.accountState.value is AccountState.Usable &&
+                if (choosing && file != null && forwardable(target) && !suspended && account.accountState.value is AccountState.Usable &&
                     to.isNotEmpty() && to.all { room -> available.any { it.id == room.id } }
                 ) {
                     choosing = false
-                    onForward(target, to)
+                    onForward(target, file.id, to)
                     onClose()
                 }
             }, onDismiss = { choosing = false })

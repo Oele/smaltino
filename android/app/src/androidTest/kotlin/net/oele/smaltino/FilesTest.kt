@@ -2006,8 +2006,9 @@ class FilesTest : AppTest() {
                         ViewerActions(
                             client, room, viewed, openTimeline(client, room, null, file.eventId),
                             inspect = {}, selected = { true }, onShow = {},
-                            onForward = { item, to ->
+                            onForward = { item, sent, to ->
                                 assertEquals(notes, to.single().id)
+                                assertEquals("the message's one file", item.id, sent)
                                 forwarded.set(item.eventId)
                             },
                             onProblem = { error(it) }, onClose = {},
@@ -2270,6 +2271,96 @@ class FilesTest : AppTest() {
         waitFor("all files again", all and isSelected())
         waitFor("the file that is no picture", hasText("notes.txt"))
         timeline.close()
+    }
+
+    /**
+     * Several files sent as one message (MSC4274) stand among the room's files each by itself, in
+     * their order, each with the way to its message; what is looked at from there says what was
+     * said of them all, and it alone is forwarded.
+     */
+    @Test
+    fun filesSentAsOneMessageStandEachAmongTheFiles() {
+        val gus = register("gus$run", "gus-secret-1")
+        register("hal$run", "hal-secret-1")
+        val hal = peer("hal$run", "hal-secret-1")
+        val token = JSONObject(hal.session()).getString("access_token")
+        val room = runBlocking { hal.createRoom("Harbour", listOf(gus), false, null) }
+        signIn("gus$run", "gus-secret-1")
+        val client = account.everyone().single()
+        val notes = runBlocking { client.createRoom("Notes", emptyList(), true, null) }
+        waitFor("the forwarding destination", hasText("Notes"))
+        waitFor("the invitation", hasText("Harbour"))
+        app.onNodeWithText("Harbour").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val bytes = picture(96, 48)
+        val url = runBlocking { hal.uploadForPack("image/png", bytes) }
+        fun file(kind: String, type: String, name: String) = JSONObject().put(kind, type).put("body", name).put("url", url)
+            .put("info", JSONObject().put("size", bytes.size).put("w", 96).put("h", 48).put("mimetype", "image/png"))
+        var sent = 0
+        fun say(content: JSONObject) {
+            val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send/m.room.message/together-${sent++}-$run"
+            send("PUT", path, content, token)
+        }
+        say(file("msgtype", "m.image", "before.png"))
+        say(
+            JSONObject().put("msgtype", "dm.filament.gallery").put("body", "the harbour, twice").put(
+                "itemtypes",
+                JSONArray().put(file("itemtype", "m.image", "morning.png")).put(file("itemtype", "m.image", "evening.png"))
+                    .put(file("itemtype", "m.file", "tides.pdf")),
+            ),
+        )
+        waitFor("what was said of them all", hasText("the harbour, twice", substring = true))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the files in the room's info", hasTestTag("files-row"))
+        app.onNodeWithTag("files-row").performClick()
+        val rows = hasTestTag("room-file")
+        waitUntil("each file a row") { app.onAllNodes(rows).fetchSemanticsNodes().size == 4 }
+        val tops = listOf("morning.png", "evening.png", "tides.pdf", "before.png").map { name ->
+            waitFor("the row of $name", rows and hasText(name))
+            app.onNode(rows and hasText(name)).fetchSemanticsNode().boundsInWindow.top
+        }
+        assertEquals("in the order they were sent in, the latest message first: $tops", tops.sorted(), tops)
+        shot("files-together")
+        app.onNode(hasTestTag("files-media")).performClick()
+        waitUntil("the pictures alone, each a square") { app.onAllNodes(hasTestTag("file-tile")).fetchSemanticsNodes().size == 3 }
+        app.onNode(hasTestTag("files-all")).performClick()
+        waitFor("all files again", rows and hasText("tides.pdf"))
+
+        // Looked at, they go by in their order, after what was sent before them.
+        fun alone(name: String) = hasContentDescription(t("{name}, full size", "name" to name))
+        app.onNodeWithText("evening.png").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the second of them", alone("evening.png"))
+        waitFor("what was said of them all, under it", hasText("the harbour, twice"))
+        val previous = hasContentDescription(t("Previous picture or video"))
+        app.onNode(previous).performClick()
+        waitFor("the first of them", alone("morning.png"))
+        app.onNode(previous).performClick()
+        waitFor("what was sent before", alone("before.png"))
+        val next = hasContentDescription(t("Next picture or video"))
+        app.onNode(next).performClick()
+        waitFor("the first of them again", alone("morning.png"))
+        app.onNode(next).performClick()
+        waitFor("the second of them again", alone("evening.png"))
+
+        app.onNodeWithTag("viewer-more").performClick()
+        waitFor("a forward action", hasTestTag("viewer-forward"))
+        app.onNodeWithTag("viewer-forward").performClick()
+        waitFor("Notes to choose", hasTestTag("choose-rooms"))
+        app.onNode(hasText("Notes") and hasAnyAncestor(hasTestTag("choose-rooms"))).performClick()
+        waitFor("the way to send it", hasTestTag("send-to") and isEnabled())
+        app.onNodeWithTag("send-to").performClick()
+        waitFor("the forward confirmed", hasText(t("Forwarded to {room}.", "room" to "Notes")))
+        val forwarded = runBlocking { client.roomFiles(notes, null) }.files.single()
+        assertEquals("evening.png", (forwarded.body as EventBody.Media).filename)
+        assertNull("nothing of the others", forwarded.together)
+
+        // From the file that is no picture to the message it came with.
+        val way = hasContentDescription(t("Show in conversation")) and hasAnyAncestor(rows and hasAnyDescendant(hasText("tides.pdf")))
+        app.onNode(way, useUnmergedTree = true).performClick()
+        val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message"))
+        waitFor("their message marked", linked and (hasText("the harbour, twice", substring = true) or hasAnyDescendant(hasText("the harbour, twice", substring = true))))
     }
 
     /**

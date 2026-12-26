@@ -1924,7 +1924,7 @@ private fun RoomFiles(
         asked[(file.body as? EventBody.Media)?.source.orEmpty()] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
     // The choice of when pictures show, offered by the latest picture or video listed that
     // waits, until it is made (MediaOffer.kt), as in the conversation.
-    val offerBy = if (mediaOffered()) files?.firstOrNull { it.lookedAt && waits(it) }?.eventId else null
+    val offerBy = if (mediaOffered()) files?.firstOrNull { it.lookedAt && waits(it) }?.id else null
     // (Said at the foot: the head of the list, where [problem] stands, can be out of sight.)
     val failed = { words: String -> told.value = Told(words, failed = true) }
     val save = rememberSaver(client) { failed(it) }
@@ -1945,7 +1945,7 @@ private fun RoomFiles(
         val media = file.body as? EventBody.Media ?: return
         if (file.lookedAt) {
             asked[media.source] = true
-            viewing = file.eventId
+            viewing = file.id
         } else {
             save(media)
         }
@@ -2005,19 +2005,19 @@ private fun RoomFiles(
         for ((month, sent) in months) {
             item(key = "month $month", span = across) { SectionHeader(month, moving(settled).testTag("files-month")) }
             for (file in sent) {
-                item(key = file.eventId) {
+                item(key = file.id) {
                     if (mediaOnly) {
                         FileTile(client, file, moving(settled), hidden = waits(file), onJump = { onJump(file.eventId) }) { open(file) }
                     } else {
                         Column(moving(settled)) {
                             FileRow(client, file, Modifier, hidden = waits(file), onOpen = { open(file) }, onJump = { onJump(file.eventId) })
                             // Under what waits, within the list's edges.
-                            if (file.eventId == offerBy) MediaOffer(client, Modifier.padding(horizontal = Space.l, vertical = Space.xs))
+                            if (file.id == offerBy) MediaOffer(client, Modifier.padding(horizontal = Space.l, vertical = Space.xs))
                         }
                     }
                 }
                 // (Among the squares, on a row of its own under the one that waits.)
-                if (mediaOnly && file.eventId == offerBy) {
+                if (mediaOnly && file.id == offerBy) {
                     item(key = "offer", span = across) { MediaOffer(client, moving(settled).padding(horizontal = Space.l, vertical = Space.xs)) }
                 }
             }
@@ -2034,11 +2034,12 @@ private fun RoomFiles(
     val backTo = room.name.ifEmpty { t("Unnamed room") }
     DisposableEffect(forwards) { onDispose { forwards.inspecting = null } }
     viewing?.let { opened ->
-        // Files are listed newest first. A left swipe still goes towards newer messages.
+        // Files are listed newest first. A left swipe still goes towards newer messages, and through
+        // several of one message in the order they were sent in.
         val entries = remember(shown, rules, room.isPublic, me, opened, asked.toMap()) {
-            shown.orEmpty().asReversed().mapNotNull { file ->
+            shown.orEmpty().groupBy { it.eventId }.values.reversed().flatten().mapNotNull { file ->
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
-                if (!file.lookedAt || file.eventId != opened && waits(file)) return@mapNotNull null
+                if (!file.lookedAt || file.id != opened && waits(file)) return@mapNotNull null
                 viewed(file, media)
             }
         }
@@ -2046,13 +2047,13 @@ private fun RoomFiles(
             client, room.id, entries, opened, backTo, share, save, forwards.inspecting?.let { around[it] },
             inspect = { forwards.inspecting = it },
             onShow = onJump,
-            onForward = { item, to ->
+            onForward = { item, file, to ->
                 val event = item.eventId
                 val timeline = event?.let { around[it]?.timeline }
                 if (event != null && timeline != null) {
                     forwards.going.add(event)
                     forwardMessages(
-                        client, timeline, listOf(item.id), to, forwarding, told,
+                        client, timeline, listOf(file), to, forwarding, told,
                         onSummary = { forwards.sending = event to it },
                         onFinished = { forwards.going.remove(event) },
                     )
@@ -2076,7 +2077,10 @@ private class FileForwards {
 
 /** [file] as the viewer has it, and its details. */
 private fun viewed(file: RoomFile, media: EventBody.Media) =
-    Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong(), caption = fileTitle(media, file.words).takeIf { media.text.isNotEmpty() })
+    Viewed(
+        file.id, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong(),
+        caption = if (media.text.isNotEmpty()) fileTitle(media, file.words) else file.together?.let(::oneLine),
+    )
 
 /** How many lines of a long topic the room's info shows until "Show more" is touched. */
 private const val TOPIC_LINES = 3

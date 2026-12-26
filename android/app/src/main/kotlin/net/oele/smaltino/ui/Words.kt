@@ -286,8 +286,8 @@ fun wording(ring: Ring): String {
 fun ringKind(video: Boolean): String = if (video) t("Incoming video call") else t("Incoming voice call")
 
 /**
- * One file of a message, by an ID of its own: what it is called, and what was said under it, or
- * else under all that were sent with it.
+ * One file of a message, by an ID of its own (which the core forwards that file alone by): what it
+ * is called, and what was said under it, or else under all that were sent with it.
  */
 class OneFile(val id: String, val body: EventBody.Media, val title: String, val caption: String?)
 

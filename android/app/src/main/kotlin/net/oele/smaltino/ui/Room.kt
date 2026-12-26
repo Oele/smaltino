@@ -1677,7 +1677,7 @@ private fun ConversationAt(
                     if (file.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
                     Viewed(
                         file.id, item.eventId, media, file.title, item.senderName ?: localpart(item.sender), item.timestamp.toLong(),
-                        caption = file.caption, together = item.body is EventBody.Gallery,
+                        caption = file.caption,
                     )
                 }
             }
@@ -1685,7 +1685,7 @@ private fun ConversationAt(
         MediaViewer(
             client, roomId, entries, opened, backTo, share, save, here,
             onShow = LocalGoToMessage.current,
-            onForward = { item, to -> forwardTo(listOf(item.id), to) },
+            onForward = { _, file, to -> forwardTo(listOf(file), to) },
             onProblem = ::refuse,
             told = told,
         ) { viewing = null }

@@ -15,7 +15,7 @@ private struct Shared: Identifiable {
     let drawn: Bool
     let undrawn: Bool
 
-    var id: String { file.eventId }
+    var id: String { file.id }
     /// Whether it is a picture or a video: among those alone, and looked at in the app's viewer.
     var seen: Bool { kind == .image || kind == .video }
 
@@ -70,7 +70,7 @@ extension EnvironmentValues {
 /// A file of the room whose details are looked at.
 private struct Detailing: Identifiable {
     let file: RoomFile
-    var id: String { file.eventId }
+    var id: String { file.id }
 }
 
 /// Every picture, video, sound and file sent into the room, latest first, as the core finds
@@ -95,7 +95,7 @@ struct RoomFilesPage: View {
     @State private var more: String?
     @State private var busy = false
     @State private var problem: String?
-    /// The message whose file is being fetched.
+    /// The file that is being fetched.
     @State private var fetching: String?
     /// A file, fetched, while it is looked at.
     @State private var looking: URL?
@@ -234,7 +234,7 @@ struct RoomFilesPage: View {
         .listOfRows()
         .surfaces()
         // (More files, from further back, come in as rows do: `listMotion`.)
-        .listMotion((files ?? []).map(\.eventId))
+        .listMotion((files ?? []).map(\.id))
     }
 
     /// The pictures and videos in squares, in one lazy grid: a month with many of them fetches
@@ -303,7 +303,7 @@ struct RoomFilesPage: View {
         .contextMenu {
             details(shared)
             if let showInConversation {
-                Button { showInConversation(shared.id) } label: { Label(t("Show in conversation"), systemImage: "text.bubble") }
+                Button { showInConversation(shared.file.eventId) } label: { Label(t("Show in conversation"), systemImage: "text.bubble") }
                     .accessibilityIdentifier("file-in-conversation")
             }
         }
@@ -348,16 +348,21 @@ struct RoomFilesPage: View {
         guard mediaOffered() else { return nil }
         return files?.first { file in
             Shared(file)?.seen == true && MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
-        }?.eventId
+        }?.id
     }
 
-    /// Files are listed newest first. Show only those already listed. A tap requests
+    /// Files are listed newest first. Show only those already listed: the oldest message first,
+    /// and several of one message in the order they were sent in. A tap requests
     /// that file, without also revealing any other picture that waits to be asked for.
     private func media(including id: String) -> [RoomMedia] {
-        return (files ?? []).reversed().compactMap { file in
-            RoomMedia(id: file.eventId, eventId: file.eventId, body: file.body, words: file.words, sender: file.sender.displayName ?? localpart(file.sender.userId),
+        var messages: [[RoomFile]] = []
+        for file in files ?? [] {
+            if messages.last?.first?.eventId == file.eventId { messages[messages.count - 1].append(file) } else { messages.append([file]) }
+        }
+        return messages.reversed().joined().compactMap { file in
+            RoomMedia(id: file.id, eventId: file.eventId, body: file.body, words: file.words, sender: file.sender.displayName ?? localpart(file.sender.userId),
                       sent: file.timestamp, own: file.sender.userId == session.userId, roomIsPublic: isPublic,
-                      requested: file.eventId == id)
+                      requested: file.id == id, together: file.together.map(oneLine))
         }
     }
 
@@ -406,7 +411,7 @@ struct RoomFilesPage: View {
             return
         }
         guard fetching == nil else { return }
-        fetching = file.eventId
+        fetching = file.id
         Task {
             looking = await session.file(shared.source, named: shared.undrawn ? Svg.named(shared.filename) : shared.filename)
             if looking == nil {

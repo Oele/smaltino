@@ -2502,7 +2502,7 @@ struct Attached: View {
         return messages.flatMap { message in
             filesOf(message).compactMap {
                 RoomMedia(id: $0.id, eventId: message.actionable ? message.eventId : nil, body: $0.body, words: $0.words, sender: message.who,
-                          sent: message.timestamp, own: message.isOwn, roomIsPublic: roomIsPublic, alone: $0.id == message.id, together: $0.together)
+                          sent: message.timestamp, own: message.isOwn, roomIsPublic: roomIsPublic, together: $0.together)
             }
         }
     }
