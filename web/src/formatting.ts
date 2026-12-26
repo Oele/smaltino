@@ -2,42 +2,29 @@
 // caret), which the core makes into formatting when the message goes. A mark already around
 // the selection is taken away again. As on Android (Formatting.kt), mark for mark. Markdown
 // has none for underlining: that is the element Matrix has for it, which the core leaves out
-// of the message's plain text (underline.rs). Nor for hiding something (a spoiler): the core
-// reads `||` for that, and leaves what is hidden out of the plain text (spoilers.rs).
+// of the message's plain text (underline.rs). Nor for hiding something (a spoiler): how that is
+// written the core says (`hideSelected`, hide_selected.rs), which can tell whether it is hidden.
 
-/** What the bar offers. */
-export type Mark = "bold" | "italic" | "underline" | "strike" | "spoiler" | "code" | "link" | "quote" | "bullets" | "numbers";
+import type { MarkedText } from "./core/generated/MarkedText";
 
-/** The words of the box after a mark, and what is selected then. */
-export interface Marked {
-  text: string;
-  start: number;
-  end: number;
-}
+/** What the bar offers besides hiding something. */
+export type Mark = "bold" | "italic" | "underline" | "strike" | "code" | "link" | "quote" | "bullets" | "numbers";
 
 /** The marks put around words. */
-const AROUND: Partial<Record<Mark, string | [string, string]>> = { bold: "**", italic: "_", underline: ["<u>", "</u>"], strike: "~~", spoiler: "||", code: "`" };
+const AROUND: Partial<Record<Mark, string | [string, string]>> = { bold: "**", italic: "_", underline: ["<u>", "</u>"], strike: "~~", code: "`" };
 
 /** The marks put before each line. */
 const BEFORE: Partial<Record<Mark, (line: number) => string>> = { quote: () => "> ", bullets: () => "- ", numbers: (n) => `${n + 1}. ` };
 
 /** `text` with `mark` applied to what lies between `start` and `end`. */
-export function marked(text: string, start: number, end: number, mark: Mark): Marked {
+export function marked(text: string, start: number, end: number, mark: Mark): MarkedText {
   const around = AROUND[mark];
   if (around !== undefined) {
-    // (Marks with a space inside them hide nothing.)
-    if (mark === "spoiler") {
-      while (start < end && /\s/.test(text[start]!)) start += 1;
-      while (start < end && /\s/.test(text[end - 1]!)) end -= 1;
-    }
-    // Code over several lines is a block of its own; whole lines are hidden, a list or a block
-    // of code too, by marks on lines of their own.
-    const lines = text.slice(start, end).includes("\n");
-    const whole = (start === 0 || text[start - 1] === "\n") && (end === text.length || text[end] === "\n");
-    const fence = lines && mark === "code" ? "```" : lines && whole && mark === "spoiler" ? "||" : undefined;
+    // Code over several lines is a block of its own.
+    const fence = mark === "code" && text.slice(start, end).includes("\n");
     const [before, after] = typeof around === "string" ? [around, around] : around;
-    const open = fence ? `${fence}\n` : before;
-    const close = fence ? `\n${fence}` : after;
+    const open = fence ? "```\n" : before;
+    const close = fence ? "\n```" : after;
     if (text.slice(start - open.length, start) === open && text.slice(end, end + close.length) === close) {
       return { text: text.slice(0, start - open.length) + text.slice(start, end) + text.slice(end + close.length), start: start - open.length, end: end - open.length };
     }

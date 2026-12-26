@@ -194,6 +194,8 @@ final class ComposerTests: RoomTest {
         selectAll(of: composer)
         mark.tap()
         try await eventually("both lines hidden") { typed() == "||\ncobalt\npotash\n||" }
+        // (With the marks among what is selected they are taken away as well.)
+        selectAll(of: composer)
         mark.tap()
         try await eventually("as they were") { typed() == "cobalt\npotash" }
         app.buttons["send"].tap()

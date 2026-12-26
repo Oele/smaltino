@@ -322,6 +322,8 @@ fn exported<'a>(
                     sender_name,
                     timestamp,
                     body,
+                    links,
+                    typed,
                     edited,
                     send_state: None,
                     ..
@@ -331,8 +333,11 @@ fn exported<'a>(
                     sender_name,
                     timestamp,
                     // (What a message hides is not in every one's plain text, and what is kept
-                    // elsewhere is to say all.)
-                    body: body.kept(),
+                    // elsewhere is to say all: with the marks that say what is hidden.)
+                    body: match links.and(typed) {
+                        Some(typed) => body.saying(typed),
+                        None => body,
+                    },
                     edited,
                     in_thread,
                 }),

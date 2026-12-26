@@ -281,10 +281,10 @@ impl EventBody {
     /// What was typed, where its plain text does not say all of it: one that hides something,
     /// or, where its writer is to correct it (`editable`), a message in words that underlines
     /// some. (The words under a file go as they are typed, but for what they hide.)
-    fn typed(&self, editable: bool) -> Option<String> {
+    fn typed(&self, editable: bool, mentioned: Option<&Mentions>) -> Option<String> {
         let (text, html) = self.formatted()?;
         if one_line::hides_something(html) {
-            return crate::as_typed::as_typed(html);
+            return crate::as_typed::as_typed(html, mentioned);
         }
         match self {
             Self::Text { .. } | Self::Emote { .. } if editable => {
@@ -294,16 +294,14 @@ impl EventBody {
         }
     }
 
-    /// The same with all it says in its `text`, for keeping elsewhere: what it hides too, with
-    /// the marks that say so.
-    pub(crate) fn kept(mut self) -> Self {
-        if let Some(typed) = self.typed(false)
-            && let Self::Text { text, .. }
-            | Self::Notice { text, .. }
-            | Self::Emote { text, .. }
-            | Self::Media { text, .. } = &mut self
+    /// The same with these words for its `text`.
+    pub(crate) fn saying(mut self, words: String) -> Self {
+        if let Self::Text { text, .. }
+        | Self::Notice { text, .. }
+        | Self::Emote { text, .. }
+        | Self::Media { text, .. } = &mut self
         {
-            *text = typed;
+            *text = words;
         }
         self
     }
@@ -1561,6 +1559,9 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
             if let EventBody::Call { standing } = &mut body {
                 *standing = known.calls.standing(event);
             }
+            let links = body.links_beside_hidden();
+            let mentioned = event.content().as_message().and_then(Message::mentions);
+            let typed = body.typed(event.is_editable(), mentioned);
             TimelineItem::Event {
                 id,
                 event_id: event.event_id().map(ToString::to_string),
@@ -1573,8 +1574,6 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 // (Of the body, before it is moved in.)
                 emoji_only: crate::emoji_only::emoji_only(&body),
                 words: body.words_unlike_text(),
-                links: body.links_beside_hidden(),
-                typed: body.typed(event.is_editable()),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
                 folds: body.folds(),
                 body,
@@ -1584,8 +1583,13 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 reply_to,
                 forwarded_from: known.origins.of(event),
                 thread: thread_of(event),
+                // (Not where what it hides cannot be put into the box: corrected from its plain
+                // text it would lose that, or tell it.)
                 editable: event.is_editable()
-                    && (!event.content().is_poll() || event.is_remote_event()),
+                    && (!event.content().is_poll() || event.is_remote_event())
+                    && (links.is_none() || typed.is_some()),
+                links,
+                typed,
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 names_room,
@@ -2347,6 +2351,15 @@ fn said(text: &str) -> Result<Said> {
     })
 }
 
+/// The words after `/spoiler`, where `text` begins with that.
+fn asks_to_hide(text: &str) -> Option<&str> {
+    let after = text.strip_prefix('/')?;
+    let (command, words) = after.split_at(after.find(char::is_whitespace).unwrap_or(after.len()));
+    command
+        .eq_ignore_ascii_case("spoiler")
+        .then(|| words.trim_start())
+}
+
 /// The effect a command asks for: by its name, or by the name Element gives it.
 fn effect_command(command: &str) -> Option<Effect> {
     Some(match command {
@@ -2439,8 +2452,14 @@ pub(crate) fn with_formatting(
             .iter()
             .map(|part| there(part.start)..there(part.end))
             .collect();
-        let (cuts, html) = crate::underline::marked(&body, &hiding.html)
+        let (mut cuts, html) = crate::underline::marked(&body, &hiding.html)
             .unwrap_or_else(|| (Vec::new(), hiding.html));
+        cuts.extend(
+            hiding
+                .cuts
+                .iter()
+                .map(|cut| there(cut.start)..there(cut.end)),
+        );
         let plain = crate::spoilers::replaced(&body, &parts, &cuts);
         return (plain, Some(FormattedBody::html(html)));
     }
@@ -2463,8 +2482,7 @@ pub(crate) fn made_of(typed: &str) -> String {
 /// The first link in what is being written, whose page a preview may be asked of: as
 /// [`first_link`](crate::previews::first_link), but none that will be hidden.
 pub fn first_link_written(text: &str) -> Option<String> {
-    let hides = |said: &Said| matches!(said.kind, Kind::Hidden);
-    if text.starts_with('/') && said(text).as_ref().is_ok_and(hides) {
+    if asks_to_hide(text).is_some() {
         return None;
     }
     crate::previews::first_link(&crate::spoilers::in_sight(text))
@@ -2709,7 +2727,8 @@ fn with_mentions_in_html(
 /// The words under a file as they go: plain, as written, with each name of one of
 /// `people` written with an "@" made into a mention of them (see [`named_html`]), and who
 /// they are. None for no words. Only words that hide something go with their formatting, as a
-/// message does: what somebody hid is not to be read under a picture either.
+/// message does: what somebody hid is not to be read under a picture either. `/spoiler` before
+/// them hides them all; no other command is one here.
 fn caption_with_names(
     caption: &str,
     people: &[Nameable],
@@ -2718,8 +2737,12 @@ fn caption_with_names(
         return (None, Vec::new());
     }
     let mut text = TextMessageEventContent::plain(caption);
-    if crate::spoilers::hiding(caption, false).is_some() {
-        (text.body, text.formatted) = with_formatting(caption.to_owned(), caption, false);
+    let (words, all) = match asks_to_hide(caption) {
+        Some(words) if !words.is_empty() => (words, true),
+        _ => (caption, false),
+    };
+    if crate::spoilers::hiding(words, all).is_some() {
+        (text.body, text.formatted) = with_formatting(words.to_owned(), words, all);
     }
     let html = match &text.formatted {
         Some(formatted) => formatted.body.clone(),
@@ -4358,8 +4381,13 @@ impl TimelineHandle {
             }
         } else {
             let emoticons = emoticons_for(text, self.timeline().room()).await;
-            // (As `compose` has it: the words as typed, and what Markdown makes of them.)
-            let (text, formatted) = with_formatting(text.to_owned(), text, false);
+            // (As `compose` has it: the words as typed, and what Markdown makes of them. The one
+            // command that says how a message reads and not what it is can be given here too.)
+            let (text, all) = asks_to_hide(text).map_or((text, false), |words| (words, true));
+            if all && text.is_empty() {
+                return Err(Error::NothingSaid("spoiler".to_owned()));
+            }
+            let (text, formatted) = with_formatting(text.to_owned(), text, all);
             // Something one does stays that when its words are corrected.
             let msgtype = if matches!(
                 item.content().as_message().map(Message::msgtype),
@@ -5829,10 +5857,12 @@ mod tests {
         let body = super::describe_msgtype(&content.msgtype, text.body.clone());
         assert_eq!(body.preview(), "Message with a spoiler");
         for editable in [true, false] {
-            assert_eq!(body.typed(editable).as_deref(), Some("||:wave: @room||"));
+            let typed = body.typed(editable, None);
+            assert_eq!(typed.as_deref(), Some("||:wave: @room||"));
         }
         // And what is kept of the conversation elsewhere (`export.rs`).
-        assert!(matches!(body.kept(), EventBody::Text { text, .. } if text == "||:wave: @room||"));
+        let kept = body.saying("||:wave: @room||".to_owned());
+        assert!(matches!(kept, EventBody::Text { text, .. } if text == "||:wave: @room||"));
     }
 
     /// Under a file words go as they are typed; but what somebody hides is hidden there too.
@@ -5847,6 +5877,17 @@ mod tests {
             format!("<span data-mx-spoiler><strong>Fin</strong> wins</span>, {to}")
         );
         assert_eq!(who.len(), 1);
+        // The command for all of it is one here too, and no other is.
+        let caption = |typed: &str| caption_with_names(typed, &room()).0.unwrap();
+        let all = caption("/spoiler Fin");
+        assert_eq!(all.body, "[Spoiler]");
+        assert_eq!(
+            all.formatted.unwrap().body,
+            "<span data-mx-spoiler>Fin</span>"
+        );
+        for typed in ["/spoiler", "/spoilers Fin", "/me waves"] {
+            assert_eq!(caption(typed).body, typed);
+        }
         assert!(
             caption_with_names("**Fin** wins", &room())
                 .0

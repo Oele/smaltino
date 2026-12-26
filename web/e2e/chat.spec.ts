@@ -5175,6 +5175,21 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await expect(composer(a)).toHaveValue("||\n- ash\n- bone\n||");
   await spoiler.click();
   await expect(composer(a)).toHaveValue("- ash\n- bone");
+  // Whatever is selected: with the marks in it they are taken away; around hidden words they
+  // become one pair; the whole of a word of which a part is selected; and in a table, where
+  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.)
+  for (const [typed, start, end, then] of [
+    ["😀 ||red pot||", 3, 14, "😀 red pot"],
+    ["||red pot||", 0, 11, "red pot"],
+    ['it was "||Fin||"', 0, 16, '||it was "Fin"||'],
+    ["the red pot", 5, 6, "the ||red|| pot"],
+    ["| a |\n|---|\n| red |", 14, 17, "| a |\n|---|\n| <span data-mx-spoiler>red</span> |"],
+  ] as const) {
+    await composer(a).fill(typed);
+    await select(start, end);
+    await spoiler.click();
+    await expect(composer(a)).toHaveValue(then);
+  }
   // All of the bar is within reach where the window is narrow.
   const size = a.viewportSize()!;
   await a.setViewportSize({ width: 360, height: 740 });
@@ -5210,6 +5225,17 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await expect(ending(b).locator("[data-mx-spoiler]")).toHaveText("the blue pot survives");
   await expect(ending(b).getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
   expect(await ending(b).ariaSnapshot()).not.toMatch(/pot|survives/);
+  // Corrected to the command: all of it is hidden.
+  await say(a, "the lid cracked");
+  await expect(messages(b).getByText("the lid cracked")).toBeVisible();
+  await composer(a).focus();
+  await a.keyboard.press("ArrowUp");
+  await expect(composer(a)).toHaveValue("the lid cracked");
+  await composer(a).fill("/spoiler the lid cracked");
+  await composer(a).press("Enter");
+  const lid = messages(b).locator("li.message").filter({ hasText: "the lid cracked" });
+  await expect(lid.getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
+  await expect(lid.locator("[data-mx-spoiler]")).toHaveText("the lid cracked");
 
   // Sent on, it is hidden there too.
   await ending(a).locator(".line").hover();
@@ -5226,6 +5252,19 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await expect.poll(() => sent("[Spoiler]"), { timeout: 30_000 }).toEqual(["<span data-mx-spoiler>if a || b, it breaks</span>"]);
   await say(a, "ask a || b, or `||c||`");
   await expect(messages(b).getByText("ask a || b, or ||c||")).toBeVisible();
+  // One whose hidden words cannot be put into the box (each of its lines would begin with ninety
+  // marks) is not offered to be corrected: from its plain text it would lose them.
+  const quotes = (words: string) => `${"<blockquote>".repeat(90)}${words}${"</blockquote>".repeat(90)}`;
+  await sendRaw(mine, roomId, {
+    msgtype: "m.text",
+    body: "[Spoiler], deep down",
+    format: "org.matrix.custom.html",
+    formatted_body: `<span data-mx-spoiler>ash</span>${quotes("deep down<br>".repeat(150))}`,
+  });
+  const deep = messages(a).locator("li.message").filter({ hasText: "deep down" });
+  await deep.locator(".line").hover();
+  await expect(deep.getByRole("button", { name: "Copy text", exact: true })).toHaveCount(1);
+  await expect(deep.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
   await say(a, "/help");
   await expect(a.locator(".commands dt", { hasText: "/spoiler words" })).toBeVisible();
 });

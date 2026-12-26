@@ -99,6 +99,14 @@ class SpoilerWrittenTest : AppTest() {
         waitUntil("both lines hidden") { typed() == "||\n- ash\n- bone\n||" }
         bar.performScrollTo().performClick()
         waitUntil("the list as it was") { typed() == "- ash\n- bone" }
+        // With the marks among what is selected they are taken away as well; and what `||` cannot
+        // hide, in a table here, is hidden too. (An emoji before it counts for two.)
+        write("😀 ||red pot||", 3, 14)
+        bar.performScrollTo().performClick()
+        waitUntil("hidden no more, marks and all") { typed() == "😀 red pot" }
+        write("| a |\n|---|\n| red |", 14, 17)
+        bar.performScrollTo().performClick()
+        waitUntil("the cell hidden") { typed() == "| a |\n|---|\n| <span data-mx-spoiler>red</span> |" }
         app.onNodeWithTag("format-close").performClick()
 
         app.onNodeWithTag("composer").performTextReplacement("it ends well: ||the **red pot** survives|| at last")

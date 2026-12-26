@@ -1214,6 +1214,13 @@ impl Client {
         smaltino_core::first_link_written(text)
     }
 
+    /// A `MarkedText`: the words of the box with what is selected hidden, or hidden no more (the
+    /// formatting bar's "Spoiler"): see `smaltino_core::hide_selected`.
+    #[wasm_bindgen(js_name = hideSelected)]
+    pub fn hide_selected(&self, text: &str, start: u32, end: u32) -> Result<JsValue, JsError> {
+        to_js(&smaltino_core::hide_selected(text, start, end))
+    }
+
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a
     /// message of the room `room_id`, if there is one to show. The homeserver fetches the
     /// page; about a link from an encrypted room it is asked only with `sealed_too`. The

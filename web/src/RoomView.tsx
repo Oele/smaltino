@@ -5822,8 +5822,9 @@ function Composer({
     onTyping(false);
     setProblem(undefined);
     // A command such as "/invite" or "/topic" is done and not sent; anything else goes
-    // out as a message. What a message is corrected to is never a command. Messages sent
-    // one right after another go out in that order: the core keeps a room's order
+    // out as a message. What a message is corrected to is never a command that does something
+    // (the core reads "/spoiler" there, which says how it is shown). Messages sent one right
+    // after another go out in that order: the core keeps a room's order
     // (turns.rs), and here they wait only behind what is made ready before it is sent, a
     // file that is read (sendOrder.ts).
     const writing = draft;
@@ -5841,6 +5842,15 @@ function Composer({
       setProblem(e instanceof Error ? e.message : String(e));
       giveBack(writing.kind === "edit" ? { correction: { item: writing.item, words: message } } : { words: message, mentions: pointedAt });
     });
+  }
+
+  /** Hides what is selected, or shows it again: as the core says it is written. */
+  async function hideSelected(start: number, end: number) {
+    const done = await client.hideSelected(text, start, end);
+    // (Not over what was typed in the meantime.)
+    if (done.text === text || box.current?.value !== text) return;
+    setText(done.text);
+    placeSelection.current = [done.start, done.end];
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -6180,7 +6190,9 @@ function Composer({
                   onClick={() => {
                     const field = box.current;
                     if (!field) return;
-                    const done = marked(text, field.selectionStart, field.selectionEnd, mark);
+                    const [start, end] = [field.selectionStart, field.selectionEnd];
+                    if (mark === "spoiler") return void hideSelected(start, end);
+                    const done = marked(text, start, end, mark);
                     setText(done.text);
                     placeSelection.current = [done.start, done.end];
                   }}

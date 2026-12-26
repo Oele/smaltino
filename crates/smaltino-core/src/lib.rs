@@ -40,6 +40,7 @@ mod full_rooms;
 mod gestures;
 mod gifs;
 mod hearing;
+mod hide_selected;
 #[cfg(not(target_family = "wasm"))]
 mod http;
 mod identities;
@@ -126,6 +127,7 @@ pub use files::{RoomFile, RoomFiles};
 pub use forwards::ForwardedFrom;
 pub use gifs::Gif;
 pub use hearing::Hearing;
+pub use hide_selected::{MarkedText, hide_selected};
 #[cfg(not(target_family = "wasm"))]
 pub use http::{name_the_app, user_agent};
 pub use identities::IdentityChange;

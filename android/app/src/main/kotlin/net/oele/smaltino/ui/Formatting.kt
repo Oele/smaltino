@@ -5,7 +5,9 @@ package net.oele.smaltino.ui
 // around the selection is taken away again. As on the web (formatting.ts), mark for mark.
 // Markdown has none for underlining: that is the element Matrix has for it, which the core
 // leaves out of the message's plain text (underline.rs). Nor for hiding something (a spoiler):
-// the core reads `||` for that, and leaves what is hidden out of the plain text (spoilers.rs).
+// how that is written the core says (hide_selected.rs), which can tell whether it is hidden.
+
+import net.oele.smaltino.hideSelected
 
 /** What the bar offers. */
 enum class Mark { BOLD, ITALIC, UNDERLINE, STRIKE, SPOILER, CODE, LINK, QUOTE, BULLETS, NUMBERS }
@@ -19,28 +21,21 @@ private val AROUND = mapOf(
     Mark.ITALIC to ("_" to "_"),
     Mark.UNDERLINE to ("<u>" to "</u>"),
     Mark.STRIKE to ("~~" to "~~"),
-    Mark.SPOILER to ("||" to "||"),
     Mark.CODE to ("`" to "`"),
 )
 
-/** `text` with `mark` applied to what lies between `from` and `until`. */
-fun marked(text: String, from: Int, until: Int, mark: Mark): Marked {
-    var start = from
-    var end = until
+/** `text` with `mark` applied to what lies between `start` and `end`. */
+fun marked(text: String, start: Int, end: Int, mark: Mark): Marked {
+    if (mark == Mark.SPOILER) {
+        val done = hideSelected(text, start.toUInt(), end.toUInt())
+        return Marked(done.text, done.start.toInt(), done.end.toInt())
+    }
     val around = AROUND[mark]
     if (around != null) {
-        // (Marks with a space inside them hide nothing.)
-        if (mark == Mark.SPOILER) {
-            while (start < end && text[start].isWhitespace()) start++
-            while (start < end && text[end - 1].isWhitespace()) end--
-        }
-        // Code over several lines is a block of its own; whole lines are hidden, a list or a
-        // block of code too, by marks on lines of their own.
-        val lines = '\n' in text.substring(start, end)
-        val whole = (start == 0 || text[start - 1] == '\n') && (end == text.length || text[end] == '\n')
-        val fence = if (lines && mark == Mark.CODE) "```" else if (lines && whole && mark == Mark.SPOILER) "||" else null
-        val open = fence?.plus("\n") ?: around.first
-        val close = fence?.let { "\n$it" } ?: around.second
+        // Code over several lines is a block of its own.
+        val fence = mark == Mark.CODE && '\n' in text.substring(start, end)
+        val open = if (fence) "```\n" else around.first
+        val close = if (fence) "\n```" else around.second
         val opened = start >= open.length && text.substring(start - open.length, start) == open
         val closed = end + close.length <= text.length && text.substring(end, end + close.length) == close
         if (opened && closed) {
