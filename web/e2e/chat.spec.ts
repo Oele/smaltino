@@ -323,7 +323,7 @@ async function verifiedByEmoji(a: Page, him: User, b: Page, her: User) {
   await info.getByRole("button", { name: "Close", exact: true }).click();
 }
 
-/** Signs `user` in on another device, which starts over with a new identity; its account's window stays open. */
+/** Signs `user` in on another device, which starts over with a new identity; its settings stay open. */
 async function startsOver(page: Page, user: User) {
   await signInWithoutConfirming(page, user);
   await page.getByRole("button", { name: "Verify", exact: true }).click();
@@ -333,6 +333,17 @@ async function startsOver(page: Page, user: User) {
   await confirming.getByLabel("Password").fill(user.password);
   await confirming.getByRole("button", { name: "Continue" }).click();
   await expect(confirming).toHaveCount(0);
+}
+
+/**
+ * Presses the button `name` that a message has while it is pointed at. Pointed at again where it
+ * is gone: a short conversation moves up under the pointer when a "read by" comes below it.
+ */
+async function pressAt(message: Locator, name: string) {
+  await expect(async () => {
+    await message.locator(".text").first().hover();
+    await message.getByRole("button", { name, exact: true }).click({ timeout: 2000 });
+  }).toPass();
 }
 
 async function say(page: Page, text: string) {
@@ -2425,11 +2436,9 @@ test("a conversation of two shows no names or pictures at its messages, until a 
   await say(a, "then I throw");
   await expect(line(b, "then I throw")).toBeVisible();
   // An answer in the conversation, and one in a thread.
-  await line(a, "the clay is wedged").locator(".text").first().hover();
-  await line(a, "the clay is wedged").getByRole("button", { name: "Reply", exact: true }).click();
+  await pressAt(line(a, "the clay is wedged"), "Reply");
   await say(a, "well done");
-  await line(b, "then I throw").locator(".text").first().hover();
-  await line(b, "then I throw").getByRole("button", { name: "Reply", exact: true }).click();
+  await pressAt(line(b, "then I throw"), "Reply");
   await say(b, "a bowl, please");
 
   /** Where the ground of a message stands from the edges of the list. */
@@ -2454,8 +2463,7 @@ test("a conversation of two shows no names or pictures at its messages, until a 
   await designShot(a, "two-no-names");
 
   // The same in a thread.
-  await line(a, "the clay is wedged").locator(".text").first().hover();
-  await line(a, "the clay is wedged").getByRole("button", { name: "More", exact: true }).click();
+  await pressAt(line(a, "the clay is wedged"), "More");
   await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Reply in thread" }).click();
   const thread = a.getByRole("complementary", { name: "Thread" });
   await thread.getByRole("textbox").fill("which clay?");
@@ -2636,7 +2644,7 @@ test("nothing is sent to someone verified whose identity changed, until that is 
   await expect(notice).toHaveCount(0);
   await expect(composer(i)).toHaveValue("half a thought");
   await composer(i).press("Enter");
-  await o2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
+  await settingsDialog(o2).getByRole("button", { name: "Close" }).click();
   await openRow(o2, ines.name);
   await expect(messages(o2).getByText("half a thought")).toBeVisible({ timeout: 30_000 });
   await expect(messages(o2).getByText("a note to pass on")).toHaveCount(0);
