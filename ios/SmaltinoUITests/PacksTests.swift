@@ -9,6 +9,9 @@ private final class StandIn: @unchecked Sendable {
     private var answers: [String: Data] = [:]
     private var paths: [String] = []
     private var said = ""
+    /// The paths whose answer waits until `open`, and the answers that do.
+    private var late: Set<String> = []
+    private var waiting: [@Sendable () -> Void] = []
 
     var address: String { "http://127.0.0.1:\(listener.port?.rawValue ?? 0)" }
     var asked: [String] { lock.withLock { paths } }
@@ -34,7 +37,22 @@ private final class StandIn: @unchecked Sendable {
         }
     }
 
-    func answer(_ path: String, _ body: Data) { lock.withLock { answers[path] = body } }
+    func answer(_ path: String, _ body: Data, late held: Bool = false) {
+        lock.withLock {
+            answers[path] = body
+            if held { late.insert(path) }
+        }
+    }
+
+    /// Has what waits answered, and what is asked from now on at once.
+    func open() {
+        let waited = lock.withLock { () -> [@Sendable () -> Void] in
+            defer { waiting = [] }
+            late = []
+            return waiting
+        }
+        for answer in waited { answer() }
+    }
 
     func stop() { listener.cancel() }
 
@@ -53,7 +71,15 @@ private final class StandIn: @unchecked Sendable {
             }
             let status = body == nil ? "404 Not Found" : "200 OK"
             let lines = "HTTP/1.1 \(status)\r\nContent-Length: \(body?.count ?? 0)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(lines.utf8) + (body ?? Data()), completion: .contentProcessed { _ in connection.cancel() })
+            let send: @Sendable () -> Void = {
+                connection.send(content: Data(lines.utf8) + (body ?? Data()), completion: .contentProcessed { _ in connection.cancel() })
+            }
+            let waits = self.lock.withLock { () -> Bool in
+                guard self.late.contains(path) else { return false }
+                self.waiting.append(send)
+                return true
+            }
+            if !waits { send() }
         }
     }
 }
@@ -268,6 +294,96 @@ final class PacksTests: RoomTest {
             }
         }
         for header in ["\r\ncookie:", "\r\nauthorization:", "\r\nreferer:"] { XCTAssertFalse(server.headers.contains(header), header) }
+    }
+
+    /// Has the account keep one emoji of its own, where older versions kept them: anything put
+    /// in one's own pack would move it from there.
+    private func keepOne(_ mine: Someone) async throws {
+        let url = try await mine.uploadMedia(pngOf(.systemOrange, width: 32, height: 32), mime: "image/png")
+        try await mine.setAccountData("im.ponies.user_emotes", ["images": ["wheel": ["url": url, "body": "wheel"]]])
+    }
+
+    /// What `server` held back comes now: an import that went on would have all it wants, and
+    /// write its pack. There is none, in the room or in one's own.
+    private func nothingCame(of server: StandIn, _ mine: Someone, _ roomId: String) async throws {
+        server.open()
+        try await Task.sleep(for: .seconds(3))
+        let packs = try await mine.events(in: roomId).filter { $0["type"] as? String == "m.room.image_pack" }
+        XCTAssertTrue(packs.isEmpty, "no pack in the room: \(packs)")
+        let own = await mine.ownPacks()
+        XCTAssertTrue(own.isEmpty, "nothing moved: \(own)")
+        let kept = await mine.accountData("im.ponies.user_emotes")?["images"] as? [String: Any]
+        XCTAssertEqual(kept.map { Array($0.keys) }, ["wheel"], "one's own as it was")
+    }
+
+    /// Waits until the import says that it is this far. (Pictures that wait are given up after
+    /// 20 seconds: no pictures of the screen meanwhile.)
+    private func isAt(_ words: String) async throws {
+        let line = element("loading-inline")
+        try await eventually(words, seconds: 15) { line.exists && line.label.contains(words) }
+    }
+
+    /// An import that goes on says how far it is, and the way back ends it with nothing written.
+    /// (Two pictures come at once, and the others not before it was left.)
+    func testAnImportThatIsLeftWritesNothing() async throws {
+        let server = try await StandIn()
+        defer { server.stop() }
+        let names = (0..<6).map { "cup\($0)" }
+        let list: [[String: Any]] = names.map { ["shortcode": $0, "url": "\(server.address)/\($0).png", "visible_in_picker": true] }
+        server.answer("/api/v1/custom_emojis", try JSONSerialization.data(withJSONObject: list))
+        for (at, name) in names.enumerated() {
+            server.answer("/\(name).png", pngOf(.systemBlue, width: 32, height: 32), late: at >= 2)
+        }
+        let (mine, roomId) = try await openPicker("leave", tab: "tab-Emoji")
+        try await keepOne(mine)
+        touch(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
+        reach(element("emoji-from-server"), "the way to a server's")
+        touch(element("emoji-from-server"), until: element("emoji-server"), "the page for its name")
+        writeAtOnce(server.address, in: "emoji-server")
+        element("emoji-server-ask").tap()
+        XCTAssertTrue(app.buttons[":cup5:"].waitForExistence(timeout: 30), "its emoji")
+        element("outside-all").tap()
+        XCTAssertEqual(element("outside-chosen").label, "6 chosen")
+        reach(element("outside-room"), "for whom")
+        element("outside-room").tap()
+        // (The line that says how far it is comes above this one.)
+        reach(element("outside-another"), "the foot of the page")
+        element("outside-add").tap()
+        try await isAt("Importing emoji, 2 of 6…")
+        let bar = app.navigationBars["Emoji of \(server.address.dropFirst("http://".count))"]
+        bar.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "the page gone")
+        XCTAssertTrue(element("emoji-from-server").waitForExistence(timeout: 10), "back where it was asked for")
+        try await nothingCame(of: server, mine, roomId)
+    }
+
+    /// The same of a sticker pack of Signal's, whose sheet is swiped away.
+    func testASheetThatIsSwipedAwayEndsItsImport() async throws {
+        let server = try await StandIn()
+        defer { server.stop() }
+        let id = "0123456789abcdef0123456789abcdef"
+        for (file, locked) in signalPack {
+            server.answer("/stickers/\(id)/\(file)", Data(base64Encoded: locked)!, late: ["full/1", "full/2"].contains(file))
+        }
+        let (mine, roomId) = try await openPicker("swipe", tab: "tab-Stickers")
+        try await keepOne(mine)
+        touch(element("stickers-from-signal"), until: element("signal-link"), "the page for the link")
+        writeAtOnce("\(server.address)/addstickers/#pack_id=\(id)&pack_key=\(String(repeating: "a1", count: 32))", in: "signal-link")
+        element("signal-link-ask").tap()
+        XCTAssertTrue(element("signal-title").waitForExistence(timeout: 30), "its title")
+        reach(element("outside-another"), "the foot of the page")
+        element("outside-add").tap()
+        try await isAt("Importing stickers, 1 of 3…")
+        let bar = app.navigationBars["Stickers from Signal"]
+        // (On a busy Mac a swipe now and then does nothing.)
+        for _ in 0..<3 where bar.exists {
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)),
+                       withVelocity: .fast, thenHoldForDuration: 0)
+            if bar.waitForNonExistence(timeout: 5) { break }
+        }
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 5), "the sheet gone")
+        try await nothingCame(of: server, mine, roomId)
     }
 
     /// A sticker pack of Signal's, by its link: seen first, and then with me in every room, its

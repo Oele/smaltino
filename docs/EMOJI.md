@@ -150,9 +150,10 @@ out. Akkoma, Pleroma and GoToSocial servers that answer the same question work
 too.
 
 A picture can be a PNG, GIF, JPEG or WebP up to 1 MiB and 1,024 pixels on each
-side. You are told how many could not be had or used. Your own pack holds up to
-1,000 pictures. For more, make a pack in a room and turn on **Use in every room**
-for it.
+side. While they come you see how far it is, and you can leave it until the last
+picture is there: nothing is added then. You are told how many could not be had
+or used. Your own pack holds up to 1,000 pictures. For more, make a pack in a
+room and turn on **Use in every room** for it.
 
 In a browser, a server can be asked only if it lets other websites ask. Mastodon
 does that for the list, but not every server does it for its pictures. If the

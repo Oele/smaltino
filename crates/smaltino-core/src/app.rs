@@ -178,6 +178,8 @@ pub struct App {
     /// What asks other services than the homeserver, once something is wanted of one
     /// (`outside.rs`).
     pub(crate) outside: std::sync::OnceLock<crate::outside::Outside>,
+    /// The pictures of the last ZIP or selection of files that was looked at.
+    pub(crate) pictures_looked_at: std::sync::Mutex<crate::stickers::Looked>,
     /// The account's notification settings, made once and kept: they follow what sync
     /// brings and what is changed here (`hearing.rs`).
     pub(crate) notification_settings:
@@ -729,6 +731,7 @@ impl App {
             identity_reset_finishing: tokio::sync::Mutex::new(()),
             identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
             outside: std::sync::OnceLock::new(),
+            pictures_looked_at: std::sync::Mutex::default(),
             notification_settings: tokio::sync::OnceCell::new(),
             hearing_changes: tokio::sync::Mutex::new(()),
             mailings: crate::emails::Mailings::default(),

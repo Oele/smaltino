@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { useContext } from "react";
 import type { Client, RoomSummary } from "./core";
-import { inCallLine, localpart, oneLine, recency } from "./format";
+import { inCallLine, localpart, machineTime, oneLine, recency } from "./format";
 import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 import { ListRow } from "./ListRow";
@@ -77,7 +77,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
         {dotted && <span className="badge dot" role="img" aria-label={t("Marked as unread")} />}
       </span>
     ) : undefined;
-  const time = room.latest && <time dateTime={new Date(room.latest.timestamp).toISOString()}>{recency(room.latest.timestamp)}</time>;
+  const time = room.latest && <time dateTime={machineTime(room.latest.timestamp)}>{recency(room.latest.timestamp)}</time>;
   return (
     <ListRow
       className="room-row"

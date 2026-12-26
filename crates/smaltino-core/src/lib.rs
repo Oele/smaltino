@@ -88,6 +88,7 @@ mod sources;
 mod spaces;
 mod status;
 mod stickers;
+mod stopper;
 mod subscription;
 mod tending;
 mod theme_choice;
@@ -160,10 +161,11 @@ pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, WayBack};
 pub use status::Status;
 pub use stickers::{
-    Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks, ImagePack,
-    LinkedPacks, PackDetails, PackImage, PackUse, ServerEmoji, ServerEmojiGroup, ServerEmojiList,
-    SignalPack, SignalSticker,
+    Bringing, Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks,
+    ImagePack, LinkedPacks, PackDetails, PackImage, PackUse, ServerEmoji, ServerEmojiGroup,
+    ServerEmojiList, SignalPack, SignalSticker,
 };
+pub use stopper::Stopper;
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};
 pub use theme_choice::ThemeChoice;

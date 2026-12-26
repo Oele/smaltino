@@ -5,7 +5,7 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
-import { dayOf, localpart, narration } from "./format";
+import { dateOf, dayOf, localpart, narration } from "./format";
 import { degrees } from "./map";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -16,7 +16,7 @@ import { TextInput } from "./TextInput";
 
 /** A moment as it is written in an export: date and time of day, here. */
 function stamp(timestamp: number): string {
-  const at = new Date(timestamp);
+  const at = dateOf(timestamp);
   const two = (n: number) => String(n).padStart(2, "0");
   return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
 }

@@ -13,7 +13,7 @@ import { ContextMenu, type MenuItem, type MenuPoint, menuPoint, overPage } from 
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
-import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
+import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, machineTime, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recorded, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
@@ -869,7 +869,7 @@ function EditHistory({ timeline, id, onClose }: { timeline: Timeline; id: string
         <ol className="versions" aria-label={t("Earlier versions")}>
           {versions.map((version, index) => (
             <li key={`${version.timestamp} ${index}`}>
-              <time className="muted small" dateTime={new Date(version.timestamp).toISOString()}>
+              <time className="muted small" dateTime={machineTime(version.timestamp)}>
                 {index === 0 ? t("Sent {time}", { time: fullTime(version.timestamp) }) : t("Corrected {time}", { time: fullTime(version.timestamp) })}
               </time>
               <span className="text">{version.text}</span>
@@ -3583,7 +3583,7 @@ const EventRow = memo(function EventRow({
         </button>
       )}
       {item.edited && <span className="edited">{t("(edited)")}</span>}
-      <time className="stamp" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
+      <time className="stamp" dateTime={machineTime(item.timestamp)} title={fullTime(item.timestamp)}>
         {clockTime(item.timestamp)}
       </time>
     </span>

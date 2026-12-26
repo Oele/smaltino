@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import type { Client, EventBody } from "./core";
 import { Dialog } from "./Dialog";
+import { dateOf } from "./format";
 import { LoadingInline } from "./Loading";
 import { fileSize, mediaBlob, playTime } from "./media";
 import { isSvg, svgSize } from "./svg";
@@ -54,7 +55,7 @@ export function detailsOf(media: Detailed, from: From | undefined, found?: Parti
   const length = media.duration && media.duration > 0 ? media.duration : found?.length;
   const lines: (Detail | false | undefined)[] = [
     from && [t("Sent by"), from.name],
-    from && [t("Sent"), new Date(from.timestamp).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })],
+    from && [t("Sent"), dateOf(from.timestamp).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" })],
     media.filename ? [t("File name"), media.filename] : undefined,
     media.mime ? [t("Type"), media.mime] : undefined,
     media.size != null && [t("Size"), fileSize(media.size)],
