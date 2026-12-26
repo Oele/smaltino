@@ -96,6 +96,7 @@ struct PinnedBar: View {
                     .foregroundStyle(BannerTone.info.ink)
                     .lineLimit(size.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
+                    .accessibilityIdentifier("pinned-words")
             }
         }
         .padding(.leading, Space.l)

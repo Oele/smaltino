@@ -446,6 +446,9 @@ final class AuditScene {
             if item.identifier == "preview" {
                 return "a preview of what was said: three lines at the accessibility sizes (LargeText.swift), the whole a touch away"
             }
+            if item.identifier == "pinned-words" {
+                return "what a pinned message says, in the bar over a conversation (PinnedPage.swift): one line, two at the accessibility sizes, as on Android and the web; whole to VoiceOver in the bar's label, the message a touch away"
+            }
             if isNarration(item.frame) {
                 return "a line of who came and went: no limit of lines at any size (MessageLook.swift), found cut off at AX5 where the pictures show it whole; its lines measured by ActionsLookTests"
             }
