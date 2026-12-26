@@ -388,7 +388,7 @@ class AttachPanelTest : PanelTest() {
                 panelGone("at the $size size")
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 }

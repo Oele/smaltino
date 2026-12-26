@@ -681,7 +681,7 @@ class RoomsTest : AppTest() {
                 }
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 
