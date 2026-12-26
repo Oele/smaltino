@@ -1,14 +1,16 @@
-//! What the list says of itself for the three apps to do the same with: whether
-//! the invitations are folded away (`src/invites.rs`).
+//! What the list says of itself and of its rooms, for the three apps to do the same with: whether
+//! the invitations are folded away (`src/invites.rs`), and which rooms are conversations of two.
 //!
 //! They run like the tests in `lab.rs`, when `SMALTINO_LAB_URL` is set.
 
+use matrix_sdk::ruma::{RoomId, UserId, api::client::room::create_room};
 use smaltino_core::{App, Membership, RoomList, RoomListHandle, StoreConfig};
 use tokio::sync::watch;
 
 mod common;
 use common::{
-    api_create_encrypted_room, channel, find, lab_url, register, run, sign_in, token, wait_for,
+    api_create_encrypted_room, channel, find, lab_url, register, run, sign_in, syncing, token,
+    wait_for,
 };
 
 const PASSWORD: &str = "list-secret-1";
@@ -105,4 +107,66 @@ async fn invitations_stand_open_until_folded_away_and_again_for_a_new_one() {
     for app in [ada, bo] {
         app.logout().await.unwrap();
     }
+}
+
+/// A conversation of two is one with nobody else in it or invited, encrypted or not; a room for a
+/// group is none, also with two in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_two_is_told_from_a_group() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let names = ["twoada", "twobo", "twocy"].map(|name| format!("{name}{}", run()));
+    let mut ids = Vec::new();
+    for name in &names {
+        ids.push(register(&lab, name, PASSWORD).await);
+    }
+    let (peer, third): (&UserId, &UserId) = (&ids[1], &ids[2]);
+    let (ada, _a, mut rooms) = syncing(&store, &lab, &names[0], PASSWORD).await;
+
+    let sealed = ada.direct_call_room(peer.as_str(), true).await.unwrap();
+    let sealed = sealed.expect("an encrypted conversation");
+    let mut plain = create_room::v3::Request::new();
+    plain.invite = vec![peer.to_owned()];
+    plain.is_direct = true;
+    plain.preset = Some(create_room::v3::RoomPreset::TrustedPrivateChat);
+    let plain = ada.client().create_room(plain).await.unwrap();
+    let plain = plain.room_id().to_string();
+    let group = api_create_encrypted_room(&lab, &token(&ada), "Kiln", peer).await;
+
+    for (room, called) in [(&sealed, true), (&plain, false)] {
+        wait_for(&mut rooms, "a conversation of two", |list| {
+            find(list, room)
+                .filter(|room| room.alone_with.as_deref() == Some(peer.as_str()))
+                .filter(|room| room.call_partner.is_some() == called)
+                .map(|_| ())
+        })
+        .await;
+    }
+    wait_for(&mut rooms, "the group", |list| {
+        find(list, &group)
+            .filter(|room| room.alone_with.is_none())
+            .map(|_| ())
+    })
+    .await;
+
+    // A third one asked in, and no longer.
+    ada.invite(&plain, third.as_str()).await.unwrap();
+    wait_for(&mut rooms, "a third one asked in", |list| {
+        find(list, &plain)
+            .filter(|room| room.alone_with.is_none())
+            .map(|_| ())
+    })
+    .await;
+    let at_ada = ada
+        .client()
+        .get_room(<&RoomId>::try_from(plain.as_str()).unwrap());
+    at_ada.unwrap().kick_user(third, None).await.unwrap();
+    wait_for(&mut rooms, "the two of them again", |list| {
+        find(list, &plain)
+            .filter(|room| room.alone_with.as_deref() == Some(peer.as_str()))
+            .map(|_| ())
+    })
+    .await;
+    ada.logout().await.unwrap();
 }

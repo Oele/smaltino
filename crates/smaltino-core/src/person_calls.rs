@@ -17,14 +17,20 @@ use crate::{
     rooms::{confirm_encrypted, confirm_joined, has_joined_successor},
 };
 
-/// Whether `person` can be called in `room`, a conversation of the user's with them alone, as
-/// far as this device knows: for the interface to offer it.
-pub(crate) fn callable(room: &Room, person: &UserId) -> bool {
+/// Whether `room`, a conversation of the user's with `person`, is with them alone: nobody else is
+/// in it or invited, as far as this device knows.
+pub(crate) fn alone_with(room: &Room, person: &UserId) -> bool {
     person != room.own_user_id()
         && !room.is_space()
         && room.state() == RoomState::Joined
-        && matches!(room.encryption_state(), EncryptionState::Encrypted)
         && room.active_members_count() == 2
+}
+
+/// Whether `person` can be called in `room`, a conversation of the user's with them alone, as
+/// far as this device knows: for the interface to offer it.
+pub(crate) fn callable(room: &Room, person: &UserId) -> bool {
+    alone_with(room, person)
+        && matches!(room.encryption_state(), EncryptionState::Encrypted)
         && !has_joined_successor(room)
 }
 

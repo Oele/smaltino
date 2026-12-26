@@ -293,6 +293,12 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
      conversation (in its own measure, cqw, worked out where it is used). */
   --widest: 78cqw;
 }
+/* In a conversation of two no picture stands beside a message, nor is room kept for one: the
+   grounds of the other start as far from their edge as the user's own from theirs, which is where
+   the box starts (the list keeps 12 on the left, where pictures stand, and 16 on the right).
+   (Beside what somebody else wrote there, who has left since, it does.) */
+.messages.of-two { --gutter: calc(var(--halo-across) + var(--space-xs)); }
+.messages.of-two .message.third { --gutter: 29px; }
 /* At a device's width, as on Android and iOS (GROUND_SHARE in Room.kt, MessageMeasure.widest):
    78% of the whole width the conversation takes, its edges at the sides with it, which is
    the screen's. (Without the room kept beside a ground for what can be done with it, which

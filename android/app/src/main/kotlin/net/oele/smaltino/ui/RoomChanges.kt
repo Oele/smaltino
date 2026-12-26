@@ -97,7 +97,7 @@ internal fun RoomChangesLine(changes: RoomChanges, turn: () -> Unit) {
     )
     Row(
         Modifier
-            .padding(start = GUTTER - Space.xs)
+            .padding(start = gutter() - Space.xs)
             .clip(RoundedCornerShape(Radius.xs))
             .clickable(
                 role = Role.Button,

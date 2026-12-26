@@ -683,6 +683,7 @@ fun RoomScreen(
                     LocalInRoom provides joined,
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
+                    LocalAloneWith provides room.aloneWith,
                     LocalReadersList provides { readers = it },
                     LocalReactionsList provides { reactions = it },
                     LocalPeople provides people,
@@ -2530,7 +2531,7 @@ private fun Messages(
                 }
             }
             // Under what waits, where a message's ground starts.
-            if (item.id == offerBy) MediaOffer(client, Modifier.padding(start = GUTTER - HALO_ACROSS, top = Space.xs, bottom = Space.xs))
+            if (item.id == offerBy) MediaOffer(client, Modifier.padding(start = gutter() - HALO_ACROSS, top = Space.xs, bottom = Space.xs))
             }
             }
         }
@@ -2731,7 +2732,26 @@ private val PICTURE = 32.dp
  * text starts 2 dp inside the picture's edge and 3 dp below it, its name 6 dp past it, the
  * top of its letters 5 dp below the picture's top.
  */
-internal val GUTTER = 29.dp
+private val GUTTER = 29.dp
+
+/**
+ * The other one of a conversation of two, encrypted or not, with nobody else in it or invited (the
+ * core says so): their messages stand without their name and picture, as the user's own do (chosen
+ * on 26 December 2026; as on the web and iOS). Null in any other room.
+ */
+internal val LocalAloneWith = compositionLocalOf<String?> { null }
+
+/**
+ * [GUTTER], or in a conversation of two no more than the ground's own reach: no picture stands there,
+ * nor is room kept for one, and it starts as far from its edge as the user's own from theirs (the
+ * list keeps 12 at its start and 16 at its end). Beside what a third one wrote there, who has left
+ * since, one does ([sender]).
+ */
+@Composable
+internal fun gutter(sender: String? = null): Dp {
+    val alone = LocalAloneWith.current
+    return if (alone == null || (sender != null && sender != alone)) GUTTER else HALO_ACROSS + Space.xs
+}
 
 /** How much further in the name beside the picture starts than the text under it. */
 private val NAME_CLEAR = 7.5.dp
@@ -2906,7 +2926,7 @@ private fun EventRow(
         // The word of a call has its time beside it, as a message has, and then the way into the
         // call while it goes on, or to call back where nobody answered; on the next line where
         // they do not fit.
-        FlowRow(Modifier.padding(start = GUTTER - Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.padding(start = gutter() - Space.xs), itemVerticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier
                     .clip(RoundedCornerShape(Radius.xs))
@@ -2960,9 +2980,11 @@ private fun EventRow(
         else -> messageGround()
     }
     // The user's own messages stand on the right, without their picture and name; everyone
-    // else's on the left, as in Element X.
+    // else's on the left, as in Element X. In a conversation of two the other one's stand without
+    // them too, where only a screen reader needs to be told.
     val mine = item.isOwn
-    val introduced = !continues && !mine
+    val plain = LocalAloneWith.current == item.sender
+    val introduced = !continues && !mine && !plain
     val ground = MaterialTheme.colorScheme.background
     // What its writer hid and the reader opened, and the links that leaves in sight.
     val opened = rememberOpened(item.body)
@@ -2984,6 +3006,8 @@ private fun EventRow(
             // the messages around it, and a little space between it and theirs.
             .padding(vertical = HALO_DOWN + BETWEEN / 2),
     ) {
+        // (Where the name would stand, taking no room.)
+        if (plain && !continues) Box(Modifier.size(1.dp).semantics { contentDescription = sender }.testTag("said-by"))
         // The picture does what the name beside it does: it shows who this is. It lies over the
         // corner of the message's ground, with a ring of the conversation's keeping the two apart.
         if (introduced) {
@@ -3043,7 +3067,7 @@ private fun EventRow(
         // keeps its bubbles.)
         val widest = (LocalConfiguration.current.screenWidthDp * GROUND_SHARE).dp - HALO_ACROSS - HALO_END
         Column(
-            Modifier.padding(start = GUTTER, end = HALO_END).fillMaxWidth(),
+            Modifier.padding(start = gutter(item.sender), end = HALO_END).fillMaxWidth(),
             horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
         ) {
             // The name stands over the message, beside the picture, off its ground: only the

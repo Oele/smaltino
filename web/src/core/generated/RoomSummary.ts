@@ -21,6 +21,12 @@ topic: string | null, membership: Membership, is_direct: boolean,
  */
 direct_with: string | null, 
 /**
+ * The other one of a conversation of two, with nobody else in it or invited: what either says
+ * there needs no name or picture to tell who said it. (Somebody may have written in it who
+ * has left since; what they wrote does.)
+ */
+alone_with: string | null, 
+/**
  * Who can be called here by voice or by video: the other one of an encrypted conversation
  * of two, with nobody else in it or invited (`person_calls.rs`).
  */

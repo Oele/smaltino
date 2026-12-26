@@ -674,6 +674,7 @@ export function RoomView({
       <OpenRoomMessage.Provider value={goToMessage}>
       <Pinning.Provider value={pinning}>
       <JoinedRoom.Provider value={joined}>
+      <AloneWith.Provider value={room.alone_with ?? undefined}>
       <div className={side ? "room-body with-side" : "room-body"}>
         <div className="room-main">
           {room.membership === "knocked" ? (
@@ -837,6 +838,7 @@ export function RoomView({
         )}
         {side && <Toast shown={overSide.shown} />}
       </div>
+      </AloneWith.Provider>
       </JoinedRoom.Provider>
       </Pinning.Provider>
       </OpenRoomMessage.Provider>
@@ -1830,6 +1832,13 @@ const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 
 /** Whether the user is in the room that is open, its threads included. */
 const JoinedRoom = createContext(false);
+
+/**
+ * The other one of a conversation of two, encrypted or not, with nobody else in it or invited (the
+ * core says so): their messages stand without their name and picture, as the user's own do (chosen
+ * on 26 December 2026).
+ */
+const AloneWith = createContext<string | undefined>(undefined);
 
 /** Whether the user may change a poll of their own here, while nobody has voted. */
 const PollEditing = createContext(false);
@@ -3159,9 +3168,10 @@ function Messages({
       <span>{dayLabel(topDay.at)}</span>
     </div>
   );
+  const ofTwo = useContext(AloneWith) !== undefined;
   return (
     <div
-      className="messages"
+      className={ofTwo ? "messages of-two" : "messages"}
       ref={scroller}
       tabIndex={-1}
       onWheel={(e) => {
@@ -3522,6 +3532,7 @@ const EventRow = memo(function EventRow({
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
   const editsPolls = useContext(PollEditing);
+  const alone = useContext(AloneWith);
   const editLabel = !answers || !item.editable ? undefined
     : item.body.type !== "poll" ? t("Edit")
     : editsPolls && editablePoll(item, client) ? t("Edit poll") : undefined;
@@ -3653,8 +3664,11 @@ const EventRow = memo(function EventRow({
   const sending = item.send_state?.state === "sending";
   const ownPicture = item.is_own && item.body.type === "media" && item.body.media === "image";
   // The user's own messages stand on the right, without their picture and name; everyone
-  // else's on the left, with the picture and name over the first of a run, as in Element X.
-  const introduced = !continues && !item.is_own;
+  // else's on the left, with the picture and name over the first of a run, as in Element X. In a
+  // conversation of two the other one's stand without them too, where only a screen reader needs
+  // to be told; not what somebody else wrote there, who has left since.
+  const byThird = alone !== undefined && !item.is_own && item.sender !== alone;
+  const introduced = !continues && !item.is_own && (alone === undefined || byThird);
   // A message that ends in words has its time beside their last line, where there is room.
   const wordsEnd = Boolean(text) && !failed && !(openThread && item.thread);
   const words = text ? (
@@ -3795,6 +3809,7 @@ const EventRow = memo(function EventRow({
         item.is_own ? "own" : "",
         continues ? "continues" : "",
         introduced ? "introduced" : "",
+        byThird ? "third" : "",
         item.highlighted ? "highlighted" : "",
         found ? "found" : "",
         isChoosing ? "choosing" : "",
@@ -3840,6 +3855,7 @@ const EventRow = memo(function EventRow({
           {isChosen && <Icon name="save" />}
         </button>
       )}
+      {alone !== undefined && !continues && !item.is_own && !byThird && <span className="sr-only">{sender}</span>}
       {/* The picture beside the first of a run of someone else's messages, over the corner
           of its ground, and the name over that ground, off it. */}
       {introduced && (

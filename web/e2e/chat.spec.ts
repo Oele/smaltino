@@ -2411,6 +2411,87 @@ test("shields and an identity that changed", async ({ browser }) => {
   await expect(notice).toHaveCount(0);
 });
 
+// In a conversation of two nobody's name or picture stands at what they wrote, on neither side nor
+// in a thread, and no room is left where they stood; a quote names whom it quotes, and a screen
+// reader is told who begins. Once a third person is asked in they are there, and gone again with
+// that person.
+test("a conversation of two shows no names or pictures at its messages, until a third comes in", async ({ browser }) => {
+  const run = runId();
+  const [ada, bo, cy] = [await register(`twoada${run}`), await register(`twobo${run}`), await register(`twocy${run}`)];
+  const token = await apiToken(ada);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ada);
+  await signIn(b, bo);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(bo.userId);
+  await a.getByRole("button", { name: bo.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await seeChange(a, `${bo.name} joined`);
+  await say(b, "the clay is wedged");
+  await say(b, "and the wheel is free");
+  const line = (page: Page, words: string) => messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: words }) });
+  await expect(line(a, "and the wheel is free")).toBeVisible();
+  await say(a, "then I throw");
+  await expect(line(b, "then I throw")).toBeVisible();
+  // An answer in the conversation, and one in a thread.
+  await line(a, "the clay is wedged").locator(".text").first().hover();
+  await line(a, "the clay is wedged").getByRole("button", { name: "Reply", exact: true }).click();
+  await say(a, "well done");
+  await line(b, "then I throw").locator(".text").first().hover();
+  await line(b, "then I throw").getByRole("button", { name: "Reply", exact: true }).click();
+  await say(b, "a bowl, please");
+
+  /** Where the ground of a message stands from the edges of the list. */
+  const placed = (page: Page, words: string) =>
+    line(page, words).evaluate((li) => {
+      const [list, ground] = [li.closest(".messages")!.getBoundingClientRect(), li.querySelector(".bubble")!.getBoundingClientRect()];
+      return { left: ground.left - list.left, right: list.right - ground.right };
+    });
+  for (const page of [a, b]) {
+    await expect(line(page, "a bowl, please")).toBeVisible();
+    await expect(messages(page).locator("li.message .sender-name"), "no names").toHaveCount(0);
+    await expect(messages(page).locator("li.message .sender .avatar"), "no pictures").toHaveCount(0);
+  }
+  // The quotes name whom they quote; a screen reader hears who begins, once for a run.
+  await expect(line(a, "a bowl, please").locator(".quote strong")).toHaveText(ada.name);
+  await expect(line(b, "well done").locator(".quote strong")).toHaveText(bo.name);
+  await expect(line(a, "the clay is wedged").locator(".sr-only", { hasText: bo.name })).toHaveCount(1);
+  await expect(line(a, "and the wheel is free").locator(".sr-only", { hasText: bo.name })).toHaveCount(0);
+  // As far from its edge as the user's own are from theirs: no room where a picture stood.
+  const [his, mine] = [await placed(a, "the clay is wedged"), await placed(a, "then I throw")];
+  expect(Math.abs(his.left - mine.right), `his ${his.left} from the left, mine ${mine.right} from the right`).toBeLessThanOrEqual(2);
+  await designShot(a, "two-no-names");
+
+  // The same in a thread.
+  await line(a, "the clay is wedged").locator(".text").first().hover();
+  await line(a, "the clay is wedged").getByRole("button", { name: "More", exact: true }).click();
+  await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Reply in thread" }).click();
+  const thread = a.getByRole("complementary", { name: "Thread" });
+  await thread.getByRole("textbox").fill("which clay?");
+  await thread.getByRole("textbox").press("Enter");
+  await expect(thread.locator("li.message", { hasText: "which clay?" })).toBeVisible();
+  await expect(thread.locator("li.message", { hasText: "the clay is wedged" })).toBeVisible();
+  await expect(thread.locator("li.message .sender")).toHaveCount(0);
+  await designShot(a, "two-no-names-thread");
+  await thread.getByRole("button", { name: "Close" }).click();
+
+  // A third one asked in: every message says whose it is, those from before too; and no longer
+  // where that one is taken out again.
+  const room = (await joinedRooms(token))[0]!;
+  await inviteToRoom(token, room, cy);
+  await expect(line(a, "the clay is wedged").locator(".sender-name")).toHaveText(bo.name, { timeout: 30_000 });
+  await expect(line(a, "the clay is wedged").locator(".sender .avatar")).toBeVisible();
+  await expect(line(a, "and the wheel is free").locator(".sender-name")).toHaveCount(0);
+  await expect(line(b, "then I throw").locator(".sender-name")).toHaveText(ada.name);
+  await expect(line(a, "the clay is wedged").locator(".sr-only", { hasText: bo.name })).toHaveCount(0);
+  await designShot(a, "two-and-a-third");
+  await leaveRoom(await apiToken(cy), room);
+  await expect(messages(a).locator("li.message .sender")).toHaveCount(0, { timeout: 30_000 });
+});
+
 // The invitations stand open by themselves, so that one that came is seen; folded away by the user
 // they stay so, over a new start too, until another one comes (the core's `invites.rs`).
 test("invitations stand open until they are folded away, and again for a new one", async ({ browser }) => {
@@ -3779,10 +3860,12 @@ test("names, pictures and files", async ({ browser }) => {
   await expect(messages(a).locator("video")).toHaveCount(1);
   await expect(messages(b).getByRole("button", { name: "Play video: clip.webm" })).toBeVisible();
 
-  // Alice's picture is next to what she writes, and on the conversation in Bob's list.
+  // Alice's picture is on the conversation in Bob's list, and over it; not at what she writes, in
+  // a conversation of two.
   await say(a, "they look lovely");
   await expect(messages(b).getByText("they look lovely")).toBeVisible();
-  await expect(messages(b).locator(".sender", { hasText: "Alice Glass" }).locator("img")).toBeVisible();
+  await expect(messages(b).locator(".sender")).toHaveCount(0);
+  await expect(b.locator(".room > header img")).toBeVisible();
   await expect(row(b, "Alice Glass").locator("img")).toBeVisible();
 
   // A recording with no sound in it, as Safari gives one when its microphone gave nothing in
@@ -5660,37 +5743,25 @@ test("naming someone: an @ completes their name, and the message stands out for 
   await expect(toQuinn).toHaveClass(/highlighted/);
   const atPim = messages(p).getByRole("listitem").filter({ hasText: "the sheet is yours" });
   await expect(atPim).not.toHaveClass(/highlighted/);
-  // As Element X lays a message out: each
-  // on a ground of its own, the one that names the reader in another colour. Pim's, seen by
-  // Quinn, is someone else's: on the left, his picture over the corner of its ground, the
-  // words a little inside the picture's right edge and under it, his name past the picture,
-  // off the ground. Pim's own copy stands on the right, without picture or name.
+  // Each on a ground of its own, the one that names the reader in another colour. Pim's, seen by
+  // Quinn, is someone else's: on the left, his own copy on the right; neither with a picture or a
+  // name, in a conversation of two (with them: the test after this one).
   const placed = (li: Element) => {
     const ground = li.querySelector(".bubble")!;
-    const words = li.querySelector(".text")!.getBoundingClientRect();
-    const picture = li.querySelector(".sender .avatar")?.getBoundingClientRect();
-    const name = li.querySelector(".sender-name")?.getBoundingClientRect();
     const list = li.closest(".messages")!.getBoundingClientRect();
     const box = ground.getBoundingClientRect();
     return {
       ground: getComputedStyle(ground).backgroundColor,
       left: box.left - list.left,
       right: list.right - box.right,
-      inside: picture ? picture.right - words.left : undefined,
-      under: picture ? words.top - picture.bottom : undefined,
-      nameAfter: picture && name ? name.left - picture.right : undefined,
-      nameAbove: name ? box.top - name.bottom : undefined,
+      named: li.querySelectorAll(".sender").length,
     };
   };
   const marked = await toQuinn.evaluate(placed);
-  expect(marked.inside!).toBeGreaterThanOrEqual(0);
-  expect(marked.inside!).toBeLessThanOrEqual(4);
-  expect(marked.under!).toBeGreaterThan(-4);
-  expect(marked.nameAfter!).toBeGreaterThanOrEqual(4);
-  expect(marked.nameAbove!).toBeGreaterThanOrEqual(0);
+  expect(marked.named).toBe(0);
   expect(marked.left).toBeLessThan(marked.right);
   const own = await atPim.evaluate(placed);
-  expect(own.inside).toBeUndefined();
+  expect(own.named).toBe(0);
   expect(own.right).toBeLessThan(own.left);
   expect(own.ground).not.toBe(marked.ground);
   await say(p, "and one for everyone");
@@ -27115,12 +27186,8 @@ test("a right click brings up a menu for a message, and for a room in the list",
   await expect(menu(v).getByRole("menuitem", { name: "Edit", exact: true })).toHaveCount(0);
   await menu(v).getByRole("menuitem", { name: "Copy link address", exact: true }).click();
   expect(await v.evaluate(() => navigator.clipboard.readText())).toBe("https://example.org/glaze");
-  // On who wrote it, that person's menu, which leads to them (PersonMenu.tsx; the test below).
-  await messages(v).getByRole("button", { name: `About ${una.name}` }).click({ button: "right" });
-  await expect(menu(v)).toHaveCount(0);
-  await v.getByRole("menu", { name: `Actions for ${una.name}` }).getByRole("menuitem", { name: `About ${una.name}`, exact: true }).click();
-  await expect(v.getByRole("complementary", { name: `About ${una.name}` })).toBeVisible();
-  await v.getByRole("complementary", { name: `About ${una.name}` }).getByRole("button", { name: "Close" }).click();
+  // (On who wrote it, that person's menu: the test below, in a group. In a conversation of two
+  // nothing of them stands at the message.)
   // A reaction is given from it.
   await words(v).click({ button: "right", position: { x: 6, y: 6 } });
   await menu(v).getByRole("menuitem", { name: "React", exact: true }).click();
@@ -28764,15 +28831,16 @@ test("the other person of a conversation of two is verified from its info", asyn
   if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
   await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
 
-  // One colour for him wherever his letter stands: in the list, over the conversation, by his
-  // messages and here; in the list his words without his name before them, mine with "You".
+  // One colour for him wherever his letter stands: in the list, over the conversation and here
+  // (not at his messages, in a conversation of two); in the list his words without his name before
+  // them, mine with "You".
   await say(o, "the clay is wedged");
   const from = row(i, "the clay is wedged");
   await expect(from.locator(".list-row-supporting")).toHaveText("the clay is wedged");
   const hue = async (letter: Locator) => /hue-\d/.exec((await letter.getAttribute("class")) ?? "")?.[0];
-  const his = await hue(messages(i).locator("li.message:not(.own) .avatar").last());
+  await expect(messages(i).locator("li.message .sender")).toHaveCount(0);
+  const his = await hue(from.locator(".avatar"));
   expect(his).toBeTruthy();
-  expect(await hue(from.locator(".avatar")), "his colour in the list").toBe(his);
   expect(await hue(i.locator(".room > header .avatar")), "his colour over the conversation").toBe(his);
   expect(await hue(info.locator(".room-info-head .avatar")), "his colour in the info").toBe(his);
   await say(i, "then I throw");

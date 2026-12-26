@@ -236,6 +236,10 @@ pub struct RoomSummary {
     /// For a conversation with one other person: who that is (their presence and status
     /// go with the conversation).
     pub direct_with: Option<String>,
+    /// The other one of a conversation of two, with nobody else in it or invited: what either says
+    /// there needs no name or picture to tell who said it. (Somebody may have written in it who
+    /// has left since; what they wrote does.)
+    pub alone_with: Option<String>,
     /// Who can be called here by voice or by video: the other one of an encrypted conversation
     /// of two, with nobody else in it or invited (`person_calls.rs`).
     pub call_partner: Option<String>,
@@ -810,6 +814,10 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         },
         // For an invitation this reads the invitation's own flag.
         is_direct: room.is_direct().await.unwrap_or(false),
+        alone_with: direct_with
+            .as_deref()
+            .filter(|other| crate::person_calls::alone_with(room, other))
+            .map(ToString::to_string),
         call_partner: direct_with
             .as_deref()
             .filter(|other| crate::person_calls::callable(room, other))
