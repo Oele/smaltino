@@ -37,13 +37,16 @@
 //!   and asaroton then hands the same pair out again. A server that hands out a second pair
 //!   ends the first, and a process that wakes up with the first and keeps it would put
 //!   tokens that no longer work in the keychain.
-//! - The app's own renewal that the keeper could not keep (a keychain that refuses to be
-//!   written) leaves the keychain behind, and a woken process then finds only tokens the
-//!   server refuses, and puts their hash in the store as the newest. The app does not take
-//!   those up: a session counts its renewals (`Session::renewals`), and the app keeps its
-//!   own again instead, under the lock, at its next renewal or resume. But a start of the
-//!   app before that (it was ended in between) finds only the refused tokens, and is signed
-//!   out. The extension, in the same case, uses nothing it renewed (`woken.rs`).
+//!
+//! The app's own renewal that the keeper could not keep (a keychain that refuses to be
+//! written) leaves the keychain behind, with a refresh token that is spent: presented again,
+//! it is refused, and a server may take it for a stolen one and end the session (as RFC 9700,
+//! section 4.14.2, has servers do). So what the app renewed is then kept in the account's own
+//! store ([`UNKEPT_KEY`]), beside the keys and under the same key as they, and a process that
+//! begins with the session looks there for a newer one ([`newest`]); a session counts its
+//! renewals for that (`Session::renewals`). At its next renewal or resume the app keeps its
+//! own again, under the lock. The extension, in the same case, uses nothing it renewed
+//! (`woken.rs`), so the tokens before stay good.
 //!
 //! A request that set out with the tokens before a renewal, and is refused after it, goes
 //! again with the tokens held then, and costs no renewal: the SDK's own requests since
@@ -88,12 +91,56 @@ pub trait SessionKeeper: Send + Sync {
     fn keep(&self, user_id: String, session: String) -> bool;
 }
 
+/// Where, in the account's store, the session lies that the app renewed and its keeper could
+/// not keep: as [`Session::to_json`] writes it.
+const UNKEPT_KEY: &[u8] = b"smaltino.unkept_session";
+
+/// `session`, as the platform kept it, for a process that begins with it: or what the app made
+/// of it with a renewal that the platform could not keep, where the account's store has that
+/// (see the top of this file).
+pub(crate) async fn newest(client: &Client, session: Session) -> Session {
+    let left = match client.state_store().get_custom_value(UNKEPT_KEY).await {
+        Ok(left) => left,
+        Err(e) => {
+            tracing::warn!("could not look for a session that was not kept: {e}");
+            None
+        }
+    };
+    let left = left
+        .and_then(|left| String::from_utf8(left).ok())
+        .and_then(|left| Session::from_json(&left).ok());
+    match left {
+        Some(left)
+            if left.renewals > session.renewals
+                && left.matrix.meta.user_id == session.matrix.meta.user_id
+                && left.matrix.meta.device_id == session.matrix.meta.device_id =>
+        {
+            tracing::info!("what is kept of this session is behind: going on with the newest");
+            let mut newest = session;
+            newest.matrix.tokens = left.matrix.tokens;
+            newest.renewals = left.renewals;
+            newest
+        }
+        _ => session,
+    }
+}
+
+/// Lets go of what [`newest`] finds: the session was signed in anew.
+pub(crate) async fn forget_unkept(client: &Client) {
+    if let Err(e) = client.state_store().remove_custom_value(UNKEPT_KEY).await {
+        tracing::warn!("a session that was not kept is still in the store: {e}");
+    }
+}
+
 /// How often a keeper is asked to keep a renewed session before that is given up.
 const KEEPING_TRIES: usize = 3;
 
 /// One client's part in renewals shared with other processes.
 pub(crate) struct Shared {
     keeper: Arc<dyn SessionKeeper>,
+    /// Whether this process is the app, which uses what it renewed also where that could not be
+    /// kept.
+    is_app: bool,
     /// What is kept besides the tokens: known once the session is (at a sign-in, after it).
     session: Mutex<Option<Session>>,
     /// A renewal whose tokens could not be kept.
@@ -123,6 +170,7 @@ impl Shared {
         let renewals = session.as_ref().map_or(0, |session| session.renewals);
         let shared = Arc::new(Self {
             keeper,
+            is_app: holder == APP,
             session: Mutex::new(session),
             unkept: AtomicBool::new(false),
             renewals: AtomicU64::new(renewals),
@@ -218,6 +266,17 @@ impl Shared {
         // of them: see `woken.rs`.
         self.unkept.store(true, Ordering::SeqCst);
         tracing::error!("renewed tokens could not be kept");
+        if self.is_app {
+            // The app does use them. (Not awaited: the SDK asks this synchronously.)
+            let client = client.clone();
+            matrix_sdk::executor::spawn(async move {
+                let store = client.state_store();
+                let session = session.to_json().into_bytes();
+                if let Err(e) = store.set_custom_value(UNKEPT_KEY, session).await {
+                    tracing::error!("nor could they be kept in the store: {e}");
+                }
+            });
+        }
         Err("the renewed session could not be kept".into())
     }
 

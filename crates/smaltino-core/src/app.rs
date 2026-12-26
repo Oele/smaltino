@@ -596,8 +596,10 @@ impl App {
             store: before.store.clone(),
             matrix,
             oauth_client,
-            renewals: 0,
+            // (Counted on, so that nothing of the time before is taken for newer.)
+            renewals: before.renewals + 1,
         };
+        renewals::forget_unkept(&client).await;
         if let Some(shared) = &shared {
             shared.signed_in(&session);
         }
@@ -637,6 +639,10 @@ impl App {
         keeper: Option<Arc<dyn SessionKeeper>>,
     ) -> Result<Self> {
         let client = client_again(&session, key).await?;
+        let session = match &keeper {
+            Some(_) => renewals::newest(&client, session).await,
+            None => session,
+        };
         let mut shared = None;
         match &session.oauth_client {
             Some(app_id) => {
