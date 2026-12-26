@@ -28172,7 +28172,7 @@ test("the other person of a conversation of two is verified from its info", asyn
   await verify.click();
   const iDialog = i.getByRole("dialog", { name: `Verify ${otto.name}` });
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
-  await expect(o.getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
+  await expect(o.getByRole("region", { name: ines.name }).getByText(`${ines.name} asks to verify with you.`)).toBeVisible();
   await o.getByRole("button", { name: "Respond" }).click();
   const oDialog = o.getByRole("dialog", { name: `Verify ${ines.name}` });
   await oDialog.getByRole("button", { name: "Accept" }).click();
