@@ -55,7 +55,7 @@ async fn sync(server: &MockServer, client: &Client, response: Value) {
 }
 
 async fn room_with(events: Vec<Value>) -> (MockServer, Room, Vector<Arc<SdkItem>>) {
-    let server = MockServer::start().await;
+    let server = MockServer::builder().start().await;
     let client = Client::builder()
         .homeserver_url(server.uri())
         .server_versions([MatrixVersion::V1_11])
