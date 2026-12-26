@@ -2091,3 +2091,27 @@ hands it on.
 `crates/smaltino-core/tests/lab.rs` has it: `shields_and_identities_that_changed`.
 
 When it can go: when a release of matrix-sdk tells the pin violation of an identity.
+
+## matrix-sdk-base and matrix-sdk 0.21.0 + a thread's count is kept as the server said it
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`ThreadInfo::from_server` in
+`src/event_cache/thread.rs`) and `matrix-sdk.patch` (`src/event_cache/caches/thread_count.rs`, a
+file of ours, and its calls in `caches/room/state.rs` and `caches/thread/state.rs`). Not reported
+upstream; item 3 of [#7200](https://github.com/matrix-org/matrix-rust-sdk/issues/7200) is near it.
+
+Why it is needed: the server says how many answers a thread has with its root, in `m.relations`,
+and the event cache takes that off every event it stores. A root that came by paging back had its
+"3 replies" for as long as the app ran; read from the store at the next start, it had none. And an
+answer that came to such a thread had it counted from what the store holds, the latest from the
+server and the new one: "2 replies" where there were four.
+
+What it does: what the server said (how many, which was the latest and when that was sent) is kept
+in the thread's `ThreadInfo`, and the answers that are newer count with it; where more are held
+than that, those are counted, as before. An answer that is deleted goes off it, where this device
+holds that answer; else it does with the next word of the server.
+
+`crates/smaltino-core/tests/lab.rs` has it:
+`a_thread_from_before_keeps_its_count_when_the_app_starts_again`.
+
+When it can go: when a release of matrix-sdk keeps the count that comes with a thread's root (the
+test passes without the change).

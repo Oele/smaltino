@@ -18,7 +18,8 @@
 // either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
 // it had every answer of the room since its own last one, so that it puts no gap before an
 // answer that goes on from it. And on 2026-12-26: an event-focused cache that was made before is
-// asked for anew as it is opened again. See vendor/README.md and vendor/matrix-sdk.patch in the
+// asked for anew as it is opened again; and how many replies a thread has is kept as the server said
+// it (thread_count.rs). See vendor/README.md and vendor/matrix-sdk.patch in the
 // smaltino repository.
 
 use std::{
@@ -61,6 +62,7 @@ mod read_receipts;
 pub mod room;
 pub mod subscriber;
 pub mod thread;
+mod thread_count;
 
 /// A type to hold all the caches for a given room.
 #[derive(Debug)]

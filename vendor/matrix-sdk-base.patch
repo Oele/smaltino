@@ -71,6 +71,104 @@ diff -ruN a/src/client.rs b/src/client.rs
      /// Receive a response from a sync call.
      ///
      /// # Arguments
+diff -ruN a/src/event_cache/store/integration_tests.rs b/src/event_cache/store/integration_tests.rs
+--- a/src/event_cache/store/integration_tests.rs
++++ b/src/event_cache/store/integration_tests.rs
+@@ -1665,7 +1665,7 @@
+         //
+         // We must get an empty `ThreadInfo` because we want to create if if
+         // missing.
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } =
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } =
+             self.load_thread_info(room_id.into(), thread_id, true).await.unwrap().unwrap();
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+@@ -1681,7 +1681,7 @@
+         // create it if missing.
+         let mut thread_info =
+             self.load_thread_info(room_id.into(), thread_id, false).await.unwrap().unwrap();
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } = &thread_info;
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } = &thread_info;
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+         assert_eq!(*num_unread, 0);
+@@ -1698,7 +1698,7 @@
+         // Load for the fourth time.
+         //
+         // We must get the updated `ThreadInfo`.
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } =
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } =
+             self.load_thread_info(room_id.into(), thread_id, true).await.unwrap().unwrap();
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+diff -ruN a/src/event_cache/thread.rs b/src/event_cache/thread.rs
+--- a/src/event_cache/thread.rs
++++ b/src/event_cache/thread.rs
+@@ -11,10 +11,14 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: `ThreadInfo::from_server`, what the server said of the
++// thread, which the cache need not hold. See vendor/README.md and vendor/matrix-sdk-base.patch
++// in the smaltino repository.
+ 
+ //! Threads types related to the Event Cache.
+ 
+-use ruma::OwnedEventId;
++use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::read_receipts::ReadReceipts;
+@@ -39,12 +43,47 @@
+ 
+     /// Read receipts for the current thread.
+     pub read_receipts: ReadReceipts,
++
++    /// (smaltino) What the server said of the thread, when it last gave its
++    /// root: the replies that the cache does not hold are counted in it.
++    #[serde(default)] // For backwards compatibility.
++    pub from_server: Option<ThreadFromServer>,
++}
++
++/// (smaltino) The replies of a thread as the server counted them, bundled with
++/// the thread's root.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ThreadFromServer {
++    /// How many replies there were.
++    pub number_of_replies: u32,
++
++    /// The latest one, unless it was redacted since.
++    pub latest_event: Option<OwnedEventId>,
++
++    /// When the latest one was sent: what is newer is not counted.
++    pub latest_at: MilliSecondsSinceUnixEpoch,
+ }
+ 
+ impl ThreadInfo {
+     /// Create a new [`ThreadInfo`].
+     pub fn new() -> Self {
+-        Self { number_of_replies: 0, latest_event: None, read_receipts: ReadReceipts::default() }
++        Self {
++            number_of_replies: 0,
++            latest_event: None,
++            read_receipts: ReadReceipts::default(),
++            from_server: None,
++        }
++    }
++
++    /// (smaltino) How many replies the thread has, where those sent at `held`
++    /// are held here: those the server counted, and what came after them; or
++    /// all that are held, where that is more.
++    pub fn count_replies(&self, held: &[MilliSecondsSinceUnixEpoch]) -> u32 {
++        let all = u32::try_from(held.len()).unwrap_or(u32::MAX);
++        let Some(said) = &self.from_server else { return all };
++        let newer = held.iter().filter(|at| **at > said.latest_at).count();
++        let newer = u32::try_from(newer).unwrap_or(u32::MAX);
++        all.max(said.number_of_replies.saturating_add(newer))
+     }
+ }
+ 
 diff -ruN a/src/response_processors/notification.rs b/src/response_processors/notification.rs
 --- a/src/response_processors/notification.rs
 +++ b/src/response_processors/notification.rs

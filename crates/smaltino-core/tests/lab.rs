@@ -11934,6 +11934,130 @@ async fn a_thread_read_first_still_counts_its_answers_under_its_message() {
     assert_eq!(thread, None, "no thread under the latest message");
 }
 
+/// How many answers a thread has is said under its message also once the app was started again,
+/// where only the server knows them all: the store keeps the message without what the server
+/// says of its thread. Until 26 December 2026 nothing was said of the thread then, though the
+/// list of threads had it. An answer that comes counts with those of before, and one that is
+/// deleted no longer.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_thread_from_before_keeps_its_count_when_the_app_starts_again() {
+    const ASKED: &str = "who mixes the slip on Tuesday?";
+    const AFTER: usize = 50;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (yvo_name, xia_name) = (format!("yvocount{run}"), format!("xiacount{run}"));
+    register(&lab, &yvo_name, "yvo-secret-1").await;
+    let xia_id = register(&lab, &xia_name, "xia-secret-1").await;
+    let (yvo, _yvo_sub, _yvo_rooms) = syncing(&store, &lab, &yvo_name, "yvo-secret-1").await;
+    let room = yvo
+        .create_room(Some("Slip notes"), &[xia_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_yvo, mut yvo_items) = channel::<Vec<TimelineItem>>();
+    let yvo_timeline = yvo.open_timeline(&room, on_yvo).await.unwrap();
+    yvo_timeline.send_text(ASKED).await.unwrap();
+    let (question, _) = wait_for(&mut yvo_items, "the question, sent", |items| {
+        message_and_thread(items, ASKED)
+    })
+    .await;
+    let (on_yvo_thread, mut yvo_thread_items) = channel::<Vec<TimelineItem>>();
+    let yvo_thread = yvo
+        .open_thread(&room, &question, on_yvo_thread)
+        .await
+        .unwrap();
+    for answer in ["not me", "nor me", "then I will"] {
+        yvo_thread.send_text(answer).await.unwrap();
+        wait_for(&mut yvo_thread_items, answer, |items| {
+            is_sent(items, answer)
+        })
+        .await;
+    }
+    for n in 1..=AFTER {
+        yvo_timeline
+            .send_text(&format!("bucket {n} is stirred"))
+            .await
+            .unwrap();
+    }
+    wait_while_sending(&mut yvo_items, "all of it sent", |items| {
+        is_sent(items, &format!("bucket {AFTER} is stirred"))
+    })
+    .await;
+
+    let counted = |items: &Vec<TimelineItem>, replies: u32, latest: &str| {
+        let (_, thread) = message_and_thread(items, ASKED)?;
+        let thread = thread?;
+        (thread.replies == replies && thread.latest_text.as_deref() == Some(latest)).then_some(())
+    };
+    let paged_back = async |timeline: &smaltino_core::TimelineHandle,
+                            items: &watch::Receiver<Vec<TimelineItem>>| {
+        let mut steps = 0;
+        while message_and_thread(&items.borrow(), ASKED).is_none() {
+            if timeline.paginate_backwards(20).await.unwrap() {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 20, "the question was never reached");
+        }
+    };
+    let (xia, xia_sub, mut xia_rooms) = syncing(&store, &lab, &xia_name, "xia-secret-1").await;
+    wait_for(&mut xia_rooms, "xia's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    xia.join_room(&room).await.unwrap();
+    let (on_xia, mut xia_items) = channel::<Vec<TimelineItem>>();
+    let xia_timeline = xia.open_timeline(&room, on_xia).await.unwrap();
+    paged_back(&xia_timeline, &xia_items).await;
+    wait_for(&mut xia_items, "three answers, from the server", |items| {
+        counted(items, 3, "then I will")
+    })
+    .await;
+
+    // The app is started again: what it shows comes from its store.
+    drop(xia_timeline);
+    let session = put_away(xia, xia_sub).await;
+    let xia = App::restore(session, None).await.unwrap();
+    let (on_rooms, _xia_rooms) = channel::<Vec<RoomSummary>>();
+    let _xia_sub = xia.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    xia.start_sync().await;
+    let (on_xia, mut xia_items) = channel::<Vec<TimelineItem>>();
+    let xia_timeline = xia.open_timeline(&room, on_xia).await.unwrap();
+    paged_back(&xia_timeline, &xia_items).await;
+    wait_for(&mut xia_items, "three answers, after the start", |items| {
+        counted(items, 3, "then I will")
+    })
+    .await;
+
+    // One more comes; and the one before it is deleted.
+    yvo_thread.send_text("both of us, then").await.unwrap();
+    wait_for(&mut xia_items, "the fourth answer", |items| {
+        counted(items, 4, "both of us, then")
+    })
+    .await;
+    let third = wait_for(&mut yvo_thread_items, "the third answer at yvo", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                body: EventBody::Text { text, .. },
+                ..
+            } if text == "then I will" => Some(id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    yvo_thread.delete(&third).await.unwrap();
+    wait_for(&mut xia_items, "three answers again", |items| {
+        counted(items, 3, "both of us, then")
+    })
+    .await;
+}
+
 /// What stands in a conversation, in order: the text of each message, and `"(new)"` for
 /// the line above what is new.
 fn texts_and_new_line(items: &[TimelineItem]) -> Vec<String> {

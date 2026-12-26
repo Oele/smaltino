@@ -2386,7 +2386,7 @@ diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/cache
 diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 --- a/src/event_cache/caches/mod.rs
 +++ b/src/event_cache/caches/mod.rs
-@@ -11,11 +11,23 @@
+@@ -11,11 +11,24 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -2397,7 +2397,8 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 +// either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
 +// it had every answer of the room since its own last one, so that it puts no gap before an
 +// answer that goes on from it. And on 2026-12-26: an event-focused cache that was made before is
-+// asked for anew as it is opened again. See vendor/README.md and vendor/matrix-sdk.patch in the
++// asked for anew as it is opened again; and how many replies a thread has is kept as the server said
++// it (thread_count.rs). See vendor/README.md and vendor/matrix-sdk.patch in the
 +// smaltino repository.
  
  use std::{
@@ -2411,7 +2412,15 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  };
  
  use aggregator::EphemeralEvents;
-@@ -78,6 +90,11 @@
+@@ -49,6 +62,7 @@
+ pub mod room;
+ pub mod subscriber;
+ pub mod thread;
++mod thread_count;
+ 
+ /// A type to hold all the caches for a given room.
+ #[derive(Debug)]
+@@ -78,6 +92,11 @@
  
      /// Internals data, used to lazily create caches.
      internals: CachesInternals,
@@ -2423,7 +2432,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  }
  
  #[derive(Debug)]
-@@ -182,6 +199,7 @@
+@@ -182,6 +201,7 @@
                  linked_chunk_update_sender,
                  room_version_rules,
              },
@@ -2431,7 +2440,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
          })
      }
  
-@@ -192,6 +210,29 @@
+@@ -192,6 +212,29 @@
          &self.room
      }
  
@@ -2461,7 +2470,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
      /// Get or create a [`ThreadEventCache`].
      ///
      /// Note: it is impossible to know if `thread_id` represents a valid thread
-@@ -280,7 +321,11 @@
+@@ -280,7 +323,11 @@
                  |event_focused_caches| event_focused_caches.get(&key),
              ) {
                  // Event-focused cache exists.
@@ -2474,7 +2483,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
                  // Event-focused cache does not exist, let's create it.
                  Err(mut event_focused_caches) => {
                      let cache = event_focused::EventFocusedCache::new(
-@@ -290,7 +335,17 @@
+@@ -290,7 +337,17 @@
                          self.internals.linked_chunk_update_sender.clone(),
                      )
                      .await?;
@@ -2493,7 +2502,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                      event_focused_caches.insert(key.clone(), cache);
  
-@@ -305,7 +360,7 @@
+@@ -305,7 +362,7 @@
  
      /// Update all the event caches with a [`JoinedRoomUpdate`].
      pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
@@ -2502,7 +2511,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -339,15 +394,16 @@
+@@ -339,15 +396,16 @@
          } = EphemeralEvents::from_sync(room.own_user_id(), original_ephemeral);
  
          // Room.
@@ -2528,7 +2537,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
              // Broadcast the read receipts, regardless of their user ids. These
              // will be later handled by other components, like the timeline.
-@@ -355,10 +411,14 @@
+@@ -355,10 +413,14 @@
                  room.update_sender()
                      .send(RoomEventCacheUpdate::AddReadReceiptEvent { event }, None);
              }
@@ -2544,7 +2553,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -380,7 +440,15 @@
+@@ -380,7 +442,15 @@
                  .await?
              };
  
@@ -2561,7 +2570,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
                  // Update the thread summary if and only if there are new
                  // events.
                  let has_new_timeline_events = timeline.events.is_empty().not();
-@@ -392,7 +460,15 @@
+@@ -392,7 +462,15 @@
                  }
  
                  let thread = self.thread(thread_id).await?;
@@ -2578,7 +2587,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                  if has_new_timeline_events {
                      let new_thread_summary = thread.update_thread_summary().await?;
-@@ -441,7 +517,7 @@
+@@ -441,7 +519,7 @@
  
      /// Update all the event caches with a [`LeftRoomUpdate`].
      pub(super) async fn handle_left_room_update(&self, updates: LeftRoomUpdate) -> Result<()> {
@@ -2587,7 +2596,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -460,12 +536,13 @@
+@@ -460,12 +538,13 @@
          } = updates;
  
          // Room.
@@ -2603,7 +2612,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -487,9 +564,21 @@
+@@ -487,9 +566,21 @@
                  .await?
              };
  
@@ -3191,7 +3200,7 @@ diff -ruN a/src/event_cache/caches/room/pagination.rs b/src/event_cache/caches/r
 diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/state.rs
 --- a/src/event_cache/caches/room/state.rs
 +++ b/src/event_cache/caches/room/state.rs
-@@ -11,8 +11,18 @@
+@@ -11,8 +11,19 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -3203,7 +3212,8 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +// go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
 +// open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
 +// away is shared with threads (`forget_gaps_right_before` in persistence.rs); and on
-+// 2026-12-26: `lies_before_a_gap`. See
++// 2026-12-26: `lies_before_a_gap`, and what the server says of a thread is kept
++// (thread_count.rs). See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
 -use std::iter::empty;
@@ -3211,7 +3221,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  
  use eyeball::SharedObservable;
  use eyeball_im::VectorDiff;
-@@ -20,8 +30,8 @@
+@@ -20,8 +31,8 @@
      RoomInfoNotableUpdateReasons, apply_redaction,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
      linked_chunk::{
@@ -3222,7 +3232,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -47,7 +57,7 @@
+@@ -47,7 +58,7 @@
              deduplicator::{DeduplicationOutcome, filter_duplicate_events},
              persistence::{
                  find_event, find_event_relations, find_event_with_relations,
@@ -3231,7 +3241,15 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              },
              states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
          },
-@@ -108,8 +118,17 @@
+@@ -58,6 +69,7 @@
+             MaybeReceiptEventContent, RoomReadReceiptEventFilter, compute_unread_counts,
+         },
+         subscriber::SubscribersHandle,
++        thread_count,
+     },
+     RFindMapOutcome, RoomEventCacheUpdateSender, sort_positions_descending,
+ };
+@@ -108,8 +120,17 @@
  
      /// A handle to the shared back-pagination queue.
      back_pagination_queue: Option<BackPaginationQueue>,
@@ -3249,7 +3267,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  impl RoomEventCacheState {
      /// Create a new state, or reload it from storage if it's been enabled.
      ///
-@@ -199,6 +218,7 @@
+@@ -199,6 +220,7 @@
              waited_for_initial_prev_token: false,
              subscribers_handle: Default::default(),
              back_pagination_queue,
@@ -3257,7 +3275,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          })
      }
  
-@@ -248,6 +268,44 @@
+@@ -248,6 +270,44 @@
              .await
      }
  
@@ -3302,7 +3320,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      //// Find a single event in this room, starting from the most recent event.
      /// The `predicate` receives the current event as its single argument.
      ///
-@@ -362,6 +420,7 @@
+@@ -362,6 +422,7 @@
                  // store.
                  self.room_linked_chunk_mut().reset();
                  self.propagate_changes().await?;
@@ -3310,7 +3328,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  
                  // Reset the pagination state too: pretend we never waited for
                  // the initial prev-batch token, and indicate that we're not at
-@@ -575,6 +634,147 @@
+@@ -575,6 +636,147 @@
          .await
      }
  
@@ -3458,7 +3476,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      /// Handle the result of a sync.
      ///
      /// It may send room event cache updates to the given sender, if it
-@@ -582,12 +782,45 @@
+@@ -582,12 +784,45 @@
      ///
      /// Returns `true` for the first part of the tuple if a new gap
      /// (previous-batch token) has been inserted, `false` otherwise.
@@ -3505,7 +3523,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let mut prev_batch_token = timeline.prev_batch.take();
  
          let DeduplicationOutcome {
-@@ -623,6 +856,9 @@
+@@ -623,6 +858,9 @@
          }
  
          if all_duplicates {
@@ -3515,14 +3533,14 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              // No new events and no gap (per the previous check), thus no need
              // to change the room state. We're done!
              //
-@@ -632,9 +868,34 @@
+@@ -632,9 +870,34 @@
              // Post-process the ephemeral events.
              self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
  
 -            return Ok((false, Vec::new()));
 +            return Ok((false, false, false, Vec::new()));
-+        }
-+
+         }
+ 
 +        // (smaltino) A limited answer that goes on from what the cache holds has
 +        // no hole before it: no gap, and nothing to let go of.
 +        let goes_on = if timeline.limited && prev_batch_token.is_some() && !from_send_queue {
@@ -3536,8 +3554,8 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +                "a limited answer that goes on from what the cache holds (smaltino)"
 +            );
 +            prev_batch_token = None;
-         }
- 
++        }
++
 +        // (smaltino) The send queue's events that go behind what the sync brings.
 +        let left_behind = if from_send_queue {
 +            Vec::new()
@@ -3551,7 +3569,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let has_new_gap = prev_batch_token.is_some();
  
          // If we've never waited for an initial previous-batch token, and we've
-@@ -654,26 +915,91 @@
+@@ -654,26 +917,91 @@
              prev_batch_token.map(|prev_token| Gap { token: prev_token }),
              &events,
          );
@@ -3651,6 +3669,42 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      }
  
      // --------------------------------------------
+@@ -703,7 +1031,15 @@
+                 // can't be decrypted.
+                 #[cfg(feature = "e2e-encryption")]
+                 redecryptor::try_decrypt_in_place(&mut bundled_thread, room.as_ref()).await;
+-                self.save_events([bundled_thread]).await?;
++                self.save_events([bundled_thread.clone()]).await?;
++                // (smaltino) The count goes off the event as it is stored.
++                thread_count::keep_from_server(
++                    &self.store,
++                    &self.state.room_id,
++                    event,
++                    &bundled_thread,
++                )
++                .await?;
+             }
+         }
+ 
+@@ -804,7 +1140,8 @@
+             return Ok(());
+         };
+ 
+-        let target_event_raw = target_event.raw();
++        let before = target_event.clone();
++        let target_event_raw = before.raw();
+ 
+         // Don't redact already redacted events.
+         if let Ok(deserialized) = target_event_raw.deserialize()
+@@ -828,6 +1165,8 @@
+             target_event.replace_raw(redacted_event.cast_unchecked());
+ 
+             self.replace_event_at(location, target_event.clone()).await?;
++            // (smaltino) One reply less in its thread.
++            thread_count::forget_redacted(&self.store, &self.state.room_id, &before).await?;
+         }
+ 
+         Ok(())
 diff -ruN a/src/event_cache/caches/room/updates.rs b/src/event_cache/caches/room/updates.rs
 --- a/src/event_cache/caches/room/updates.rs
 +++ b/src/event_cache/caches/room/updates.rs
@@ -4147,19 +4201,20 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thread/state.rs
 --- a/src/event_cache/caches/thread/state.rs
 +++ b/src/event_cache/caches/thread/state.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
 +// holds puts no gap before its events; and on 2026-12-24: a gap right before another one, or
-+// right before the thread's root, is taken away instead of paged back over. See
++// right before the thread's root, is taken away instead of paged back over; and on 2026-12-26: the
++// replies that only the server knows of are counted (thread_count.rs). See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::iter::empty;
  
-@@ -21,7 +26,8 @@
+@@ -21,7 +27,8 @@
      deserialized_responses::ThreadSummary,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard, thread::ThreadInfo},
      linked_chunk::{
@@ -4169,7 +4224,7 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -45,8 +51,8 @@
+@@ -45,8 +52,8 @@
              EventCacheError, Result,
              deduplicator::{DeduplicationOutcome, filter_duplicate_events},
              persistence::{
@@ -4180,7 +4235,15 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
              },
              states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
          },
-@@ -349,6 +355,56 @@
+@@ -56,6 +63,7 @@
+             MaybeReceiptEventContent, ThreadReadReceiptEventFilter, compute_unread_counts,
+         },
+         subscriber::SubscribersHandle,
++        thread_count,
+     },
+     ThreadEventCacheUpdateSender,
+ };
+@@ -349,6 +357,56 @@
          &mut self.state.thread_linked_chunk
      }
  
@@ -4237,7 +4300,7 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
      /// Get the `waited_for_initial_prev_token` value.
      pub fn waited_for_initial_prev_token(&self) -> bool {
          self.state.waited_for_initial_prev_token
-@@ -394,12 +450,26 @@
+@@ -394,12 +452,26 @@
          Ok((self.thread_linked_chunk_mut().updates_as_vector_diffs(), thread_summary))
      }
  
@@ -4265,6 +4328,179 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
          let prev_batch_token = &timeline.prev_batch;
  
          let DeduplicationOutcome {
+@@ -553,11 +625,17 @@
+         // field, and that field can only be present on room messages, we
+         // don't have to worry about filtering out aggregation events (like
+         // reactions/edits/etc.). Pretty neat, huh?
+-        let num_replies = self
++        let held = self
+             .store
+             .find_event_relations(&self.room_id, &self.thread_id, Some(&[RelationType::Thread]))
++            .await?;
++        // (smaltino) With those that only the server knows of (thread_count.rs).
++        let known = self
++            .store
++            .load_thread_info(&self.room_id, &self.thread_id, true)
+             .await?
+-            .len();
++            .unwrap_or_default();
++        let (num_replies, latest_from_server) = thread_count::count(&known, &held);
+ 
+         // Find the latest event ID, if and only if we consider there is at
+         // least 1 reply.
+@@ -622,7 +700,8 @@
+             None
+         };
+ 
+-        let thread_summary = ThreadSummary::new(latest_event_id, num_replies);
++        let thread_summary =
++            ThreadSummary::new(latest_event_id.or(latest_from_server), num_replies);
+ 
+         self.update_thread_info(|thread_info| {
+             thread_info.latest_event = thread_summary.latest_reply.clone();
+@@ -640,9 +719,18 @@
+     where
+         F: FnOnce(&mut ThreadInfo),
+     {
++        // (smaltino) The room's cache keeps what the server says of the thread.
++        let from_server = self
++            .store
++            .load_thread_info(&self.state.room_id, &self.state.thread_id, true)
++            .await?
++            .and_then(|kept| kept.from_server);
+         let mut thread_info = self.state.thread_info.write().await;
+ 
+-        ObservableWriteGuard::update(&mut thread_info, update);
++        ObservableWriteGuard::update(&mut thread_info, |thread_info| {
++            thread_info.from_server = from_server;
++            update(thread_info);
++        });
+ 
+         Ok(self
+             .store
+diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thread_count.rs
+--- a/src/event_cache/caches/thread_count.rs
++++ b/src/event_cache/caches/thread_count.rs
+@@ -0,0 +1,119 @@
++// Made for smaltino on 2026-12-26, under the licence of the rest of this crate (Apache-2.0). See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++
++//! How many replies a thread has, where the cache does not hold them all.
++//!
++//! The server says it with the thread's root (`m.relations`), and that is taken
++//! off the root as it is stored. So it is kept in the thread's `ThreadInfo`.
++
++use matrix_sdk_base::{
++    event_cache::{
++        Event,
++        store::{EventCacheStoreLockGuard, extract_event_relation},
++        thread::{ThreadFromServer, ThreadInfo},
++    },
++    linked_chunk::Position,
++};
++use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, events::relation::RelationType};
++
++use super::Result;
++
++/// When each of a thread's replies that are held was sent.
++fn sent_at(held: &[(Event, Option<Position>)]) -> Vec<MilliSecondsSinceUnixEpoch> {
++    held.iter().filter_map(|(reply, _)| reply.timestamp()).collect()
++}
++
++/// Keeps what the server says of the thread under `root`, an event it just
++/// gave. `latest` is the reply that came with it, if it is in `root`.
++pub(super) async fn keep_from_server(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    root: &Event,
++    latest: &Event,
++) -> Result<()> {
++    let (Some(root_id), Some(summary), Some(latest_at)) =
++        (root.event_id(), root.thread_summary(), latest.timestamp())
++    else {
++        return Ok(());
++    };
++    let said = ThreadFromServer {
++        number_of_replies: summary.num_replies,
++        latest_event: summary.latest_reply,
++        latest_at,
++    };
++    change(store, room_id, root_id, |info| {
++        let news = info.from_server.as_ref() != Some(&said);
++        info.from_server = Some(said);
++        news
++    })
++    .await
++}
++
++/// Takes a reply that is redacted off what the server said of its thread.
++/// `reply` is as it was before; called once it is stored as redacted.
++pub(super) async fn forget_redacted(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    reply: &Event,
++) -> Result<()> {
++    let Some((root_id, relation)) = extract_event_relation(reply.raw()) else { return Ok(()) };
++    if relation != RelationType::Thread.as_str() {
++        return Ok(());
++    }
++    change(store, room_id, &root_id, |info| {
++        let Some(said) = &mut info.from_server else { return false };
++        if reply.timestamp().is_none_or(|at| at > said.latest_at) {
++            return false;
++        }
++        said.number_of_replies = said.number_of_replies.saturating_sub(1);
++        if said.latest_event.as_deref() == reply.event_id() {
++            said.latest_event = None;
++        }
++        true
++    })
++    .await
++}
++
++/// Changes what is kept of a thread, where `with` says that there is news, and
++/// counts its replies again.
++async fn change(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    root_id: &EventId,
++    with: impl FnOnce(&mut ThreadInfo) -> bool,
++) -> Result<()> {
++    let mut info = store.load_thread_info(room_id, root_id, true).await?.unwrap_or_default();
++    if !with(&mut info) {
++        return Ok(());
++    }
++    let held =
++        store.find_event_relations(room_id, root_id, Some(&[RelationType::Thread])).await?;
++    info.number_of_replies = info.count_replies(&sent_at(&held));
++    let newest = held
++        .iter()
++        .filter_map(|(reply, _)| Some((reply.timestamp()?, reply.event_id()?)))
++        .max_by_key(|(at, _)| *at);
++    let said = info.from_server.as_ref();
++    info.latest_event = match newest {
++        Some((at, id)) if said.is_none_or(|said| at > said.latest_at) => Some(id.to_owned()),
++        _ => said.and_then(|said| said.latest_event.clone()),
++    }
++    .or_else(|| newest.map(|(_, id)| id.to_owned()));
++    store.update_thread_info(room_id, root_id, &info).await?;
++    Ok(())
++}
++
++/// How many replies a thread has, of which `held` are held; and the latest the
++/// server told of, where none of them is newer.
++pub(super) fn count(
++    info: &ThreadInfo,
++    held: &[(Event, Option<Position>)],
++) -> (u32, Option<ruma::OwnedEventId>) {
++    let held = sent_at(held);
++    let latest = info
++        .from_server
++        .as_ref()
++        .filter(|said| held.iter().all(|at| *at <= said.latest_at))
++        .and_then(|said| said.latest_event.clone());
++    (info.count_replies(&held), latest)
++}
 diff -ruN a/src/event_cache/persistence.rs b/src/event_cache/persistence.rs
 --- a/src/event_cache/persistence.rs
 +++ b/src/event_cache/persistence.rs

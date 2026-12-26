@@ -19,7 +19,8 @@
 // go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
 // open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
 // away is shared with threads (`forget_gaps_right_before` in persistence.rs); and on
-// 2026-12-26: `lies_before_a_gap`. See
+// 2026-12-26: `lies_before_a_gap`, and what the server says of a thread is kept
+// (thread_count.rs). See
 // vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::{collections::HashMap, iter::empty};
@@ -68,6 +69,7 @@ use super::{
             MaybeReceiptEventContent, RoomReadReceiptEventFilter, compute_unread_counts,
         },
         subscriber::SubscribersHandle,
+        thread_count,
     },
     RFindMapOutcome, RoomEventCacheUpdateSender, sort_positions_descending,
 };
@@ -1029,7 +1031,15 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
                 // can't be decrypted.
                 #[cfg(feature = "e2e-encryption")]
                 redecryptor::try_decrypt_in_place(&mut bundled_thread, room.as_ref()).await;
-                self.save_events([bundled_thread]).await?;
+                self.save_events([bundled_thread.clone()]).await?;
+                // (smaltino) The count goes off the event as it is stored.
+                thread_count::keep_from_server(
+                    &self.store,
+                    &self.state.room_id,
+                    event,
+                    &bundled_thread,
+                )
+                .await?;
             }
         }
 
@@ -1130,7 +1140,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             return Ok(());
         };
 
-        let target_event_raw = target_event.raw();
+        let before = target_event.clone();
+        let target_event_raw = before.raw();
 
         // Don't redact already redacted events.
         if let Ok(deserialized) = target_event_raw.deserialize()
@@ -1154,6 +1165,8 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
             target_event.replace_raw(redacted_event.cast_unchecked());
 
             self.replace_event_at(location, target_event.clone()).await?;
+            // (smaltino) One reply less in its thread.
+            thread_count::forget_redacted(&self.store, &self.state.room_id, &before).await?;
         }
 
         Ok(())
