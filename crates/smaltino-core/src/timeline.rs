@@ -4858,8 +4858,17 @@ impl TimelineHandle {
             .watching_since
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *since =
-            watching.then(|| since.unwrap_or_else(|| MilliSecondsSinceUnixEpoch::now().0.into()));
+        *since = watching.then(|| {
+            since.unwrap_or_else(|| {
+                // (What is there now did not come in from now on, also where this device's clock
+                // is behind the server's.)
+                let there = self.timeline().room().latest_event_timestamp();
+                let now = MilliSecondsSinceUnixEpoch::now();
+                there.map_or(now.0.into(), |there| {
+                    u64::from(now.0).max(u64::from(there.0) + 1)
+                })
+            })
+        });
     }
 
     /// Notes that the user has read the conversation up to the event with this ID and
