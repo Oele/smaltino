@@ -568,6 +568,9 @@ final class AuditScene {
         ("lock-new-code", "the row about it"),
         ("lock-new-code-again", "the row about it"),
         ("sign-out password", "the row about it"),
+        // The box for words of one's own with a forward (SendTo.swift): ForwardWordsTests
+        // touches it over its words and under them.
+        ("forward-words", "the outline about it"),
     ]
 
     /// Whether `frame` stands wholly on the screen, clear of the bars over the page (half

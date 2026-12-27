@@ -137,9 +137,9 @@ fun MessageActions(
     onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
     permalink: (suspend () -> String)?,
-    /** The rooms it can be sent on to, and the sending. */
+    /** The rooms it can be sent on to, and the sending, with what the user wrote to go before it. */
     rooms: List<RoomSummary>,
-    onForward: (List<RoomSummary>) -> Unit,
+    onForward: (List<RoomSummary>, String) -> Unit,
     /** Reports it, with the reason given, if any, and whether to ignore who wrote it as well; none where that cannot be done. */
     onReport: ((String?, Boolean) -> Unit)?,
     /** Opens the thread under the message; none where that cannot be done. */
@@ -257,8 +257,8 @@ fun MessageActions(
 
     if (forwarding) {
         // To one conversation or several, as on the web (SendTo.kt).
-        ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
-            onForward(to)
+        ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to, words ->
+            onForward(to, words)
             onDismiss()
         }, onDismiss = onDismiss)
         return

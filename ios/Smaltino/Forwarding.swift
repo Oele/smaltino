@@ -62,9 +62,9 @@ struct ChosenBar: View {
         .transition(.bar(.bottom), taking: Motion.medium)
         .sheet(isPresented: $picking) {
             NavigationStack {
-                ChooseRooms(session: session, rooms: work.elsewhere, way: .forward) { rooms in
+                ChooseRooms(session: session, rooms: work.elsewhere, way: .forward) { rooms, words in
                     picking = false
-                    work.forwardChosen(to: rooms)
+                    work.forwardChosen(to: rooms, after: words)
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

@@ -154,13 +154,14 @@ final class MessageWork {
     }
 
     /// Sends messages on to other conversations (or one file of a message: `filesOf`), in the
-    /// order they were said, to each as one written there goes (SendTo.swift). To one, it says
+    /// order they were said, to each as one written there goes (SendTo.swift), after `words` of
+    /// the user's own where those say something. To one, it says
     /// so: as one message that was sent on, or (`together`) as so many that were chosen, and
     /// before that, where it takes a while, that it is on its way (a file is fetched first, and
     /// goes up again); to several, or where it did not go, how it went in each (`sending`).
     /// `summed`: so to one as well, where the words said for a moment would be out of sight
     /// (over a picture that is looked at).
-    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false, summed: Bool = false) {
+    func forward(_ ids: Set<String>, to rooms: [RoomSummary], after words: String, together: Bool = false, summed: Bool = false) {
         guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
         let ordered = conversation.items.compactMap(\.message).enumerated()
@@ -173,7 +174,7 @@ final class MessageWork {
                 return try await session.client.sendAgain(roomId: room.id, waiting: was.waiting)
             }
             let again = await self?.conversation?.asking {
-                try await $0.forwardToRooms(ids: ordered, roomIds: [room.id], listener: SentToHeard { _ in })
+                try await $0.forwardToRooms(ids: ordered, roomIds: [room.id], words: words, listener: SentToHeard { _ in })
             }
             return again?.first ?? was
         }
@@ -186,7 +187,7 @@ final class MessageWork {
         Task {
             defer { long?.cancel() }
             let all = await conversation.asking { open in
-                try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), listener: run.listener)
+                try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), words: words, listener: run.listener)
             }
             all?.forEach(run.heard)
             // (Why it could not be sent at all was said in the toast.)
@@ -201,11 +202,11 @@ final class MessageWork {
         }
     }
 
-    /// Sends the chosen messages on, and ends the choosing.
-    func forwardChosen(to rooms: [RoomSummary]) {
+    /// Sends the chosen messages on, after `words`, and ends the choosing.
+    func forwardChosen(to rooms: [RoomSummary], after words: String) {
         let ids = chosen ?? []
         chosen = nil
-        forward(ids, to: rooms, together: true)
+        forward(ids, to: rooms, after: words, together: true)
     }
 
     // MARK: One message

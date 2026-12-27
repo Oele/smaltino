@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -62,10 +64,12 @@ import net.oele.smaltino.t
 // (SendTo.swift): the conversations the user is in, sought by name, each ticked or not; how
 // many on the button that sends ("Send to 3 conversations"), which is the confirmation; then
 // how it went in each, as it comes: sent, or not and why, with "Try again". A touch on one
-// that has it opens it. The core sends to each as a message written there goes, and one that
-// fails holds up none of the others (`several.rs`). What another app shared, to one
-// conversation alone, is not sent at once: that conversation opens with it laid ready in its
-// box ("Open in conversation"), as before several could be chosen ([Sharing.laid]).
+// that has it opens it. What is forwarded may have words of the user's own before it, as a
+// message of their own, written under the list. The core sends to each as a message written
+// there goes, and one that fails holds up none of the others (`several.rs`). What another app
+// shared, to one conversation alone, is not sent at once: that conversation opens with it laid
+// ready in its box ("Open in conversation"), as before several could be chosen
+// ([Sharing.laid]).
 
 /** The conversations something can be sent to: those the user is in, not spaces, and not [here]. */
 fun destinations(rooms: List<RoomSummary>, here: String? = null): List<RoomSummary> =
@@ -93,20 +97,23 @@ private fun sendWords(way: SendingWay, count: Int): String = when (way) {
 
 /**
  * The conversations to send to, several at once, in a dialog: sought by name, each ticked by
- * a touch on its row; the button at the foot says how many and sends. [onChosen] is called
- * with those chosen, in the list's order.
+ * a touch on its row; the button at the foot says how many and sends. Where something is
+ * forwarded, a box above it for words of the user's own to go before it, in sight however long
+ * the list is. [onChosen] is called with those chosen, in the list's order, and those words as
+ * they were written.
  */
 @Composable
 fun ChooseRooms(
     client: Client,
     rooms: List<RoomSummary>,
     way: SendingWay,
-    onChosen: (List<RoomSummary>) -> Unit,
+    onChosen: (List<RoomSummary>, String) -> Unit,
     onDismiss: () -> Unit,
     files: Int = 0,
 ) {
     var sought by remember { mutableStateOf("") }
     var chosen by remember { mutableStateOf(emptySet<String>()) }
+    var words by remember { mutableStateOf("") }
     val wanted = sought.trim()
     val shown = if (wanted.isEmpty()) rooms else rooms.filter { nameOf(it).contains(wanted, ignoreCase = true) }
     // (One that went meanwhile is no longer among those chosen.)
@@ -125,7 +132,8 @@ fun ChooseRooms(
                 SearchField(sought, { sought = it }, t("Search conversations"), "rooms-search", Modifier.fillMaxWidth(), size = SearchSize.Compact)
                 Spacer(Modifier.height(Space.s))
                 if (shown.isEmpty()) EmptyState(t("No conversation has that name."))
-                LazyColumn(Modifier.semantics { contentDescription = listed }) {
+                // (The list gives way to the box under it, not the other way round.)
+                LazyColumn(Modifier.weight(1f, fill = false).semantics { contentDescription = listed }) {
                     items(shown, key = { it.id }) { room ->
                         val name = nameOf(room)
                         ListRow(
@@ -137,10 +145,22 @@ fun ChooseRooms(
                         )
                     }
                 }
+                if (way == SendingWay.FORWARD) {
+                    Spacer(Modifier.height(Space.s))
+                    TextInput(
+                        words,
+                        { words = it },
+                        Modifier.fillMaxWidth().testTag("forward-words"),
+                        label = t("Add a message (optional)"),
+                        kind = FieldKind.Lines(4),
+                        // (As in a conversation's box.)
+                        keyboard = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onChosen(picked) }, enabled = picked.isNotEmpty(), modifier = Modifier.testTag("send-to")) {
+            TextButton(onClick = { onChosen(picked, words) }, enabled = picked.isNotEmpty(), modifier = Modifier.testTag("send-to")) {
                 Text(sendWords(way, picked.size))
             }
         },
@@ -430,7 +450,7 @@ fun ShareToRooms(client: Client, shared: Shared?, shortcuts: ShareShortcuts, onO
             destinations(rooms.orEmpty()),
             SendingWay.SHARE,
             files = shared.files.size,
-            onChosen = { to ->
+            onChosen = { to, _ ->
                 val one = to.singleOrNull()
                 if (one != null) {
                     open(one.id)

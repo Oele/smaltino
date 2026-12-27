@@ -56,6 +56,12 @@ impl Known {
         self.0.insert(url, (preview, now));
     }
 
+    /// The preview the homeserver gave of `url`, where it was asked and gave one: for a message
+    /// that is sent on (`bundled.rs`), for which it is asked nothing.
+    pub(crate) fn given(&self, url: &str) -> Option<LinkPreview> {
+        self.0.get(url)?.0.clone()
+    }
+
     fn forget(&mut self, url: &str) {
         self.0.remove(url);
     }
@@ -292,7 +298,7 @@ pub(crate) fn links_of(html: &str) -> Vec<MessageLink> {
 
 /// The link a message's preview is of: the first one it shows, formatted (`html`) or not; none
 /// that is hidden (for one that the reader has opened, an app gives that link alone).
-fn previewed_link(text: &str, html: Option<&str>) -> Option<String> {
+pub(crate) fn previewed_link(text: &str, html: Option<&str>) -> Option<String> {
     match html {
         Some(html) => first_shown_link(html),
         None => first_link(text),

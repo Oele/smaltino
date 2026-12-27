@@ -70,6 +70,8 @@ final class ShareTests: AppTest {
             keepTree("\(picture)-no-choice", of: app)
         }
         XCTAssertTrue(choosing.exists, "the conversations to share to")
+        // (The box for words of one's own is a forward's: what is shared has its own.)
+        XCTAssertFalse(element("forward-words").exists, "no box here")
         // (Where a conversation was open, the list slides back in a moment after.)
         if !element("composer").waitForNonExistence(timeout: 10) { shot("\(picture)-still-in-a-conversation") }
         XCTAssertFalse(element("composer").exists, "a conversation, still open with something shared waiting")

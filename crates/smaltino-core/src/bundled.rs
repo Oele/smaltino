@@ -15,6 +15,10 @@
 //! really holds (in its words, and where it is formatted, among the links it shows), the
 //! card names the host that link leads to whatever the preview says (`LinkPreview::host`),
 //! and it opens that link, never an address the preview gives.
+//!
+//! A message that is sent on takes its card with it ([`sent_on`]): the one its sender sent
+//! along, or the one this device had of its link already; no server is asked about a link for
+//! that.
 
 use std::{collections::HashMap, io::Cursor, sync::Arc, time::Duration};
 
@@ -34,11 +38,11 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::{eyeball_im::Vector, timeline::EventTimelineItem};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     EventBody, LinkPreview,
-    previews::{first_link, links_in, read_with, said, shown_links},
+    previews::{first_link, links_in, previewed_link, read_with, said, shown_links},
 };
 
 /// The proposal's name for the previews of a message.
@@ -207,6 +211,54 @@ pub(crate) fn of_content(content: &Value, text: &str, html: Option<&str>) -> Bun
     BundledPreview::Refused
 }
 
+/// What a message that is sent on to another room says there of the card of its link
+/// (`forwarding.rs`): what its sender's app said of it in `content`; and where that says nothing,
+/// or only wants a card, the one this device has of that link already (`known`), so that it is
+/// seen in an encrypted room too. `text` are the message's words and `html` its formatting, as
+/// shown: of a link that is hidden no card is added.
+pub(crate) fn sent_on(
+    content: &Value,
+    text: &str,
+    html: Option<&str>,
+    known: &dyn Fn(&str) -> Option<LinkPreview>,
+) -> BundledPreview {
+    let had = |url: &str| known(url).map(|preview| BundledPreview::Given { preview });
+    match of_content(content, text, html) {
+        // Only cards of links it does not hold, which nobody was shown: nothing is said of any.
+        BundledPreview::Refused if listed(content).is_some_and(|list| !list.is_empty()) => {
+            BundledPreview::Absent
+        }
+        BundledPreview::Absent => previewed_link(text, html)
+            .and_then(|url| had(&url))
+            .unwrap_or(BundledPreview::Absent),
+        BundledPreview::AskFor { url } => had(&url).unwrap_or(BundledPreview::AskFor { url }),
+        said => said,
+    }
+}
+
+/// What goes into a message beside its content in `room` for the `card` it takes along
+/// ([`sent_on`]), under both names; nothing where it says nothing of one. `text` are its words.
+/// The card's picture is put up anew, as it is for a message written there. Of a link that only
+/// its formatting has, nothing is said: readers take a card only of a link among the words
+/// ([`matched`]), and would show none.
+pub(crate) async fn taken_along(
+    room: &Room,
+    text: &str,
+    card: &BundledPreview,
+) -> Option<Map<String, Value>> {
+    let written =
+        |url: &str| links_in(text).find_map(|(as_is, link)| (link == url).then_some(as_is));
+    let entries = match card {
+        BundledPreview::Absent => return None,
+        BundledPreview::Refused => Vec::new(),
+        BundledPreview::AskFor { url } => vec![json!({ MATCHED: written(url)? })],
+        BundledPreview::Given { preview } => {
+            vec![entry(room, written(&preview.url)?, preview).await]
+        }
+    };
+    Some(under_both_names(entries))
+}
+
 /// What an edit makes of a message, where `content` is an edit's; else `content` itself.
 fn new_content(content: &Value) -> &Value {
     content
@@ -297,13 +349,7 @@ pub(crate) async fn sent_along(
     before: Option<&Value>,
     edit: bool,
 ) -> Option<Map<String, Value>> {
-    let entries = entries(room, text, choice, before).await?;
-    let mut lists = Map::new();
-    lists.insert(
-        BEEPER.to_owned(),
-        Value::Array(entries.iter().map(beeper).collect()),
-    );
-    lists.insert(STABLE.to_owned(), Value::Array(entries));
+    let lists = under_both_names(entries(room, text, choice, before).await?);
     if !edit {
         return Some(lists);
     }
@@ -311,6 +357,17 @@ pub(crate) async fn sent_along(
     let mut extra = lists.clone();
     extra.insert("m.new_content".to_owned(), Value::Object(lists));
     Some(extra)
+}
+
+/// A message's previews, given in the proposal's names, as they go into its content.
+fn under_both_names(entries: Vec<Value>) -> Map<String, Value> {
+    let mut lists = Map::new();
+    lists.insert(
+        BEEPER.to_owned(),
+        Value::Array(entries.iter().map(beeper).collect()),
+    );
+    lists.insert(STABLE.to_owned(), Value::Array(entries));
+    lists
 }
 
 /// The previews for [`sent_along`], in the proposal's names.
@@ -472,7 +529,8 @@ pub(crate) fn sniffed(bytes: &[u8]) -> Option<mime::Mime> {
 mod tests {
     use serde_json::json;
 
-    use super::{BundledPreview, beeper, of_content, sniffed, stable};
+    use super::{BundledPreview, beeper, of_content, sent_on, sniffed, stable};
+    use crate::LinkPreview;
 
     fn given(content: &serde_json::Value, text: &str, html: Option<&str>) -> BundledPreview {
         of_content(content, text, html)
@@ -595,6 +653,56 @@ mod tests {
             "m.new_content": { "m.url_previews": [] },
         });
         assert_eq!(given(&edit, text, None), BundledPreview::Refused);
+    }
+
+    /// What a message that is sent on says of the card of its link: what its sender said, and
+    /// where that is nothing, or only that one is wanted, what this device had of it already.
+    #[test]
+    fn a_message_sent_on_takes_its_card_along() {
+        let page = "https://glass.example.org/glaze";
+        let had = LinkPreview {
+            url: page.into(),
+            title: Some("Had".into()),
+            description: None,
+            site: None,
+            host: "glass.example.org".into(),
+            image: None,
+        };
+        let known = |url: &str| (url == page).then(|| had.clone());
+        let nothing = |_: &str| None;
+        let on = |content, html| sent_on(&content, page, html, &known);
+        let given = BundledPreview::Given {
+            preview: had.clone(),
+        };
+        assert_eq!(on(json!({}), None), given);
+        assert_eq!(
+            sent_on(&json!({}), page, None, &nothing),
+            BundledPreview::Absent
+        );
+        // As its sender sent it, whatever this device has.
+        let sent =
+            json!({ "m.url_previews": [{ "matrix:matched_url": page, "og:title": "Sent" }] });
+        assert!(matches!(
+            on(sent, None),
+            BundledPreview::Given { preview } if preview.title.as_deref() == Some("Sent")
+        ));
+        // None wanted; one wanted, and not sent along.
+        assert_eq!(
+            on(json!({ "m.url_previews": [] }), None),
+            BundledPreview::Refused
+        );
+        let asked = json!({ "com.beeper.linkpreviews": [{ "matched_url": page }] });
+        assert_eq!(on(asked.clone(), None), given);
+        assert_eq!(
+            sent_on(&asked, page, None, &nothing),
+            BundledPreview::AskFor { url: page.into() }
+        );
+        // Of a link it does not hold: that goes no further, and no other takes its place.
+        let false_one = json!({ "m.url_previews": [{ "matrix:matched_url": "https://bank.example.org", "og:title": "Your bank" }] });
+        assert_eq!(on(false_one, None), BundledPreview::Absent);
+        // A card would tell what is hidden.
+        let hidden = format!("<span data-mx-spoiler>{page}</span>");
+        assert_eq!(on(json!({}), Some(&hidden)), BundledPreview::Absent);
     }
 
     /// A picture sent encrypted is shown through a handle of the kind an attachment has.
