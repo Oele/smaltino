@@ -419,12 +419,17 @@ impl Gateway {
                 aps.insert("thread-id".into(), json!(room));
                 told.insert("room_id".into(), json!(room));
             }
-            // And whose it is, where the app tagged the pusher with its account.
-            if let Some(account) = device.account() {
-                told.insert("account".into(), json!(account));
-            }
-        } else if unread.is_none() {
+        } else if unread.is_some() {
+            // Read on another device: iOS wakes the app for it, out of sight, to take away
+            // what it said of messages read since. (An app from before December 2026 does
+            // not ask to be woken: it gets the number alone.)
+            aps.insert("content-available".into(), json!(1));
+        } else {
             return Ok(true);
+        }
+        // And whose it is, where the app tagged the pusher with its account.
+        if let Some(account) = device.account() {
+            told.insert("account".into(), json!(account));
         }
         told.insert("aps".into(), Value::Object(aps));
         // At once, unless it is only a number, or "low" was said of it.

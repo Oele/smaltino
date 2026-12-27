@@ -40,6 +40,7 @@ case "$command" in
             exit 1
         fi ;;
     *'xcodebuild test-without-building '*)
+        grep -oE 'SmaltinoUITests/[A-Za-z]+' <<< "$command" > "plan/$server.only" || true
         case "$command" in *' -retry-tests-on-failure -test-iterations 2 '*) touch "plan/$server.retried-tests";; esac
         cat "$step/$server.log"
         passed=$(cat "$step/$server.count" 2>/dev/null || echo 1)
@@ -80,13 +81,17 @@ chmod +x "$bin"/{date,git,ssh,scp,rsync}
 printf '#!/bin/sh\n[ "$1" != url ] || echo http://localhost:8110\n' > scripts/lab.sh
 chmod +x scripts/lab.sh
 printf 'timing_note() { :; }\n' > scripts/timing.sh
+touch Cargo.lock
 printf '#!/bin/sh\necho 1401\n' > scripts/mobile-build-number.sh
-printf '#!/bin/sh\necho stopped\n' > scripts/lab-oauth.sh
-chmod +x scripts/mobile-build-number.sh scripts/lab-oauth.sh
+for service in oauth mas; do printf '#!/bin/sh\necho stopped\n' > scripts/lab-$service.sh; done
+chmod +x scripts/mobile-build-number.sh scripts/lab-{oauth,mas}.sh
 printf 'import sys\nprint("127.0.0.1:45000", flush=True)\nsys.stdin.read()\n' > scripts/lab-proxy.py
 package=ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 mkdir -p "$(dirname "$package")"
 touch "$package"
+mkdir -p ios/SmaltinoUITests
+printf 'final class AbcTests: AppTest {\n}\n\nclass RoomTest: AppTest {\n}\n' > ios/SmaltinoUITests/Abc.swift
+printf 'final class KilnTests: RoomTest {\n}\n\nfinal class WheelTests: RoomTest {\n}\n' > ios/SmaltinoUITests/Kiln.swift
 out=.lab/ios-nightly
 day=$out/2026-12-05
 mkdir -p .lab/ios "$out" plan/{first,retry}
@@ -120,6 +125,21 @@ run
 cmp plan/first/asaroton.log "$day-asaroton.log"
 cmp plan/first/synapse.log "$day-synapse.log"
 cmp "$day-asaroton.log" .lab/ios/test-asaroton.log
+grep -Fq ': clean' "$out/latest.txt"
+
+# Synapse takes every other class a night, and the rest the night after; Asaroton all.
+only() { sed 's#.*/##' "plan/$1.only" | paste -sd' '; }
+run SMALTINO_IOS_SYNAPSE_HALF=1
+[ "$(only asaroton)" = "" ]
+[ "$(only synapse)" = "AbcTests WheelTests" ]
+grep -Fxq '  (synapse: half 1 of the classes, the rest tomorrow)' "$day.txt"
+run SMALTINO_IOS_SYNAPSE_HALF=0
+[ "$(only synapse)" = "KilnTests" ]
+run SMALTINO_IOS_SYNAPSE_HALF=whole
+[ "$(only synapse)" = "" ]
+[ "$(grep -c 'synapse: half' "$day.txt")" = 0 ]
+run
+[ -n "$(only synapse)" ]
 grep -Fq ': clean' "$out/latest.txt"
 
 # A failed test run's bundle becomes readable, then acquires its finish time.

@@ -536,6 +536,51 @@ class NotifyTest : AppTest() {
     }
 
     /**
+     * Read on another device while the app is out of sight and at rest: the homeserver's push
+     * for that names no event, only how much is unread. The notification goes, and the app goes
+     * to rest again at once: it does not stay awake as long as it may for an event that will
+     * never be announced.
+     */
+    @Test
+    fun aPushOfOnlyHowMuchIsUnreadTakesAwayWhatWasReadElsewhere() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pams = tokenOf("pam$run", "pam-secret-1")
+        val oles = tokenOf("ole$run", "ole-secret-1")
+        val room = JSONObject(
+            send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln").put("invite", JSONArray().put(ole)), pams),
+        ).getString("room_id")
+        val inRoom = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
+        send("POST", "$inRoom/join", JSONObject(), oles)
+        fun push(notification: JSONObject) =
+            UnifiedPushing.messageArrived(context, JSONObject().put("notification", notification).toString().toByteArray())
+        signIn("ole$run", "ole-secret-1")
+        waitFor("the Kiln in the list", hasText("Kiln"))
+        Resting.after = 1_000
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        waitUntil("syncing at rest") { resting() }
+
+        val said = JSONObject().put("msgtype", "m.text").put("body", "the kiln is hot")
+        val event = JSONObject(send("PUT", "$inRoom/send/m.room.message/hot$run", said, pams)).getString("event_id")
+        push(JSONObject().put("event_id", event).put("room_id", room).put("counts", JSONObject().put("unread", 1)))
+        waitUntil("the message announced") { holds("Kiln", "pam$run", "the kiln is hot") }
+        waitUntil("at rest once more") { resting() }
+
+        // Read on another device, of which the app at rest hears nothing by itself.
+        send("POST", "$inRoom/receipt/m.read/${URLEncoder.encode(event, "UTF-8")}", JSONObject(), oles)
+        goOnFor(2_000)
+        assertTrue("still announced, at rest", holds("Kiln", "pam$run", "the kiln is hot"))
+        val pushed = android.os.SystemClock.elapsedRealtime()
+        push(JSONObject().put("counts", JSONObject().put("unread", 0)))
+        waitUntil("syncing for it") { !resting() }
+        waitUntil("its notification gone") { of(room) == null }
+        waitUntil("at rest after it") { resting() }
+        val awake = android.os.SystemClock.elapsedRealtime() - pushed
+        assertTrue("awake for $awake ms, as long as for an event that never comes", awake < 18_000)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
+    /**
      * What a launcher that shows a number puts on the app's icon: the numbers of the app's
      * notifications added up, each counting at least one, without the summary of a group,
      * what goes on a channel without a badge, or a notification that says nothing (as

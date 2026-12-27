@@ -956,6 +956,7 @@ final class Account {
         OpenRoom.forget(userId)
         Emojis.forget(userId)
         AccountsHere.removed(userId)
+        Push.shared.countWithout()
         names[userId] = nil
         UserDefaults.standard.set(names, forKey: Self.namesKey)
         clients[userId] = nil

@@ -569,12 +569,19 @@ struct FoldedNotices<Notices: View>: ViewModifier {
 private struct UnreadOnIcon: ViewModifier {
     let session: Session
 
-    private var unread: Int {
-        session.rooms.filter { $0.membership == .invited || $0.unreadNotifications > 0 || $0.markedUnread }.count
+    /// With whose it is: another account on screen may have as many.
+    private struct News: Equatable {
+        let of: String
+        let count: Int
+    }
+
+    private var news: News {
+        News(of: session.userId,
+             count: session.rooms.filter { $0.membership == .invited || $0.unreadNotifications > 0 || $0.markedUnread }.count)
     }
 
     func body(content: Content) -> some View {
-        content.onChange(of: unread, initial: true) { _, unread in Push.shared.count(unread) }
+        content.onChange(of: news, initial: true) { _, news in Push.shared.count(news.count, of: news.of) }
     }
 }
 
