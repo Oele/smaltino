@@ -16638,10 +16638,10 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
     // (`append` false, as Synapse does), and the soak runs this test in three strands at once.
     let pushkey = format!("piens-phone-{run}");
     // Asked twice, there is still one. The second time with a tag for the account, as an
-    // app that is woken for several accounts through one key gives it (iOS): it goes into
-    // the pusher's data, in the place of none.
+    // app that is woken for several accounts through one key gives it (iOS), and with there
+    // being several: both go into the pusher's data, in the place of none.
     let tag = "5e0b9a7c41d2";
-    for account in [None, Some(tag)] {
+    for (account, several) in [(None, false), (Some(tag), true)] {
         pien.set_pusher(
             &gateway,
             "net.oele.smaltino",
@@ -16649,6 +16649,7 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
             "Pien's phone",
             "nl",
             account,
+            several,
         )
         .await
         .unwrap();
@@ -16661,6 +16662,7 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
     assert_eq!(kept[0]["app_display_name"], "Smaltino", "{kept:?}");
     assert_eq!(kept[0]["kind"], "http");
     assert_eq!(kept[0]["data"]["account"], tag, "{kept:?}");
+    assert_eq!(kept[0]["data"]["several"], true, "{kept:?}");
     // What the settings ask, to say whether push works: this key yes, another not.
     assert!(
         pien.has_pusher("net.oele.smaltino", &pushkey)

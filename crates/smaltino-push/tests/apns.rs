@@ -310,6 +310,45 @@ async fn the_tag_of_the_account_goes_along_where_the_pusher_has_one() {
     );
 }
 
+/// iOS puts a push's number on the icon itself, and at nothing takes away all of the app's
+/// notifications: those of the device's other accounts too, which were not read.
+#[tokio::test]
+async fn one_of_several_accounts_does_not_say_the_number_on_the_icon() {
+    let (gateway, apple) = started().await;
+    let mut phone = device("a1b2c3");
+    phone["data"]["account"] = json!("3f9a0c2e");
+    for (several, payload) in [
+        (
+            json!(true),
+            json!({ "aps": { "content-available": 1 }, "unread": 0, "account": "3f9a0c2e" }),
+        ),
+        // Anything else there is not that word.
+        (
+            json!("yes"),
+            json!({ "aps": { "badge": 0, "content-available": 1 }, "account": "3f9a0c2e" }),
+        ),
+    ] {
+        phone["data"]["several"] = several;
+        notify(
+            &gateway,
+            json!({ "counts": { "unread": 0 }, "devices": [phone] }),
+        )
+        .await;
+        let taken = apple.lock().unwrap().taken.pop().expect("a push");
+        assert_eq!(taken.payload, payload);
+    }
+    // Something new: the extension adds the number up before iOS sees it.
+    phone["data"]["several"] = json!(true);
+    notify(
+        &gateway,
+        json!({ "event_id": "$event", "room_id": "!room:example.org", "counts": { "unread": 2 }, "devices": [phone] }),
+    )
+    .await;
+    let taken = apple.lock().unwrap().taken.pop().expect("a push");
+    assert_eq!(taken.payload["aps"]["badge"], 2);
+    assert_eq!(taken.payload.get("unread"), None);
+}
+
 #[tokio::test]
 async fn no_sound_where_the_rules_say_none_and_no_hurry_where_low_is_said() {
     let (gateway, apple) = started().await;

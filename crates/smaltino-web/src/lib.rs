@@ -1994,6 +1994,7 @@ impl Client {
                 &device_name,
                 &language,
                 account.as_deref(),
+                false,
             )
             .await
             .map_err(js_error)

@@ -118,6 +118,10 @@ enum AccountsHere {
         more.union(kept.stringArray(forKey: orderKey) ?? []).reduce(0) { $0 + kept.integer(forKey: newsKey($1)) }
     }
 
+    /// Whether there are several accounts here: the number on the app's icon is then no single
+    /// homeserver's to say. (By the order kept, as `onIcon`.)
+    static var several: Bool { (kept.stringArray(forKey: orderKey) ?? []).count > 1 }
+
     /// The tag of an account on this device, which its pusher is made with (`Push.tell`):
     /// the homeserver passes it to the gateway with every push for the account, and the
     /// gateway passes it on to Apple beside the room and the event (`account`, see

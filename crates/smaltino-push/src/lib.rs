@@ -184,6 +184,11 @@ struct DeviceData {
     /// made with something else there is passed on without it (`Device::account`).
     #[serde(default)]
     account: Value,
+    /// Whether the device is woken for several accounts, of which this is one (`true`): how
+    /// much is unread is then for the app to add up (`Device::among_several`). Read leniently
+    /// too.
+    #[serde(default)]
+    several: Value,
 }
 
 /// The longest tag of an account that is passed on (the apps' are 32 characters): it goes
@@ -215,6 +220,12 @@ impl Device {
             .account
             .as_str()
             .filter(|tag| !tag.is_empty() && tag.len() <= ACCOUNT_TAG_AT_MOST)
+    }
+
+    /// Whether the device is woken for other accounts too: a homeserver's number is then not
+    /// the one for the app's icon.
+    fn among_several(&self) -> bool {
+        self.data.several == Value::Bool(true)
     }
 }
 
@@ -399,12 +410,19 @@ impl Gateway {
             .and_then(|counts| counts.unread);
         let mut aps = serde_json::Map::new();
         let mut told = serde_json::Map::new();
-        // How much is unread, on the app's icon: also when that is all there is to say, as
-        // when the user read on another device.
-        if let Some(unread) = unread {
-            aps.insert("badge".into(), json!(unread));
-        }
         let announced = notification.event_id.is_some();
+        // How much is unread, on the app's icon: also when that is all there is to say, as
+        // when the user read on another device. iOS itself puts it there, and at nothing takes
+        // away every notification of the app, those of its other accounts too: with several,
+        // the app is told the number and does both. (Where there is something new its extension
+        // adds up the number before iOS sees it.)
+        if let Some(unread) = unread {
+            if announced || !device.among_several() {
+                aps.insert("badge".into(), json!(unread));
+            } else {
+                told.insert("unread".into(), json!(unread));
+            }
+        }
         if let Some(event) = &notification.event_id {
             // That there is something new, in words the app brings along; which event in
             // which room, for the app to open, and to rewrite the notification with.

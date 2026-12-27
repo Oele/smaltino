@@ -507,6 +507,14 @@ final class AccountsTests: AppTest {
             let (one, other) = (try await self.pushTag(of: ada), try await self.pushTag(of: bea))
             return one != nil && other != nil && one != other
         }
+        // Each says that it is not alone here, Ada's too, which was when she signed in: iOS is
+        // not to put one's number on the icon, and at nothing take the other's notifications.
+        try await eventually("both say there are several") {
+            for someone in [ada, bea] {
+                guard (try await someone.pushers().first?["data"] as? [String: Any])?["several"] as? Bool == true else { return false }
+            }
+            return true
+        }
         switchAccount(to: ada.userId, until: adaRow)
 
         // One message for each, out of sight: two on the icon.

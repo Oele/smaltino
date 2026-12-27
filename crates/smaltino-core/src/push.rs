@@ -23,6 +23,12 @@ impl App {
     /// passes to the gateway with every notification (`devices[].data.account`), and the
     /// gateway on to the device beside the room and the event. A tag of the app's own, never
     /// the Matrix ID: the gateway is not to learn whose the device is.
+    ///
+    /// `among_several`: this account is one of several that the device is woken for through
+    /// that key. A homeserver counts what is unread for its own account alone, and iOS puts
+    /// the number that comes in a push on the app's icon by itself; the gateway then gives
+    /// it to the app instead (`devices[].data.several`), which knows of them all.
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_pusher(
         &self,
         gateway: &str,
@@ -31,11 +37,15 @@ impl App {
         device_name: &str,
         language: &str,
         account: Option<&str>,
+        among_several: bool,
     ) -> Result<()> {
         let mut data = HttpPusherData::new(gateway.to_owned());
         data.format = Some(PushFormat::EventIdOnly);
         if let Some(account) = account {
             data.data.insert("account".to_owned(), account.into());
+        }
+        if among_several {
+            data.data.insert("several".to_owned(), true.into());
         }
         let pusher = PusherInit {
             ids: PusherIds::new(pushkey.to_owned(), app_id.to_owned()),
