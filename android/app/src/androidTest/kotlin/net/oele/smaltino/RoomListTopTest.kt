@@ -127,6 +127,7 @@ class RoomListTopTest : AppTest() {
         app.onNodeWithTag("rooms-search").performTextReplacement("Shelf 3")
         waitUntil("the one of that name to send to") { whole(rows and hasText("Shelf 3")) && app.onAllNodes(rows).fetchSemanticsNodes().size == 1 }
         app.onNodeWithTag("rooms-search").performTextReplacement("")
-        waitUntil("the newest of all to send to, in sight") { whole(rows and hasText("Shelf 18")) }
+        // (The conversation that the message is in is not among those to send it on to.)
+        waitUntil("the newest of all to send to, in sight") { whole(rows and hasText("Shelf 17")) }
     }
 }

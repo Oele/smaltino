@@ -89,7 +89,11 @@ class RecentPhotosTest : PanelTest() {
         }
         val asking = button.applicationPackage
         button.click()
-        device.wait(Until.gone(By.pkg(asking)), 10_000)
+        // (A touch on a question that is only just coming up can go unheard: once more then.)
+        if (!device.wait(Until.gone(By.pkg(asking)), 5_000)) {
+            runCatching { no.firstNotNullOfOrNull { device.findObject(it) }?.click() }
+            device.wait(Until.gone(By.pkg(asking)), 10_000)
+        }
         device.waitForIdle()
         app.waitForIdle()
     }

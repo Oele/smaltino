@@ -1343,6 +1343,9 @@ class NotifyTest : AppTest() {
         val rung = ByPush(room, ring) { send("PUT", his, JSONObject(), token) }
         waitUntil("the ring shown, out of sight") { rung.shown() }
         then(rung)
+        // (The screen can have gone dark again as the ring ended: nothing comes to the front then.)
+        UiDevice.getInstance(instrumentation).wakeUp()
+        shell("wm dismiss-keyguard")
         app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     }
 
