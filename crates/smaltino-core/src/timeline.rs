@@ -659,6 +659,7 @@ pub enum TimelineItem {
         effect: Option<Effect>,
         /// Until when that animation may begin, by this device's clock (`clock.rs`): a message
         /// that is seen later than this is not new, and plays none.
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
         effect_until: Option<u64>,
         /// Whether the message is nothing but emoji, one or many: shown larger than words
         /// are, as Element shows such a message.
