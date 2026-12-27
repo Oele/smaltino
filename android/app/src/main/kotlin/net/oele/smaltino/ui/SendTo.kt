@@ -132,8 +132,12 @@ fun ChooseRooms(
                 SearchField(sought, { sought = it }, t("Search conversations"), "rooms-search", Modifier.fillMaxWidth(), size = SearchSize.Compact)
                 Spacer(Modifier.height(Space.s))
                 if (shown.isEmpty()) EmptyState(t("No conversation has that name."))
-                // (The list gives way to the box under it, not the other way round.)
-                LazyColumn(Modifier.weight(1f, fill = false).semantics { contentDescription = listed }) {
+                // (The list gives way to the box under it, not the other way round. Its rows stay where
+                // they are as something is said in a conversation; other words begin at its top.)
+                LazyColumn(
+                    Modifier.weight(1f, fill = false).semantics { contentDescription = listed },
+                    state = keepingItsTop(wanted),
+                ) {
                     items(shown, key = { it.id }) { room ->
                         val name = nameOf(room)
                         ListRow(

@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "At the top of the conversation list, a conversation with a new message now moves up in sight, no longer just above the edge."
+nl = "Bovenaan de lijst met gesprekken zie je een gesprek met een nieuw bericht nu omhoogkomen; het verdwijnt niet meer net boven de rand."
+es = "En lo alto de la lista, una conversación con un mensaje nuevo ahora sube a la vista, sin quedarse justo por encima del borde."

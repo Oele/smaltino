@@ -13235,7 +13235,9 @@ test("swipe through pictures and videos in the conversation and room files", asy
   await page.keyboard.press("Enter");
   await expect(video).toBeVisible();
   await expect(next).toBeFocused();
-  await expect(viewer.getByRole("status")).toHaveText("clip.webm");
+  // (On a slow machine the sign that a file is still loading is a status too.)
+  const told = viewer.locator("p.sr-only[role=status]");
+  await expect(told).toHaveText("clip.webm");
   await page.keyboard.press("Enter");
   await expect(viewer).toHaveAccessibleName("last.png");
   await expect(next).toBeDisabled();
@@ -13248,7 +13250,7 @@ test("swipe through pictures and videos in the conversation and room files", asy
   await expect(viewer).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(viewer).toHaveAccessibleName("first.png");
-  await expect(viewer.getByRole("status")).toHaveText("first.png");
+  await expect(told).toHaveText("first.png");
   await expect(previous).toBeDisabled();
   await swipe(0, 160);
   await expect(viewer).toHaveCount(0);
