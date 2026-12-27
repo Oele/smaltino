@@ -8017,7 +8017,11 @@ test("at an accessibility size a setting's switch stands under its words, and th
       }),
     );
   const turned = await switches(settings);
-  for (const subject of ["notifications", "privacy"] as const) turned.push(...(await switches(await openSettings(page, subject))));
+  turned.push(...(await switches(await openSettings(page, "notifications"))));
+  const privacy = await openSettings(page, "privacy");
+  // (Those of the account's own settings are there once these are fetched.)
+  await expect(privacy.getByRole("switch", { name: "Online status", exact: true })).toBeVisible();
+  turned.push(...(await switches(privacy)));
   expect(turned.map((one) => one.name)).toEqual(expect.arrayContaining(["Effects", "Show unread counts", "Read receipts", "Online status", "Link previews in encrypted rooms"]));
   for (const one of turned) {
     expect(one.under, `${one.name}: the switch under its words`).toBe(true);

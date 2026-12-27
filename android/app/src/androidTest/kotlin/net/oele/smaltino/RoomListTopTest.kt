@@ -111,8 +111,10 @@ class RoomListTopTest : AppTest() {
         app.onNodeWithTag("search").performTextReplacement("Shelf")
         waitUntil("the newest of all those found, in sight") { whole(found("Shelf 18")) }
 
-        back()
-        waitFor("the list again", hasTestTag("conversation-list"))
+        // (The first may only put the keyboard away.)
+        waitUntil("the list again") {
+            app.onAllNodes(hasTestTag("search-open")).fetchSemanticsNodes().isNotEmpty() || run { back(); false }
+        }
         app.onNodeWithTag("conversation-list").performScrollToIndex(0)
         app.onNodeWithText("Shelf 18").performClick()
         waitFor("the message", hasText("The kiln is hot"))
