@@ -659,6 +659,7 @@ pub enum TimelineItem {
         effect: Option<Effect>,
         /// Until when that animation may begin, by this device's clock (`clock.rs`): a message
         /// that is seen later than this is not new, and plays none.
+        #[cfg_attr(feature = "ts", ts(type = "number | null"))]
         effect_until: Option<u64>,
         /// Whether the message is nothing but emoji, one or many: shown larger than words
         /// are, as Element shows such a message.
@@ -1641,20 +1642,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 ),
                 _ => (false, Vec::new(), None, false),
             };
-            let mut body = body_of(event);
-            match &mut body {
-                EventBody::Call { standing } => *standing = known.calls.standing(event),
-                EventBody::LiveLocation { live, until, .. } => {
-                    let now = known.clock.now();
-                    let not_stopped = *live
-                        || event
-                            .event_id()
-                            .is_some_and(|id| known.not_stopped.contains(id));
-                    *live = not_stopped && now < *until;
-                    *until = known.clock.ahead().ours(*until);
-                }
-                _ => {}
-            }
+            let body = body_now(event, known);
             let effect = effect_of_content(event.content());
             let links = body.links_beside_hidden();
             let mentioned = event.content().as_message().and_then(Message::mentions);
@@ -1704,6 +1692,26 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
             }
         }
     }
+}
+
+/// What a message says, with what else is known now: how its call stands, and whether the place
+/// it shares is still shared, by this device's clock.
+fn body_now(event: &EventTimelineItem, known: &Known) -> EventBody {
+    let mut body = body_of(event);
+    match &mut body {
+        EventBody::Call { standing } => *standing = known.calls.standing(event),
+        EventBody::LiveLocation { live, until, .. } => {
+            let now = known.clock.now();
+            let not_stopped = *live
+                || event
+                    .event_id()
+                    .is_some_and(|id| known.not_stopped.contains(id));
+            *live = not_stopped && now < *until;
+            *until = known.clock.ahead().ours(*until);
+        }
+        _ => {}
+    }
+    body
 }
 
 /// How far a message of one's own has come.
@@ -3285,6 +3293,8 @@ pub struct TimelineHandle {
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
+    /// What the app knows of links, for a message that is sent on (`previews.rs`).
+    pub(crate) previews: Arc<Mutex<crate::previews::Known>>,
     /// What has the files of a deleted message deleted (`deleted_files.rs`).
     pub(crate) deleted_files: Arc<crate::deleted_files::DeletedFiles>,
     /// Asked when the interface wants the whole list again (`resend`).
@@ -3593,6 +3603,7 @@ impl App {
             pausing: self.pausing.clone(),
             privacy: self.presenting.chosen.clone(),
             turn,
+            previews: self.previews.clone(),
             deleted_files: self.deleting_files.files.clone(),
             _updates: updates,
         })
@@ -4694,7 +4705,7 @@ impl TimelineHandle {
     /// once it is queued: at once, but for a file that has to be fetched first.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
         let room = self.room_to_forward_to(to_room_id)?;
-        let Some(queueing) = self.forwarding(&[id], &[room]).await?.pop() else {
+        let Some(queueing) = self.forwarding(&[id], None, &[room]).await?.pop() else {
             return Ok(());
         };
         let Queued {

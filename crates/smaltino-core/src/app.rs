@@ -164,7 +164,7 @@ pub struct App {
     pub(crate) invitations: Arc<crate::invites::Invitations>,
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
-    pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
+    pub(crate) previews: Arc<std::sync::Mutex<crate::previews::Known>>,
     /// Whether the homeserver makes previews of links, once it said (`previews.rs`).
     pub(crate) previews_made: tokio::sync::OnceCell<bool>,
     /// The servers through which rooms that were found can be joined: see `directory.rs`.
@@ -756,7 +756,7 @@ impl App {
             ringer,
             parental,
             devices_changed: DevicesChanged::default(),
-            previews: std::sync::Mutex::default(),
+            previews: Arc::default(),
             previews_made: tokio::sync::OnceCell::new(),
             ways_in: std::sync::Mutex::default(),
             space_walks: std::sync::Mutex::default(),

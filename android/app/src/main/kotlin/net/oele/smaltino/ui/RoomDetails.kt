@@ -2047,13 +2047,13 @@ private fun RoomFiles(
             client, room.id, entries, opened, backTo, share, save, forwards.inspecting?.let { around[it] },
             inspect = { forwards.inspecting = it },
             onShow = onJump,
-            onForward = { item, file, to ->
+            onForward = { item, file, to, words ->
                 val event = item.eventId
                 val timeline = event?.let { around[it]?.timeline }
                 if (event != null && timeline != null) {
                     forwards.going.add(event)
                     forwardMessages(
-                        client, timeline, listOf(file), to, forwarding, told,
+                        client, timeline, listOf(file), to, words, forwarding, told,
                         onSummary = { forwards.sending = event to it },
                         onFinished = { forwards.going.remove(event) },
                     )

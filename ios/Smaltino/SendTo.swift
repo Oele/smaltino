@@ -6,10 +6,12 @@ import SwiftUI
 // web (SendTo.tsx): the conversations the user is in, sought by name, each ticked or not; how
 // many on the answer that sends ("Send to 3 conversations"), which is the confirmation; then
 // how it went in each, as it comes: sent, or not and why, with "Try again". A touch on one
-// that has it opens it. The core sends to each as a message written there goes, and one that
-// fails holds up none of the others (several.rs). What another app shared, to one
-// conversation alone, is not sent at once: that conversation opens with it laid ready in its
-// box ("Open in conversation"), as before several could be chosen (ShareInbox.swift).
+// that has it opens it. What is forwarded may have words of the user's own before it, as a
+// message of their own, written under the list. The core sends to each as a message written
+// there goes, and one that fails holds up none of the others (several.rs). What another app
+// shared, to one conversation alone, is not sent at once: that conversation opens with it laid
+// ready in its box ("Open in conversation"), as before several could be chosen
+// (ShareInbox.swift).
 
 /// The conversations something can be sent to: those the user is in, not spaces, not one
 /// another took the place of, and not `here`.
@@ -43,15 +45,18 @@ private func nameOf(_ room: RoomSummary) -> String { room.name.isEmpty ? t("Unna
 
 /// The conversations to send to, several at once: sought by name, each ticked by a touch on
 /// its row; the answer at the foot says how many and sends (`chosen` is given them, in the
-/// list's order). A page of a navigation stack, which whoever shows it gives a way out.
+/// list's order, and the words written). Where something is forwarded, a box above that answer
+/// for words of the user's own to go before it, in sight however long the list is. A page of a
+/// navigation stack, which whoever shows it gives a way out.
 struct ChooseRooms: View {
     let session: Session
     let rooms: [RoomSummary]
     let way: SendingWay
-    let chosen: ([RoomSummary]) -> Void
+    let chosen: ([RoomSummary], String) -> Void
 
     @State private var sought = ""
     @State private var ticked: Set<String> = []
+    @State private var words = ""
 
     var body: some View {
         let wanted = sought.trimmed
@@ -99,29 +104,34 @@ struct ChooseRooms: View {
         // conversations"), which leaves no room for the title beside it in the bar.
         .safeAreaInset(edge: .bottom) {
             let ready = !picked.isEmpty
-            Button { if ready { chosen(picked) } } label: {
-                // (Its words on-primary, as a banner's filled answer has them: the system's
-                // white stood out too little from the dark theme's primary.)
-                Text(way.words(picked.count))
-                    .foregroundStyle(ready ? Theme.onPrimary : Theme.onSurfaceVariant)
-                    .frame(maxWidth: .infinity)
+            VStack(spacing: Space.m) {
+                if way == .forward {
+                    Field(t("Add a message (optional)"), text: $words, id: "forward-words", kind: .lines(4))
+                }
+                Button { if ready { chosen(picked, words) } } label: {
+                    // (Its words on-primary, as a banner's filled answer has them: the system's
+                    // white stood out too little from the dark theme's primary.)
+                    Text(way.words(picked.count))
+                        .foregroundStyle(ready ? Theme.onPrimary : Theme.onSurfaceVariant)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                // Before a conversation is chosen, out of reach: in the quiet role on a container's
+                // surface, no longer in the primary, and not touched. That surface holds the quiet
+                // words at 5.6:1 or more in every theme; on the highest one some had 4.5:1 and no
+                // more, which an iPhone SE's coarser pixels drew at 4.45:1. Not `disabled`: iOS
+                // fades a disabled filled button's words to its own grey whatever colour they are
+                // given (1.1:1 on white). To VoiceOver and the tests it is one all the same
+                // ("Forward, dimmed, button"), and the same size as when it is ready.
+                .tint(ready ? Theme.primary : Theme.surfaceContainer)
+                .controlSize(.large)
+                .allowsHitTesting(ready)
+                .accessibilityRepresentation {
+                    Button(way.words(picked.count)) { if ready { chosen(picked, words) } }
+                        .disabled(!ready)
+                }
+                .accessibilityIdentifier("send-to")
             }
-            .buttonStyle(.borderedProminent)
-            // Before a conversation is chosen, out of reach: in the quiet role on a container's
-            // surface, no longer in the primary, and not touched. That surface holds the quiet
-            // words at 5.6:1 or more in every theme; on the highest one some had 4.5:1 and no
-            // more, which an iPhone SE's coarser pixels drew at 4.45:1. Not `disabled`: iOS
-            // fades a disabled filled button's words to its own grey whatever colour they are
-            // given (1.1:1 on white). To VoiceOver and the tests it is one all the same
-            // ("Forward, dimmed, button"), and the same size as when it is ready.
-            .tint(ready ? Theme.primary : Theme.surfaceContainer)
-            .controlSize(.large)
-            .allowsHitTesting(ready)
-            .accessibilityRepresentation {
-                Button(way.words(picked.count)) { if ready { chosen(picked) } }
-                    .disabled(!ready)
-            }
-            .accessibilityIdentifier("send-to")
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
             .background(.bar)
@@ -332,7 +342,7 @@ struct SharesToRooms: ViewModifier {
                     }
                 } else {
                     NavigationStack {
-                        ChooseRooms(session: session, rooms: destinations(session.rooms), way: .share) { send(to: $0) }
+                        ChooseRooms(session: session, rooms: destinations(session.rooms), way: .share) { rooms, _ in send(to: rooms) }
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
                                     Button(t("Cancel")) { ShareInbox.shared.cancel() }.onGlass().accessibilityIdentifier("share-cancel")

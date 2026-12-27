@@ -546,15 +546,16 @@ export class Timeline {
   }
 
   /**
-   * Forwards messages, in the order given, to each of several rooms, side by side; `onSent`
-   * hears how it went in each as it comes, and it resolves to all of them, in the order of
-   * `roomIds`. `onQueued` is called once each has them in its queue (or cannot): until then a
-   * file that is being fetched is nowhere but in this page.
+   * Forwards messages, in the order given, to each of several rooms, side by side, after `words`
+   * of the user's own where those say something; `onSent` hears how it went in each as it comes,
+   * and it resolves to all of them, in the order of `roomIds`. `onQueued` is called once each has
+   * them in its queue (or cannot): until then a file that is being fetched is nowhere but in this
+   * page.
    */
-  forwardToRooms(ids: string[], roomIds: string[], onSent: (sent: SentTo) => void, onQueued?: () => void): Promise<SentTo[]> {
+  forwardToRooms(ids: string[], roomIds: string[], words: string, onSent: (sent: SentTo) => void, onQueued?: () => void): Promise<SentTo[]> {
     const number = ++lastNumber;
     listeners.set(number, ((sent: SentTo | null) => (sent ? onSent(sent) : onQueued?.())) as (value: never) => void);
-    return (ask({ op: "timelineTelling", handle: this.handle, method: "forwardToRooms", args: [ids, roomIds], listener: number }) as Promise<SentTo[]>).finally(() =>
+    return (ask({ op: "timelineTelling", handle: this.handle, method: "forwardToRooms", args: [ids, roomIds, words], listener: number }) as Promise<SentTo[]>).finally(() =>
       listeners.delete(number),
     );
   }

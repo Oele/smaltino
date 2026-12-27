@@ -6,18 +6,19 @@ import { EmptyState } from "./EmptyState";
 import { t } from "./i18n";
 import { pictureId } from "./hue";
 import { ListRow } from "./ListRow";
-import { SearchField } from "./TextInput";
+import { SearchField, TextInput } from "./TextInput";
 
 /*
  * Sending to several conversations at once (as Element X has shared to several rooms since
  * 26.12): a message forwarded, or several chosen together, go to as many conversations as are
  * ticked. As on Android (ui/SendTo.kt) and iOS (SendTo.swift): the conversations the user is
- * in, sought by name, each ticked or not; how many on the button that sends ("Forward to 3
+ * in, sought by name, each ticked or not; a box for words of one's own, which go before what is
+ * forwarded, as a message of their own; how many on the button that sends ("Forward to 3
  * conversations"), which is the confirmation; then how it went in each, as it comes: sent, or
  * not and why, with "Try again". A click on one that has it opens it. The core sends to each
  * as a message written there goes, and one that fails holds up none of the others
- * (`several.rs`). On Android and iOS words or a file shared from another app go the same way;
- * a browser does not take them from other apps.
+ * (`several.rs`). On Android and iOS words or a file shared from another app go the same way,
+ * without that box; a browser does not take them from other apps.
  */
 
 /** The conversations something can be sent to: those the user is in, not spaces, and not `here`. */
@@ -35,7 +36,8 @@ function forwardWords(count: number): string {
 
 /**
  * The conversations to forward to, several at once: sought by name, each ticked by a click on
- * its row; the button at the foot says how many and sends.
+ * its row; the button at the foot says how many and sends. Above it, in sight however long the
+ * list is, a box for words of the user's own to go before it.
  */
 export function ChooseRooms({
   client,
@@ -46,12 +48,13 @@ export function ChooseRooms({
   client: Client;
   /** The conversations to choose from (`destinations`), in the list's order. */
   rooms: RoomSummary[];
-  /** Called with those chosen, in the list's order. */
-  onChosen: (rooms: RoomSummary[]) => void;
+  /** Called with those chosen, in the list's order, and the words as they were written. */
+  onChosen: (rooms: RoomSummary[], words: string) => void;
   onClose: () => void;
 }) {
   const [sought, setSought] = useState("");
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const [words, setWords] = useState("");
   const wanted = sought.trim().toLocaleLowerCase();
   const shown = wanted ? rooms.filter((r) => nameOf(r).toLocaleLowerCase().includes(wanted)) : rooms;
   // (One that went meanwhile is no longer among those chosen.)
@@ -64,7 +67,7 @@ export function ChooseRooms({
       return now;
     });
   return (
-    <Dialog title={t("Forward to")} onClose={onClose}>
+    <Dialog title={t("Forward to")} className="choose-rooms" onClose={onClose}>
       <SearchField compact autoFocus value={sought} onChange={setSought} placeholder={t("Search conversations")} />
       <ul className="forward-to outset" aria-label={t("Rooms to forward to")}>
         {shown.map((r) => {
@@ -82,11 +85,12 @@ export function ChooseRooms({
         })}
       </ul>
       {shown.length === 0 && <EmptyState text={t("No conversation has that name.")} />}
+      <TextInput kind="multiline" lines={4} label={t("Add a message (optional)")} value={words} onChange={setWords} />
       <span className="dialog-actions">
         <Button kind="text" onClick={onClose}>
           {t("Cancel")}
         </Button>
-        <Button kind="text" className="send-to" disabled={picked.length === 0} onClick={() => onChosen(picked)}>
+        <Button kind="text" className="send-to" disabled={picked.length === 0} onClick={() => onChosen(picked, words)}>
           {forwardWords(picked.length)}
         </Button>
       </span>

@@ -555,9 +555,12 @@ test("the picture that is looked at is shown in the conversation and forwarded, 
   await expect(chooser(page)).toBeVisible({ timeout: 20_000 });
   expect(await pictures(token, shed)).toEqual([]);
   await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await chooser(page).getByRole("textbox", { name: "Add a message (optional)" }).fill("the second one");
   await shot(page, "viewer-forward");
   await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
   await expect(page.locator(".toast")).toHaveText(`Forwarded to Shed ${run}.`);
+  // The words written with it, before it.
+  await expect.poll(async () => (await rawEvents(token, shed)).filter((e) => e.type === "m.room.message").map((e) => e.content.body)).toEqual(["second.png", "the second one"]);
   await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({
     msgtype: "m.image", body: "second.png", info: expect.objectContaining({ mimetype: "image/png", w: 64, h: 48 }),
     "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: second }),

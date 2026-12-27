@@ -1,5 +1,6 @@
 //! A forwarded file is a file of its own (`src/forwarding.rs`): fetched, and sent into each
-//! room anew with all that was said of it. End-to-end tests against a lab homeserver, some with
+//! room anew with all that was said of it. With what is forwarded go words of the user's own, and
+//! the card of a link in it (`src/bundled.rs`). End-to-end tests against a lab homeserver, some with
 //! a proxy between them that makes chosen requests go wrong (`scripts/lab-proxy.py`).
 //!
 //! They run like the tests in `lab.rs`, when `SMALTINO_LAB_URL` is set, and need `python3`.
@@ -9,8 +10,8 @@ use std::{collections::BTreeSet, io::Cursor, time::Duration};
 use matrix_sdk::ruma::{RoomId, events::room::MediaSource};
 use serde_json::{Value, json};
 use smaltino_core::{
-    App, Error, EventBody, MediaKind, NotSent, RoomSummary, SentTo, StoreConfig, TimelineHandle,
-    TimelineItem,
+    App, BundledPreview, Error, EventBody, LinkPreview, MediaKind, NotSent, RoomSummary, SentTo,
+    StoreConfig, TimelineHandle, TimelineItem,
 };
 use tokio::{sync::watch, time::timeout};
 
@@ -832,4 +833,411 @@ async fn a_large_file_goes_to_one_room_after_another() {
         });
     }
     assert_eq!(own.len(), ROOMS);
+}
+
+/// The conversation's messages that the server has, oldest first: the words of each, or the name
+/// of its file, and whether it says that it was forwarded.
+fn said_there(items: &[TimelineItem]) -> Vec<(String, bool)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(_),
+                body,
+                forwarded_from,
+                ..
+            } => {
+                let words = match body {
+                    EventBody::Media { filename, .. } => filename.clone(),
+                    EventBody::Text { text, .. } | EventBody::Emote { text, .. } => text.clone(),
+                    _ => return None,
+                };
+                Some((words, forwarded_from.is_some()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Changes what one has to be allowed to, to write in `room`, which is `owner`'s.
+async fn may_write_from(owner: &App, room: &str, level: i64) {
+    let room = owner.client().get_room(&RoomId::parse(room).unwrap());
+    let mut changes = matrix_sdk::room::power_levels::RoomPowerLevelChanges::new();
+    changes.events_default = Some(level);
+    let done = room.unwrap().apply_power_level_changes(changes).await;
+    done.unwrap();
+}
+
+/// Words of one's own go before what is forwarded, in every room, as a message written there: with
+/// its formatting, that room's own emoji and whom it names, and without a word of having been
+/// forwarded. Blank ones do not go; nor do any where a file cannot be fetched. In a room that
+/// refuses them all of it waits, and "Try again" sends it, once and in its order.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn words_of_ones_own_go_before_what_is_forwarded() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let (from, to) = (format!("hidde{run}"), format!("jorinde{run}"));
+    let mut two = Two::new(&lab, &lab, &from, &to).await;
+    let sealed = two.room("Sealed", true).await;
+    let plain = two.room("Plain", false).await;
+    let first = two.from.create_room(Some("First"), &[], false, None);
+    let first = first.await.unwrap();
+    // A room of the other's, where only its moderators may write.
+    let from = [two.from.user_id().to_owned()];
+    let hall = two.to.create_room(Some("Hall"), &from, false, None);
+    let hall = hall.await.unwrap();
+    let mut joined = Err(Error::NotInRoom);
+    for _ in 0..50 {
+        joined = two.from.join_room(&hall).await;
+        if joined.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    joined.unwrap();
+    may_write_from(&two.to, &hall, 50).await;
+    // The plain room has an emoji of its own.
+    let glaze = put_up(&two.from, PICTURE, "image/png", false, "").await;
+    let pack = json!({ "images": { "glaze": glaze }, "pack": { "usage": ["emoticon"] } });
+    let there = two.from.client().get_room(&RoomId::parse(&plain).unwrap());
+    there
+        .unwrap()
+        .send_state_event_raw("im.ponies.room_emotes", "", pack)
+        .await
+        .unwrap();
+
+    let words = json!({ "msgtype": "m.text", "body": "the kiln is on" });
+    let words = send(&two.from, &first, &words).await;
+    let file = put_up(&two.from, PICTURE, "image/png", false, "").await;
+    let file = with(json!({ "msgtype": "m.image", "body": "kiln.png" }), file);
+    let file = send(&two.from, &first, &file).await;
+    let server = two.from.user_id().split_once(':').unwrap().1.to_owned();
+    let lost = json!({
+        "msgtype": "m.file", "body": "lost.pdf", "url": format!("mxc://{server}/nothere{run}"),
+    });
+    let lost = send(&two.from, &first, &lost).await;
+    let (timeline, mut items) = open(&two.from, &first).await;
+    let chosen = shown(&mut items, &[words, file, lost]).await;
+
+    // Nothing goes where a file cannot be fetched: the words neither.
+    let rooms = [sealed.clone(), plain.clone()];
+    let none = || Box::new(|()| {});
+    let sent = timeline
+        .forward_to_rooms_telling(
+            &chosen[1..],
+            &rooms,
+            Some("not without the file"),
+            Box::new(|_| {}),
+            none(),
+        )
+        .await;
+    for sent in &sent {
+        assert_eq!(sent.why, Some(NotSent::NotFetched), "{sent:?}");
+        assert!(sent.waiting.is_empty(), "{sent:?}");
+    }
+
+    let own = format!("**Look** @{to} :glaze:");
+    let everywhere = [sealed.clone(), plain.clone(), hall.clone()];
+    let sent = timeline
+        .forward_to_rooms_telling(
+            &chosen[..2],
+            &everywhere,
+            Some(&format!("  {own}\n")),
+            Box::new(|_| {}),
+            none(),
+        )
+        .await;
+    assert!(sent[0].sent && sent[1].sent, "{sent:?}");
+    assert_eq!(sent[2].why, Some(NotSent::NotAllowed), "{sent:?}");
+    assert_eq!(sent[2].waiting.len(), 3, "all of it waits: {sent:?}");
+
+    // Allowed to write there, "Try again" sends all that waits.
+    may_write_from(&two.to, &hall, 0).await;
+    let again = two.from.send_again(&hall, &sent[2].waiting).await;
+    assert!(again.sent && again.waiting.is_empty(), "{again:?}");
+
+    // Blank ones: nothing but what is forwarded.
+    let sent = timeline
+        .forward_to_rooms_telling(
+            &chosen[..1],
+            &everywhere,
+            Some(" \n "),
+            Box::new(|_| {}),
+            none(),
+        )
+        .await;
+    assert!(sent.iter().all(|sent| sent.sent), "{sent:?}");
+
+    for room in &everywhere {
+        let (read, mut items) = open(&two.to, room).await;
+        let came = wait_for(&mut items, "all of it", |items| {
+            let came = said_there(items);
+            (came.len() >= 4).then_some(came)
+        })
+        .await;
+        let wanted = [
+            (own.as_str(), false),
+            ("the kiln is on", true),
+            ("kiln.png", true),
+            ("the kiln is on", true),
+        ];
+        let came: Vec<_> = came.iter().map(|(words, on)| (&**words, *on)).collect();
+        assert_eq!(came, wanted, "in {room}");
+        let id = items.borrow().iter().find_map(|item| match item {
+            TimelineItem::Event { id, .. } if text_of(item) == Some(&own) => Some(id.clone()),
+            _ => None,
+        });
+        let said = content(&read, &id.unwrap()).await;
+        assert_eq!(said.get(MARK), None, "{said}");
+        let named = &said["m.mentions"]["user_ids"];
+        assert_eq!(named, &json!([two.to.user_id()]), "{said}");
+        let formatted = said["formatted_body"].as_str().unwrap();
+        assert!(formatted.contains("<strong>Look</strong>"), "{said}");
+        // (The pictures of the plain room are that room's.)
+        assert_eq!(formatted.contains("<img"), *room == plain, "{said}");
+    }
+}
+
+/// The card of the message with this text, once the server has it.
+fn card_of(items: &[TimelineItem], wanted: &str) -> Option<BundledPreview> {
+    items.iter().find_map(|item| match item {
+        TimelineItem::Event {
+            event_id: Some(_),
+            link_preview,
+            ..
+        } if text_of(item) == Some(wanted) => Some(link_preview.clone()),
+        _ => None,
+    })
+}
+
+/// The item ID and the content of the message with this text.
+async fn content_of(read: &TimelineHandle, items: &[TimelineItem], wanted: &str) -> Value {
+    let id = items.iter().find_map(|item| match item {
+        TimelineItem::Event { id, .. } if text_of(item) == Some(wanted) => Some(id.clone()),
+        _ => None,
+    });
+    content(read, &id.unwrap()).await
+}
+
+/// How often a homeserver was asked for a link's preview, through the proxy.
+async fn previews_asked(proxy: &Proxy) -> usize {
+    let asked = proxy.log(&json!({ "path": "/media/preview_url" })).await;
+    asked.len()
+}
+
+/// A link's card goes along with the message that is forwarded, and no homeserver is asked about
+/// a link for that: the card its sender sent along, its picture put up anew, encrypted where the
+/// room is; and where the message says nothing of cards, the one this device had of the link
+/// already, in an encrypted room too. That its sender wants none stays so, also where this device
+/// has one. Of a link nobody here knows a card of, nothing is said.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_card_of_a_link_goes_along() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let proxy = Proxy::start(&lab);
+    let (from, to) = (format!("lubbert{run}"), format!("machteld{run}"));
+    let mut two = Two::new(&lab, proxy.url(), &from, &to).await;
+    let first = two.room("First", true).await;
+    let sealed = two.room("Sealed", true).await;
+    let plain = two.room("Plain", false).await;
+
+    let sealed_picture = put_up(&two.to, PICTURE, "image/png", true, "").await["file"].clone();
+    let plain_picture = put_up(&two.to, PICTURE, "image/png", false, "").await["url"].clone();
+    let page = |name: &str| format!("https://glass.example.org/{name}{run}");
+    // The page whose card this device gets from its own homeserver, and the one it then is
+    // told that none is wanted of.
+    for name in ["known", "bare"] {
+        proxy
+            .add(&json!({
+                "action": "answer", "path": format!("/media/preview_url.*{name}{run}"),
+                "json": { "og:title": format!("The {name} page"), "og:image": plain_picture },
+            }))
+            .await;
+    }
+    let capabilities = json!({
+        "action": "strip", "path": "/capabilities", "member": ["capabilities", "m.preview_url"],
+    });
+    proxy.add(&capabilities).await;
+    for name in ["known", "bare"] {
+        let page = page(name);
+        let had = two.from.link_preview(&plain, &page, None, false);
+        assert!(had.await.unwrap().is_some(), "{name}");
+    }
+    assert_eq!(previews_asked(&proxy).await, 2);
+
+    // Written in an encrypted room, as other apps do.
+    let given = format!("sent along: {}", page("given"));
+    let known = format!("said nothing of: {}", page("known"));
+    let bare = format!("without a card: {}", page("bare"));
+    let new = format!("nobody knows: {}", page("new"));
+    // (A card is only of a link among the words: of this one no reader would take it.)
+    let formatted = "in its formatting alone".to_owned();
+    let link = format!("in its <a href=\"{}\">formatting</a> alone", page("known"));
+    let mut ids = Vec::new();
+    for (body, says) in [
+        (
+            &given,
+            json!({
+                "m.url_previews": [{
+                    "matrix:matched_url": page("given"), "og:url": page("given"),
+                    "og:title": "The given page", "og:description": "Cobalt and potash.",
+                    "og:site_name": "Glass Notes", "matrix:image:encrypted": sealed_picture,
+                    "matrix:image:size": PICTURE.len(), "og:image:type": "image/png",
+                }],
+            }),
+        ),
+        (&known, json!({})),
+        (
+            &bare,
+            json!({ "m.url_previews": [], "com.beeper.linkpreviews": [] }),
+        ),
+        (&new, json!({})),
+        (
+            &formatted,
+            json!({ "format": "org.matrix.custom.html", "formatted_body": link }),
+        ),
+    ] {
+        let content = with(json!({ "msgtype": "m.text", "body": body }), says);
+        ids.push(send(&two.to, &first, &content).await);
+    }
+    let (timeline, mut items) = open(&two.from, &first).await;
+    let chosen = shown(&mut items, &ids).await;
+    let rooms = [sealed.clone(), plain.clone()];
+    let sent = timeline
+        .forward_to_rooms(&chosen, &rooms, Box::new(|_| {}))
+        .await;
+    assert!(sent.iter().all(|sent| sent.sent), "{sent:?}");
+
+    let mut addresses = BTreeSet::from([
+        sealed_picture["url"].as_str().unwrap().to_owned(),
+        plain_picture.as_str().unwrap().to_owned(),
+    ]);
+    for (room, room_sealed) in rooms.iter().zip([true, false]) {
+        let what = format!("sealed: {room_sealed}");
+        let (read, mut items) = open(&two.to, room).await;
+        wait_for(&mut items, "all of them", |items| {
+            [&given, &known, &bare, &new, &formatted]
+                .iter()
+                .all(|body| card_of(items, body).is_some())
+                .then_some(())
+        })
+        .await;
+        let items = items.borrow().clone();
+        for (body, name, title) in [
+            (&given, "given", "The given page"),
+            (&known, "known", "The known page"),
+        ] {
+            let card = card_of(&items, body);
+            let Some(BundledPreview::Given { preview }) = card else {
+                panic!("{what}: no card of the {name} page: {card:?}");
+            };
+            let LinkPreview {
+                url, title: says, ..
+            } = &preview;
+            assert_eq!((url, says.as_deref()), (&page(name), Some(title)), "{what}");
+            let image = preview.image.expect("its picture");
+            let bytes = two.to.avatar(&image, 64).await.unwrap();
+            assert!(bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xff\xd8"));
+
+            let content = content_of(&read, &items, body).await;
+            let (now, before) = (
+                &content["m.url_previews"][0],
+                &content["com.beeper.linkpreviews"][0],
+            );
+            assert_eq!(now["matrix:matched_url"], page(name).as_str(), "{content}");
+            assert_eq!(before["matched_url"], page(name).as_str(), "{content}");
+            let own = if room_sealed {
+                assert_eq!(now.get("og:image"), None, "{content}");
+                assert_eq!(
+                    before["beeper:image:encryption"],
+                    now["matrix:image:encrypted"]
+                );
+                &now["matrix:image:encrypted"]["url"]
+            } else {
+                assert_eq!(now.get("matrix:image:encrypted"), None, "{content}");
+                &now["og:image"]
+            };
+            let own = own.as_str().unwrap().to_owned();
+            assert!(
+                addresses.insert(own),
+                "a picture's address once more: {content}"
+            );
+        }
+        let description = &content_of(&read, &items, &given).await["m.url_previews"][0];
+        assert_eq!(description["og:description"], "Cobalt and potash.");
+        assert_eq!(description["og:site_name"], "Glass Notes");
+
+        assert_eq!(
+            card_of(&items, &bare),
+            Some(BundledPreview::Refused),
+            "{what}"
+        );
+        let content = content_of(&read, &items, &bare).await;
+        assert_eq!(content["m.url_previews"], json!([]), "{content}");
+        assert_eq!(content["com.beeper.linkpreviews"], json!([]), "{content}");
+
+        for body in [&new, &formatted] {
+            assert_eq!(
+                card_of(&items, body),
+                Some(BundledPreview::Absent),
+                "{what}"
+            );
+            let content = content_of(&read, &items, body).await;
+            assert_eq!(content.get("m.url_previews"), None, "{content}");
+            assert_eq!(content.get("com.beeper.linkpreviews"), None, "{content}");
+        }
+    }
+    assert_eq!(previews_asked(&proxy).await, 2, "asked for the forward");
+}
+
+/// The picture of a card that takes long to go up holds up nothing that is written in the room
+/// meanwhile, and the message goes without it once its time is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cards_slow_picture_holds_up_nothing() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let proxy = Proxy::start(&lab);
+    let (from, to) = (format!("obbe{run}"), format!("pleuntje{run}"));
+    let mut two = Two::new(&lab, proxy.url(), &from, &to).await;
+    let first = two.room("First", false).await;
+    let next = two.room("Next", true).await;
+    let page = format!("https://glass.example.org/slow{run}");
+    let picture = put_up(&two.to, PICTURE, "image/png", false, "").await["url"].clone();
+    let card = json!({ "matrix:matched_url": page, "og:title": "Slow", "og:image": picture });
+    let body = format!("look: {page}");
+    let content = json!({ "msgtype": "m.text", "body": body, "m.url_previews": [card] });
+    let id = send(&two.to, &first, &content).await;
+    let (timeline, mut items) = open(&two.from, &first).await;
+    let chosen = shown(&mut items, &[id]).await;
+    let (next_open, mut next_items) = open(&two.from, &next).await;
+
+    let up = json!({ "path": UPLOAD, "token": token(&two.from), "action": "stall" });
+    proxy.add(&up).await;
+    let to_next = [next.clone()];
+    let mut going = Box::pin(timeline.forward_to_rooms(&chosen, &to_next, Box::new(|_| {})));
+    let soon = timeout(Duration::from_secs(2), going.as_mut()).await;
+    assert!(soon.is_err(), "{soon:?} before the picture was up");
+    next_open.send_text("while it goes up").await.unwrap();
+    wait_for(&mut next_items, "the words sent", |items| {
+        is_sent(items, "while it goes up")
+    })
+    .await;
+    let sent = timeout(Duration::from_secs(40), going).await;
+    let sent = sent.expect("without the picture, when its time is over");
+    assert!(sent[0].sent, "{sent:?}");
+
+    let (_read, mut items) = open(&two.to, &next).await;
+    let card = wait_for(&mut items, "the forward", |items| card_of(items, &body)).await;
+    let BundledPreview::Given { preview } = card else {
+        panic!("no card: {card:?}");
+    };
+    assert_eq!(
+        (preview.title.as_deref(), preview.image),
+        (Some("Slow"), None)
+    );
+    let came = said_there(&items.borrow());
+    let came: Vec<_> = came.iter().map(|(words, _)| words.as_str()).collect();
+    assert_eq!(came, ["while it goes up", body.as_str()]);
 }

@@ -373,6 +373,7 @@ fun SearchScreen(
                 // line with the field.
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f).testTag("chats"),
+                    state = keepingItsTop(found.firstOrNull()?.id),
                     contentPadding = PaddingValues(vertical = Space.s),
                 ) {
                     items(found, key = { it.id }) { chat ->
