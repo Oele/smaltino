@@ -90,9 +90,10 @@ fun filled(holds: Boolean): Boolean {
 
 /**
  * The state of a list that stays at its top where it stands there, whatever comes in above
- * the row that was first; [first] is the key of the first row it has now. By itself a list
- * holds on to the row that was first in sight: a conversation that moved to the top as
- * something was said in it stood above the edge, out of sight.
+ * the row that was first, whenever [first] changes: the key of the first row it has now, or
+ * the words that its rows are found by. By itself a list holds on to the row that was first in
+ * sight: a conversation that moved to the top as something was said in it stood above the edge,
+ * out of sight, and so did what was found besides as a letter of the words was taken out.
  */
 @Composable
 fun keepingItsTop(first: Any?): LazyListState {

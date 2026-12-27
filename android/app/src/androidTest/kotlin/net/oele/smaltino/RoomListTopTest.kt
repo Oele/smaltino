@@ -1,9 +1,16 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import java.util.UUID
@@ -16,7 +23,8 @@ import org.junit.runner.RunWith
 /**
  * The room list at its top stays there (keepingItsTop in Moving.kt): with more conversations than
  * the screen holds, the one in which something was said last is seen at the top, as the list first
- * fills and later. A reader further down is left where they are.
+ * fills and later. A reader further down is left where they are. Where conversations are found by
+ * name, the list begins at its top as what is looked for changes.
  */
 @RunWith(AndroidJUnit4::class)
 class RoomListTopTest : AppTest() {
@@ -31,10 +39,13 @@ class RoomListTopTest : AppTest() {
 
     private fun atTheTop(name: String): Boolean = under(name)?.let { abs(it) < 2f } == true
 
-    @Test
-    fun whatIsSaidLastIsSeenAtTheTop() {
+    private lateinit var token: String
+    private lateinit var rooms: List<String>
+
+    /** More conversations than a screen holds, the newest last: "Shelf 1" to "Shelf 18". */
+    private fun shelves() {
         register("ana$run", "ana-secret-1")
-        val token = JSONObject(
+        token = JSONObject(
             post(
                 "/_matrix/client/v3/login",
                 JSONObject().put("type", "m.login.password")
@@ -42,17 +53,23 @@ class RoomListTopTest : AppTest() {
                     .put("password", "ana-secret-1"),
             ),
         ).getString("access_token")
-        val rooms = (1..18).map { n ->
+        rooms = (1..18).map { n ->
             JSONObject(
                 send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Shelf $n").put("preset", "private_chat"), token),
             ).getString("room_id")
         }
-        fun say(shelf: Int, words: String) = send(
-            "PUT",
-            "/_matrix/client/v3/rooms/${path(rooms[shelf - 1])}/send/m.room.message/${UUID.randomUUID()}",
-            JSONObject().put("msgtype", "m.text").put("body", words),
-            token,
-        )
+    }
+
+    private fun say(shelf: Int, words: String) = send(
+        "PUT",
+        "/_matrix/client/v3/rooms/${path(rooms[shelf - 1])}/send/m.room.message/${UUID.randomUUID()}",
+        JSONObject().put("msgtype", "m.text").put("body", words),
+        token,
+    )
+
+    @Test
+    fun whatIsSaidLastIsSeenAtTheTop() {
+        shelves()
         signIn("ana$run", "ana-secret-1")
         waitUntil("the newest room at the top of the list, untouched") { atTheTop("Shelf 18") }
 
@@ -73,5 +90,41 @@ class RoomListTopTest : AppTest() {
             app.onNodeWithTag("conversation-list").performScrollToIndex(0)
             atTheTop("Shelf 5")
         }
+    }
+
+    /** Of the conversations found by name, those that come in above as a letter is taken out. */
+    @Test
+    fun foundByFewerLettersTheListBeginsAtItsTop() {
+        shelves()
+        say(18, "The kiln is hot")
+        signIn("ana$run", "ana-secret-1")
+        waitUntil("the newest room at the top of the list") { atTheTop("Shelf 18") }
+
+        fun whole(row: SemanticsMatcher) = app.onAllNodes(row).fetchSemanticsNodes().singleOrNull()
+            ?.let { it.boundsInWindow.height >= it.size.height - 1f } == true
+        app.onNodeWithTag("search-open").performClick()
+        waitFor("the field", hasTestTag("search"))
+        app.onNodeWithTag("search").performTextReplacement("Shelf 3")
+        app.onNodeWithTag("search-tab-chats").performClick()
+        fun found(name: String) = hasText(name) and hasAnyAncestor(hasTestTag("chats"))
+        waitUntil("the one of that name alone") { whole(found("Shelf 3")) && app.onAllNodes(found("Shelf 4")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("search").performTextReplacement("Shelf")
+        waitUntil("the newest of all those found, in sight") { whole(found("Shelf 18")) }
+
+        back()
+        waitFor("the list again", hasTestTag("conversation-list"))
+        app.onNodeWithTag("conversation-list").performScrollToIndex(0)
+        app.onNodeWithText("Shelf 18").performClick()
+        waitFor("the message", hasText("The kiln is hot"))
+        app.onNode(hasText("The kiln is hot")).performTouchInput { longClick() }
+        waitFor("the way to send it on", hasText(t("Forward")))
+        expandSheet()
+        app.onNodeWithText(t("Forward")).performClick()
+        waitFor("where to", hasTestTag("rooms-search"))
+        val rows = hasTestTag("choose-room")
+        app.onNodeWithTag("rooms-search").performTextReplacement("Shelf 3")
+        waitUntil("the one of that name to send to") { whole(rows and hasText("Shelf 3")) && app.onAllNodes(rows).fetchSemanticsNodes().size == 1 }
+        app.onNodeWithTag("rooms-search").performTextReplacement("")
+        waitUntil("the newest of all to send to, in sight") { whole(rows and hasText("Shelf 18")) }
     }
 }
