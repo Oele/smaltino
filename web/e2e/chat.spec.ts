@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, resolve } from "node:path";
@@ -1092,6 +1092,52 @@ test("the attach panel stands by the plus on a wide window, and goes by the keyb
   await expect(panel.getByRole("button", { name: "Formatting" })).toHaveAttribute("aria-pressed", "true");
   await panel.getByRole("button", { name: "Formatting" }).click();
   await expect(page.getByRole("toolbar", { name: "Text formatting" })).toHaveCount(0);
+});
+
+// An emoji is drawn in colour where the system's own typeface has a plain drawing of it too:
+// GNU FreeSans has a black ❌ and ✅ (Ubuntu's typeface that ❌ alone). A sign stays a sign.
+test("an emoji has its colours, whatever the system's typeface has for it", async ({ browserName, launchOptions }, testInfo) => {
+  test.skip(browserName !== "chromium", "the fonts are named through Chromium's fontconfig, and asked of its inspector");
+  const dirs = ["/usr/share/fonts/truetype/freefont", "/usr/share/fonts/truetype/noto"];
+  test.skip(!existsSync(`${dirs[0]}/FreeSans.ttf`) || !existsSync(`${dirs[1]}/NotoColorEmoji.ttf`), "fonts-freefont-ttf and fonts-noto-color-emoji are not here");
+  const run = runId();
+  const tom = await register(`tom${run}`);
+  const fonts = testInfo.outputPath("fonts.conf");
+  writeFileSync(
+    fonts,
+    `<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>${dirs.map((dir) => `<dir>${dir}</dir>`).join("")}<cachedir>${testInfo.outputPath("font-cache")}</cachedir>
+<match target="pattern"><edit name="family" mode="prepend" binding="strong"><string>FreeSans</string></edit></match></fontconfig>`,
+  );
+  const plain = await chromium.launch({ ...launchOptions, env: { ...process.env, FONTCONFIG_FILE: fonts } });
+  try {
+    const page = await openPage(plain);
+    await signIn(page, tom);
+    await startNew(page, "New room");
+    await page.getByLabel("Room name").fill(`Crosses ${run}`);
+    await page.getByRole("button", { name: "Create room" }).click();
+    await conversationOpen(page);
+    const inspector = await page.context().newCDPSession(page);
+    await inspector.send("DOM.enable");
+    await inspector.send("CSS.enable");
+    /** The fonts the browser drew the message `words` with. */
+    const drawnWith = async (words: string) => {
+      await say(page, words);
+      const said = messages(page).getByText(words, { exact: true });
+      await expect(said).toBeVisible();
+      await said.evaluate((el) => el.setAttribute("data-looked-at", ""));
+      const { root } = await inspector.send("DOM.getDocument");
+      const { nodeId } = await inspector.send("DOM.querySelector", { nodeId: root.nodeId, selector: "[data-looked-at]" });
+      const { fonts: used } = await inspector.send("CSS.getPlatformFontsForNode", { nodeId });
+      await said.screenshot({ path: testInfo.outputPath(`drawn-${words.codePointAt(0)!.toString(16)}.png`) });
+      await said.evaluate((el) => el.removeAttribute("data-looked-at"));
+      return used.map((font) => font.familyName);
+    };
+    expect(await drawnWith("❌✅🇳🇱")).toEqual(["Noto Color Emoji"]);
+    expect(await drawnWith("✔☎")).not.toContain("Noto Color Emoji");
+  } finally {
+    await plain.close();
+  }
 });
 
 // An emoji that the device's own emoji font lacks is drawn all the same, from the font that
