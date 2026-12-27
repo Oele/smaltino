@@ -1122,7 +1122,7 @@ const Choosing = createContext<{ chosen?: Set<string>; toggle: (id: string) => v
  * Forwards messages (by item ID, in the order they were said) to one conversation or several,
  * and says how it went (SendTo.tsx): with one, in a toast where it went; else in a dialog.
  */
-const ForwardTo = createContext<(ids: string[], to: RoomSummary[]) => void>(() => undefined);
+const ForwardTo = createContext<(ids: string[], to: RoomSummary[], words: string) => void>(() => undefined);
 
 /** Whether a message can be forwarded: it has reached the server, and says something still. */
 function forwardable(item: EventItem): boolean {
@@ -1589,11 +1589,11 @@ function Conversation({
           client={client}
           roomId={roomId}
           count={chosen.size}
-          onForward={(to) => {
+          onForward={(to, words) => {
             // In the order they were said, whatever the order they were chosen in.
             const ids = items.filter((item) => item.kind === "event" && chosen.has(item.id)).map((item) => item.id);
             setChosen(undefined);
-            forwardTo(ids, to);
+            forwardTo(ids, to, words);
           }}
           onCancel={() => setChosen(undefined)}
         />
@@ -1603,9 +1603,9 @@ function Conversation({
         <ChooseRooms
           client={client}
           rooms={elsewhere}
-          onChosen={(to) => {
+          onChosen={(to, words) => {
             setForwarding(undefined);
-            forwardTo([toForward], to);
+            forwardTo([toForward], to, words);
           }}
           onClose={() => setForwarding(undefined)}
         />
@@ -1687,7 +1687,7 @@ function ChoosingBar({
   client: Client;
   roomId: string;
   count: number;
-  onForward: (to: RoomSummary[]) => void;
+  onForward: (to: RoomSummary[], words: string) => void;
   onCancel: () => void;
 }) {
   const rooms = useContext(KnownRooms);
@@ -1720,9 +1720,9 @@ function ChoosingBar({
         <ChooseRooms
           client={client}
           rooms={elsewhere}
-          onChosen={(to) => {
+          onChosen={(to, words) => {
             setPicking(false);
-            onForward(to);
+            onForward(to, words);
           }}
           onClose={() => setPicking(false)}
         />
@@ -2167,22 +2167,23 @@ function fileAmong(items: TimelineItem[], file: GalleryItem): string | undefined
 }
 
 /**
- * Forwarding messages of `timeline` to other conversations. To one, `say` tells where it went,
- * and `onGone` is called then (and before that, where it takes a while, that it is on its way:
- * a file is fetched first, and goes up again); to several, or where it did not go, how it went
- * in each stands in `sending`, to be shown for as long as that is wanted (SendTo.tsx). What
- * `forwardTo` gives back is settled once `timeline` is done with it.
+ * Forwarding messages of `timeline` to other conversations, after `words` of the user's own where
+ * they wrote any. To one, `say` tells where it went, and `onGone` is called then (and before
+ * that, where it takes a while, that it is on its way: a file is fetched first, and goes up
+ * again); to several, or where it did not go, how it went in each stands in `sending`, to be
+ * shown for as long as that is wanted (SendTo.tsx). What `forwardTo` gives back is settled once
+ * `timeline` is done with it.
  */
 function useForwarding(client: Client, timeline: Timeline | undefined, say: (words: string) => void) {
   // Messages forwarded to several conversations at once: where, and how it went in each so
   // far, while that is shown (SendTo.tsx).
-  const [sending, setSending] = useState<Sending & { ids: string[] }>();
+  const [sending, setSending] = useState<Sending & { ids: string[]; words: string }>();
   const heard = (to: RoomSummary[], one: SentTo) =>
     setSending((was) => (was?.rooms === to ? { ...was, outcomes: new Map(was.outcomes).set(one.room_id, one) } : was));
-  const forwardNow = useRef<(ids: string[], to: RoomSummary[], onGone?: () => void) => Promise<void>>(async () => undefined);
-  forwardNow.current = (ids, to, onGone) => {
+  const forwardNow = useRef<(ids: string[], to: RoomSummary[], words: string, onGone?: () => void) => Promise<void>>(async () => undefined);
+  forwardNow.current = (ids, to, words, onGone) => {
     if (!timeline || ids.length === 0 || to.length === 0) return Promise.resolve();
-    const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids };
+    const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids, words };
     // To several: how it goes in each is shown as it comes. To one: where it went, once it has.
     const several = to.length > 1;
     const room = to[0]?.name || t("the room");
@@ -2195,7 +2196,7 @@ function useForwarding(client: Client, timeline: Timeline | undefined, say: (wor
         let queued = () => {};
         const inQueue = new Promise<void>((there) => (queued = there));
         void besideOrder(() => inQueue);
-        return timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one), queued).finally(queued);
+        return timeline.forwardToRooms(ids, to.map((r) => r.id), words, (one) => heard(to, one), queued).finally(queued);
       },
     ).finally(() => clearTimeout(long)).then(
       (all) => {
@@ -2223,9 +2224,9 @@ function useForwarding(client: Client, timeline: Timeline | undefined, say: (wor
       },
     );
   };
-  const [forwardTo] = useState(() => (ids: string[], to: RoomSummary[], onGone?: () => void) => forwardNow.current(ids, to, onGone));
+  const [forwardTo] = useState(() => (ids: string[], to: RoomSummary[], words: string, onGone?: () => void) => forwardNow.current(ids, to, words, onGone));
   // "Try again" for one of them: what waits there is sent once more; where nothing does, it is
-  // forwarded anew.
+  // forwarded anew, words and all.
   const forwardAgain = (room: RoomSummary) => {
     const run = sending;
     const outcome = run?.outcomes.get(room.id);
@@ -2238,7 +2239,7 @@ function useForwarding(client: Client, timeline: Timeline | undefined, say: (wor
     });
     const tried: Promise<SentTo | undefined> = outcome && outcome.waiting.length > 0
       ? client.sendAgain(room.id, outcome.waiting)
-      : timeline.forwardToRooms(run.ids, [room.id], () => undefined).then(([one]) => one);
+      : timeline.forwardToRooms(run.ids, [room.id], run.words, () => undefined).then(([one]) => one);
     tried.then(
       (one) => one && heard(run.rooms, one),
       (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
@@ -2266,8 +2267,8 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
   const [items, setItems] = useState<TimelineItem[]>([]);
   const [timeline, setTimeline] = useState<Timeline>();
   const [failed, setFailed] = useState(false);
-  // Where it is to go, once that was chosen; and whether it went on its way.
-  const [to, setTo] = useState<RoomSummary[]>();
+  // Where it is to go, once that was chosen, and with what words; and whether it went on its way.
+  const [to, setTo] = useState<{ rooms: RoomSummary[]; words: string }>();
   const [going, setGoing] = useState(false);
   const { forwardTo, forwardAgain, sending, setSending } = useForwarding(client, timeline, onSaid);
   const run = useRef<Promise<void>>(undefined);
@@ -2302,7 +2303,7 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
   useEffect(() => {
     if (going || lost || !to || !item) return;
     setGoing(true);
-    run.current = forwardTo([item], to, () => ended.current.onDone());
+    run.current = forwardTo([item], to.rooms, to.words, () => ended.current.onDone());
   }, [going, lost, to, item, forwardTo]);
   // (Another account comes on screen: nothing of this one's stays over it.)
   useEffect(() => {
@@ -2327,7 +2328,7 @@ function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
       />
     );
   }
-  return to || lost ? null : <ChooseRooms client={client} rooms={elsewhere} onChosen={setTo} onClose={onDone} />;
+  return to || lost ? null : <ChooseRooms client={client} rooms={elsewhere} onChosen={(rooms, words) => setTo({ rooms, words })} onClose={onDone} />;
 }
 
 /** The first message under the line above what is new, by its ID; none where there is no line. */
@@ -4138,10 +4139,10 @@ const EventRow = memo(function EventRow({
             <ChooseRooms
               client={client}
               rooms={elsewhere}
-              onChosen={(to) => {
+              onChosen={(to, words) => {
                 setAsking(undefined);
                 setProblem(undefined);
-                forwardTo([item.id], to);
+                forwardTo([item.id], to, words);
               }}
               onClose={() => setAsking(undefined)}
             />

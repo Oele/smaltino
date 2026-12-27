@@ -2990,22 +2990,30 @@ impl Timeline {
             .map_err(js_error)
     }
 
-    /// Forwards messages, in the order given, to each of several rooms, side by side;
-    /// resolves to a `SentTo` for each room, in the order of `room_ids`, and `on_sent` is
-    /// called with each as it comes, and with null once every room has them in its queue: a
-    /// page closed before that would lose them (`TimelineHandle::forward_to_rooms_telling`).
+    /// Forwards messages, in the order given, to each of several rooms, side by side, after
+    /// `words` of the user's own where those say something; resolves to a `SentTo` for each
+    /// room, in the order of `room_ids`, and `on_sent` is called with each as it comes, and with
+    /// null once every room has them in its queue: a page closed before that would lose them
+    /// (`TimelineHandle::forward_to_rooms_telling`).
     #[wasm_bindgen(js_name = forwardToRooms)]
     pub async fn forward_to_rooms(
         &self,
         ids: Vec<String>,
         room_ids: Vec<String>,
+        words: Option<String>,
         on_sent: Function,
     ) -> Result<JsValue, JsError> {
         let queued = callback::<()>(on_sent.clone());
         to_js(
             &self
                 .handle()?
-                .forward_to_rooms_telling(&ids, &room_ids, callback(on_sent), queued)
+                .forward_to_rooms_telling(
+                    &ids,
+                    &room_ids,
+                    words.as_deref(),
+                    callback(on_sent),
+                    queued,
+                )
                 .await,
         )
     }

@@ -1270,6 +1270,13 @@ dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 .message.found .bubble { background: var(--found-ground); }
 
 .forward-to { max-height: 60vh; overflow-y: auto; }
+/* Where a forward goes: the list gives way, so that the box for one's own words and the answers
+   under it are in sight without scrolling, also once the box has grown. Down to two of its rows:
+   in a window lower than that takes, all of the dialog scrolls. */
+dialog.choose-rooms[open] { display: flex; flex-direction: column; }
+dialog.choose-rooms > .dialog-body { display: flex; flex-direction: column; min-height: 0; }
+dialog.choose-rooms > .dialog-body > * { flex: none; }
+dialog.choose-rooms > .dialog-body > .forward-to:has(> :nth-child(2)) { flex: 0 1 auto; min-height: 6rem; }
 /* The spaces the user is in, above the list, as choice chips: one of them narrows it down. One
    row that moves sideways when the spaces are more than fit, as on Android. */
 /* (8 above them inside the row, which scrolls and so cuts off what lies outside it: a touch of

@@ -10912,15 +10912,16 @@ test("several messages are chosen and forwarded together", async ({ browser }) =
   await expect(line("the first glaze").getByRole("checkbox", { name: "Choose this message" })).toHaveAttribute("aria-checked", "true");
   await expect(line("the second glaze").getByRole("checkbox", { name: "Choose this message" })).toHaveAttribute("aria-checked", "false");
   await bar.getByRole("button", { name: "Forward" }).click();
+  await a.getByRole("textbox", { name: "Add a message (optional)" }).fill("my own glaze");
   await forwardTo(a, `Notes ${run}`);
   await expect(a.getByRole("status").filter({ hasText: `2 forwarded to Notes ${run}.` })).toBeVisible();
   await expect(composer(a)).toBeVisible();
-  // There, in the order they were said.
+  // There, in the order they were said, after the words written with them.
   await row(a, `Notes ${run}`).click();
   await expect(messages(a).getByText("the first glaze")).toBeVisible();
   await expect(messages(a).getByText("the third glaze")).toBeVisible();
   const said = await messages(a).locator(".text").allTextContents();
-  expect(said.filter((text) => text.includes("glaze"))).toEqual(["the first glaze", "the third glaze"]);
+  expect(said.filter((text) => text.includes("glaze"))).toEqual(["my own glaze", "the first glaze", "the third glaze"]);
 });
 
 // A message forwarded to several conversations at once (as Element X shares to several
@@ -11016,6 +11017,106 @@ test("a message is forwarded to several conversations at once, and each says how
     await row(a, room).click();
     await expect(messages(a).getByText("the glaze is ready")).toHaveCount(1);
   }
+});
+
+// Words of one's own with a forward: written in a box under the conversations to choose from,
+// in sight however many those are, and sent as a message of their own before what is forwarded,
+// in each conversation. The card of the message's link goes along. Blank ones are not sent.
+test("words of one's own go before a message that is forwarded, and its link's card goes along", async ({ browser }) => {
+  const run = runId();
+  const [ana, bo] = await Promise.all([register(`ana${run}`), register(`bo${run}`)]);
+  const [anaToken, boToken] = await Promise.all([apiToken(ana), apiToken(bo)]);
+  const kiln = await createPlainRoom(anaToken, `Kiln ${run}`);
+  const notes = await createPlainRoom(anaToken, `Notes ${run}`);
+  const shed = await createEncryptedRoom(anaToken, `Shed ${run}`, [bo]);
+  await joinRoom(boToken, shed);
+  // More conversations than the list has room for.
+  for (let n = 1; n <= 12; n++) await createPlainRoom(anaToken, `Shelf ${n} ${run}`);
+  const page = `https://glass.example.org/recipe${run}`;
+  await sendRaw(anaToken, kiln, {
+    msgtype: "m.text",
+    body: `the glaze: ${page}`,
+    "m.url_previews": [{ "matrix:matched_url": page, "og:title": "Deep blue", "og:description": "Four parts ash" }],
+  });
+  const a = await openPage(browser);
+  // Nothing is asked of the homeserver about the link because of the forward.
+  const asked: string[] = [];
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    asked.push(route.request().url());
+    return route.fulfill({ json: {} });
+  });
+  await signIn(a, ana);
+  await row(a, `Kiln ${run}`).click();
+  const said = messages(a).getByRole("listitem").filter({ has: a.locator(".text", { hasText: "the glaze:" }) });
+  const forward = async () => {
+    await said.locator(".text").first().hover();
+    await said.getByRole("button", { name: "More", exact: true }).click();
+    await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+  };
+  await forward();
+  const choosing = a.getByRole("dialog", { name: "Forward to" });
+  const words = choosing.getByRole("textbox", { name: "Add a message (optional)" });
+  const send = choosing.getByRole("button", { name: /^Forward/ });
+  // In sight as the dialog opens, in a low window too, and still once the box has grown to the
+  // four lines it grows to; Enter is a new line and sends nothing.
+  await a.setViewportSize({ width: 900, height: 520 });
+  const inSight = async () => {
+    for (const part of [words, send]) await expect(part).toBeInViewport({ ratio: 1 });
+    expect(await choosing.evaluate((dialog) => dialog.scrollHeight - dialog.clientHeight), "the dialog does not scroll").toBeLessThanOrEqual(1);
+  };
+  await inSight();
+  const low = (await words.boundingBox())!.height;
+  await words.click();
+  await a.keyboard.type("for **Bo**");
+  for (const more of ["and me", "and you", "and all"]) {
+    await a.keyboard.press("Enter");
+    await a.keyboard.type(more);
+  }
+  await expect(words).toHaveValue("for **Bo**\nand me\nand you\nand all");
+  const four = (await words.boundingBox())!.height;
+  expect(four).toBeGreaterThan(low + 40);
+  await inSight();
+  await a.keyboard.press("Enter");
+  await a.keyboard.type("and more");
+  expect((await words.boundingBox())!.height, "no higher than four lines").toBeLessThanOrEqual(four + 1);
+  await inSight();
+  await words.fill("for **Bo**\nand me");
+  await themedShots(a, "forward-words");
+  await a.setViewportSize({ width: 1280, height: 720 });
+  await forwardTo(a, `Notes ${run}`, `Shed ${run}`);
+  await expect(a.getByRole("dialog", { name: "Sent to 2 conversations" })).toBeVisible();
+  await a.keyboard.press("Escape");
+
+  // In the one that is not encrypted, as everyone reads it: the words, then the message, with its card.
+  const there = async () => (await rawEvents(anaToken, notes)).filter((e) => e.type === "m.room.message").map((e) => e.content).reverse();
+  await expect.poll(async () => (await there()).length).toBe(2);
+  const [mine, passed] = await there();
+  expect(mine).toMatchObject({ msgtype: "m.text", body: "for **Bo**\nand me", format: "org.matrix.custom.html" });
+  expect(String(mine!.formatted_body)).toContain("<strong>Bo</strong>");
+  expect(Object.keys(mine!)).not.toContain("com.famedly.app.forwarded");
+  expect(passed).toMatchObject({
+    body: `the glaze: ${page}`,
+    "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln }),
+    "m.url_previews": [expect.objectContaining({ "matrix:matched_url": page, "og:title": "Deep blue", "og:description": "Four parts ash" })],
+  });
+  // And in the encrypted one, as Bo reads it.
+  const b = await openPage(browser);
+  await signIn(b, bo);
+  await row(b, `Shed ${run}`).click();
+  const read = messages(b).locator(".text");
+  await expect(read.filter({ hasText: "the glaze:" })).toBeVisible();
+  const lines = await read.allTextContents();
+  expect(lines.findIndex((text) => text.startsWith("for Bo"))).toBe(lines.findIndex((text) => text.startsWith("the glaze:")) - 1);
+  await expect(messages(b).getByText("Deep blue")).toBeVisible();
+
+  // Only blanks: the message goes alone, and says where it went as ever.
+  await forward();
+  await expect(words).toHaveValue("");
+  await words.fill("  \n ");
+  await forwardTo(a, `Notes ${run}`);
+  await expect(toast(a)).toHaveText(`Forwarded to Notes ${run}.`);
+  await expect.poll(async () => (await there()).map((content) => content.body)).toEqual(["for **Bo**\nand me", `the glaze: ${page}`, `the glaze: ${page}`]);
+  expect(asked).toEqual([]);
 });
 
 // A message forwarded to another room says over what it says who first wrote it and when
