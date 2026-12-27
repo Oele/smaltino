@@ -129,8 +129,6 @@ type Draft =
 const SEEK_LOADS = 40;
 /** How many loads of older messages are tried before a room is opened at the message instead. */
 const SEEK_LOADS_AT_HAND = 2;
-/** How new a message must be to play its effect as it arrives: not one of a backlog. */
-const EFFECT_FRESH = 60_000;
 /** How long a message is still waited for once there is nothing older to load. */
 const SEEK_GRACE = 1500;
 /**
@@ -2408,7 +2406,7 @@ function Messages({
     if (!before || around) return;
     const at = events.findIndex((e) => e.id === before);
     if (at < 0) return;
-    const asked = events.slice(at + 1).findLast((e) => e.effect && Date.now() - e.timestamp < EFFECT_FRESH);
+    const asked = events.slice(at + 1).findLast((e) => e.effect && Date.now() < (e.effect_until ?? 0));
     if (asked?.effect && scroller.current && effectsWanted()) playEffect(asked.effect, scroller.current);
   }, [items, around]);
   useEffect(() => () => stopEffect(), []);

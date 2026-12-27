@@ -657,6 +657,9 @@ pub enum TimelineItem {
         /// The animation the message asks for, if any: played over the conversation when
         /// it arrives while that is open, or is sent from there.
         effect: Option<Effect>,
+        /// Until when that animation may begin, by this device's clock (`clock.rs`): a message
+        /// that is seen later than this is not new, and plays none.
+        effect_until: Option<u64>,
         /// Whether the message is nothing but emoji, one or many: shown larger than words
         /// are, as Element shows such a message.
         emoji_only: bool,
@@ -823,6 +826,20 @@ fn effect_of_content(content: &TimelineItemContent) -> Option<Effect> {
         }) => effect_of(message.msgtype()),
         _ => None,
     }
+}
+
+/// How long after it was sent a message may play its effect, in milliseconds.
+const EFFECT_FRESH_MS: u64 = 60_000;
+
+/// Until when an effect of `event` may begin, by this device's clock.
+fn effect_until(event: &EventTimelineItem, clock: &Clock) -> u64 {
+    let sent = event.timestamp().0.into();
+    let by_us = match event.original_json() {
+        Some(json) => clock.by(json).ours(sent),
+        // (Not at the server yet: dated by this device itself.)
+        None => sent,
+    };
+    by_us.saturating_add(EFFECT_FRESH_MS)
 }
 
 fn snake_case(camel: &str) -> String {
@@ -1638,6 +1655,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 }
                 _ => {}
             }
+            let effect = effect_of_content(event.content());
             let links = body.links_beside_hidden();
             let mentioned = event.content().as_message().and_then(Message::mentions);
             let typed = body.typed(event.is_editable(), mentioned);
@@ -1672,7 +1690,8 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 names_room,
-                effect: effect_of_content(event.content()),
+                effect,
+                effect_until: effect.map(|_| effect_until(event, &known.clock)),
                 shield: Shield::of(event),
                 shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
@@ -5329,6 +5348,7 @@ mod tests {
             highlighted: false,
             names_room: false,
             effect: None,
+            effect_until: None,
             emoji_only: false,
             words: None,
             links: None,

@@ -36,7 +36,7 @@ class RoomChangesTest : MadeRoomTest() {
         id = id, eventId = "$$id", sender = "@ada:test", senderName = null, senderNameAmbiguous = false,
         senderAvatar = null, timestamp = 1uL, isOwn = false, body = body, edited = false, sendState = null,
         reactions = emptyList(), replyTo = null, forwardedFrom = null, thread = null, editable = false,
-        actionable = true, readBy = emptyList(), highlighted = false, effect = null, emojiOnly = false,
+        actionable = true, readBy = emptyList(), highlighted = false, effect = null, effectUntil = null, emojiOnly = false,
         shield = null, sharedBy = null, linkPreview = BundledPreview.Absent, words = null, links = null, typed = null, folds = folds, namesRoom = false,
     )
 

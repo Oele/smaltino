@@ -1060,9 +1060,6 @@ private const val SEEK_LOADS = 40
 /** How many loads of older messages are tried before a room is opened at the message instead. */
 private const val SEEK_LOADS_AT_HAND = 2
 
-/** How new a message must be to play its effect as it arrives: not one of a backlog. */
-private const val EFFECT_FRESH = 60_000L
-
 /** Whether the user is in the room being shown, its threads included; not one they left and still look at. */
 private val LocalInRoom = compositionLocalOf { false }
 
@@ -2317,7 +2314,7 @@ private fun Messages(
         if (at < 0) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val asked = (items.lastIndex downTo at + 1).firstNotNullOfOrNull { index ->
-            (items[index] as? TimelineItem.Event)?.takeIf { it.effect != null && now - it.timestamp.toLong() < EFFECT_FRESH }
+            (items[index] as? TimelineItem.Event)?.takeIf { it.effect != null && now < (it.effectUntil?.toLong() ?: 0) }
         }?.effect
         if (asked != null && Effects.wanted(context)) playing = Playing(asked)
     }

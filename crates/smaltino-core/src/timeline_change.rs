@@ -426,6 +426,7 @@ mod tests {
             highlighted: false,
             names_room: false,
             effect: None,
+            effect_until: None,
             emoji_only: false,
             words: None,
             links: None,

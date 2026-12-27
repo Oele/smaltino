@@ -455,3 +455,51 @@ async fn an_emoji_shows_in_a_call_on_a_device_whose_clock_is_a_minute_ahead() {
     others.leave();
     ones.leave();
 }
+
+/// A message that asks for an effect plays it on a device whose clock is `off`, and no longer
+/// than a minute after it was sent.
+async fn an_effect_on_a_device_with_its_clock(off: i64, tag: &str) {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let (writer, reader, room) = two(
+        &store,
+        &lab,
+        (&format!("fee{tag}"), 0),
+        (&format!("gus{tag}"), off),
+    )
+    .await;
+    let (on_written, _written) = channel::<Vec<TimelineItem>>();
+    let writing = writer.app.open_timeline(&room, on_written).await.unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _reading = reader.app.open_timeline(&room, on_items).await.unwrap();
+    // (Nothing was sent from the reader's device yet, by which it would know the time.)
+    writing.send_text("fired at last 🎉").await.unwrap();
+    let until = wait_for(&mut items, "the message with its effect", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                effect: Some(_),
+                effect_until,
+                ..
+            } => Some(effect_until.expect("until when it plays")),
+            _ => None,
+        })
+    })
+    .await;
+    let here = right_now() + off;
+    let left = signed(until) - here;
+    assert!(
+        (20_000..=MINUTE + 3_000).contains(&left),
+        "{left} ms left to play it in, on a clock {off} ms off"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_effect_plays_where_the_clock_is_a_minute_ahead() {
+    Box::pin(an_effect_on_a_device_with_its_clock(MINUTE, "ahead")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_effect_plays_no_longer_where_the_clock_is_behind() {
+    Box::pin(an_effect_on_a_device_with_its_clock(-10 * MINUTE, "behind")).await;
+}
