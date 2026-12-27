@@ -32,6 +32,9 @@
 #                                     for it and clears away again: three in the main
 #                                     checkout, two in one beside it. SMALTINO_IOS_WORKERS=N
 #                                     says otherwise (1: one after the other).
+#                                     SMALTINO_IOS_SYNAPSE_HALF=0 or 1 has Synapse take every
+#                                     other class of the whole suite, by their names: 0 and 1
+#                                     are each other's rest (scripts/ios-nightly.sh).
 #                                     SMALTINO_IOS_ITERATIONS=N runs what was chosen N times
 #                                     over, for a test that fails now and then; a test that
 #                                     failed is not run again.
@@ -413,6 +416,14 @@ case "$command" in
         status=0
         if [ -z "${SMALTINO_IOS_TEST:-}" ]; then
             for i in "${!servers[@]}"; do
+                only=()
+                if [ "${servers[$i]}" = synapse ] && [ -n "${SMALTINO_IOS_SYNAPSE_HALF:-}" ]; then
+                    mapfile -t wanted < <(grep -hoE '^(final )?class [A-Za-z0-9]+Tests:' ios/SmaltinoUITests/*.swift \
+                        | sed -E 's/.*class //; s/:$//' | LC_ALL=C sort -u | awk -v half="$SMALTINO_IOS_SYNAPSE_HALF" 'NR % 2 == half')
+                    [ "${#wanted[@]}" -gt 0 ] || { echo "no half $SMALTINO_IOS_SYNAPSE_HALF of the classes" >&2; exit 2; }
+                    for test in "${wanted[@]}"; do only+=(-only-testing:"SmaltinoUITests/$test"); done
+                    echo "ios-synapse takes ${#wanted[@]} classes, half $SMALTINO_IOS_SYNAPSE_HALF"
+                fi
                 # (In the background and waited for at once: as part of `||` the function
                 # would run without `set -e`, and go on past a step that failed.)
                 run_tests "${servers[$i]}" "${simulators[$i]}" &

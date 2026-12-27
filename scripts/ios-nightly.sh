@@ -14,6 +14,9 @@
 # that then passed counts as passed on its server's line, and has a line of its own beneath,
 # "  flaky: Class/test(), first failure: MESSAGE (File.swift:LINE)", so that a test that fails
 # now and then does not turn the night red and is still seen.
+# Synapse runs half of the classes a night, every other one, and the rest the night after: both
+# servers whole took from 00:50 until half past six in December 2026, into the work of the
+# morning. SMALTINO_IOS_SYNAPSE_HALF=0 or 1 says which half, "whole" all of them.
 # SMALTINO_IOS_NIGHTLY_DIR=DIR writes all of the above to DIR instead (a trial run beside the
 # real nightly; with SMALTINO_IOS_TEST, for example).
 #
@@ -33,6 +36,10 @@ since=$(date +%s)
 commit=$(git rev-parse --short HEAD)
 # (The suite runs what is in the checkout, committed or not: say when that is not HEAD.)
 [ -z "$(git status --porcelain -- ios crates)" ] || commit="$commit with changes not committed"
+
+half=${SMALTINO_IOS_SYNAPSE_HALF:-$(( since / 86400 % 2 ))}
+[ "$half" != whole ] || half=
+export SMALTINO_IOS_SYNAPSE_HALF=$half
 
 # Only the xcodebuild invocations reached by this attempt write here. The rolling
 # .lab/ios/test-SERVER.log files may belong to another night or a daytime run.
@@ -220,6 +227,7 @@ done
     else verdict=clean; fi
     echo "iOS nightly $day $began-$ended, $commit: $verdict"
     printf '%s\n' "${lines[@]}"
+    [ -z "$half" ] || echo "  (synapse: half $half of the classes, the rest tomorrow)"
     [ "$status" -eq 0 ] || { echo "last lines of $log:"; tail -5 "$log" | sed 's/^/  /'; }
 } > "$out/latest.txt.new" && mv "$out/latest.txt.new" "$out/latest.txt"
 cp "$out/latest.txt" "$out/$day.txt"
