@@ -129,6 +129,18 @@ fn next(error: &Error, lasted: Duration, going_on: bool) -> Next {
     }
 }
 
+/// What the first of the two to finish came to, with the other gone by then, and what it held
+/// or stood in line for let go of. (`select` alone leaves it where the caller pinned it, no
+/// longer going on: the SDK's lock on its store, which a join's answer takes at its end to note
+/// a conversation of two, was then never free again, for the same note below nor for any sync.
+/// The device heard nothing more until the app was started again.)
+async fn first<A, B>(one: impl Future<Output = A>, other: impl Future<Output = B>) -> Either<A, B> {
+    match select(pin!(one), pin!(other)).await {
+        Either::Left((one, _)) => Either::Left(one),
+        Either::Right((other, _)) => Either::Right(other),
+    }
+}
+
 impl App {
     /// Joins a room, and returns it once the server says that the user is in it, or sync does:
     /// after minutes, for a large room on another server (see the top of this file).
@@ -143,11 +155,9 @@ impl App {
             },
             Way::Through(..) => false,
         };
-        let answered = pin!(self.asked_until_joined(&way));
-        let brought = pin!(self.brought_by_sync(&way));
-        match select(answered, brought).await {
-            Either::Left((joined, _)) => joined,
-            Either::Right((room, _)) => {
+        match first(self.asked_until_joined(&way), self.brought_by_sync(&way)).await {
+            Either::Left(joined) => joined,
+            Either::Right(room) => {
                 tracing::info!(room = %room.room_id(), "joined, as sync says; the server's answer did not come");
                 if direct && let Err(e) = room.set_is_direct(true).await {
                     tracing::warn!(room = %room.room_id(), "not noted as a conversation of two: {e}");
@@ -285,6 +295,30 @@ mod tests {
             ),
         };
         answer(status, body)
+    }
+
+    /// Sync brings the room while the server's answer to the join is at its last, holding a lock
+    /// or in line for one: whatever is done next that needs the lock has it.
+    #[tokio::test]
+    async fn the_one_that_came_second_holds_nothing() {
+        let lock = tokio::sync::Mutex::new(());
+        let held = async {
+            let _held = lock.lock().await;
+            sleep(LATE).await;
+        };
+        let brought = first(held, sleep(SOON)).await;
+        assert!(matches!(brought, Either::Right(())));
+        drop(lock.try_lock().expect("let go of"));
+
+        let own = lock.lock().await;
+        let in_line = async {
+            let _held = lock.lock().await;
+        };
+        let brought = first(in_line, sleep(SOON)).await;
+        assert!(matches!(brought, Either::Right(())));
+        drop(own);
+        let after = matrix_sdk::timeout::timeout(lock.lock(), LATE).await;
+        assert!(after.is_ok(), "the lock went to one that no longer asks");
     }
 
     /// A proxy whose time was up, and a join that is going on already, are no failure:
