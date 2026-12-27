@@ -533,8 +533,14 @@ final class AccountsTests: AppTest {
         try await eventually("Bea's one on the icon", seconds: 60) { self.onIcon() == 1 }
         try await Task.sleep(for: .seconds(5))
         XCTAssertNotEqual(app.state, .runningForeground, "the app, still out of sight")
-        pullDownNotifications()
-        XCTAssertTrue(notified("Celadon, for Bea.", bea.userId).waitForExistence(timeout: 15), "Bea's notification, which stays")
+        // (Not while its banner is still there, which would be taken hold of instead.)
+        let hers = notified("Celadon, for Bea.", bea.userId)
+        XCTAssertTrue(hers.waitForNonExistence(timeout: 30), "the banner gone by itself")
+        for _ in 0..<3 where !hers.exists {
+            pullDownNotifications()
+            _ = hers.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(hers.exists, "Bea's notification, which stays")
         XCTAssertFalse(notified("Cone six, for Ada.", ada.userId).exists, "Ada's, read on another device")
         shot("accounts-read-elsewhere")
     }
