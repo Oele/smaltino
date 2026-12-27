@@ -644,6 +644,8 @@ class ChatTest : AppTest() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         waitFor("the conversations to share to", hasText(t("Share to")))
+        // (The box for words of one's own is a forward's: what is shared has its own.)
+        assertTrue("no box here", app.onAllNodes(hasTestTag("forward-words")).fetchSemanticsNodes().isEmpty())
         // Sought by name: only the one that has it.
         app.onNodeWithTag("rooms-search").performTextInput("ki")
         waitUntil("the shed, not by that name") {
@@ -1487,12 +1489,13 @@ class ChatTest : AppTest() {
         shotInEach("banner-choosing")
         app.onNodeWithTag("forward-chosen").performClick()
         waitFor("where to", hasText(t("Forward to")))
+        app.onNodeWithTag("forward-words").performTextInput("my own glaze")
         app.onNodeWithText("Notes").performClick()
         waitFor("how many, on the way", hasTestTag("send-to") and hasText(t("Forward to 1 conversation")))
         app.onNodeWithTag("send-to").performClick()
         waitFor("said so", hasText(t("{n} forwarded to {room}.", "n" to 2, "room" to "Notes")))
         waitFor("the box again", hasTestTag("composer"))
-        // There, in the order they were said: the first above the third.
+        // There, in the order they were said, under the words written with them.
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasText("Notes"))
         app.onNodeWithText("Notes").performClick()
@@ -1501,6 +1504,9 @@ class ChatTest : AppTest() {
         val first = app.onNode(hasText("the first glaze")).fetchSemanticsNode().boundsInWindow.top
         val third = app.onNode(hasText("the third glaze")).fetchSemanticsNode().boundsInWindow.top
         assertTrue("the first ($first) above the third ($third)", first < third)
+        waitFor("the words there", hasText("my own glaze"))
+        val words = app.onNode(hasText("my own glaze")).fetchSemanticsNode().boundsInWindow.top
+        assertTrue("the words ($words) above the first ($first)", words < first)
         assertTrue("not the second", app.onAllNodes(hasText("the second glaze")).fetchSemanticsNodes().isEmpty())
     }
 

@@ -117,18 +117,20 @@ final class MessageActionTests: RoomTest {
         app.buttons["forward-chosen"].tap()
         XCTAssertTrue(there.waitForExistence(timeout: 15), "where to")
         there.tap()
+        write("my own glaze", in: "forward-words")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == 'Forward to 1 conversation'"))
             .firstMatch.waitForExistence(timeout: 10), "how many, on the way to send")
         element("send-to").tap()
         XCTAssertTrue(showing("2 forwarded to \(notes).").waitForExistence(timeout: 30), "word that they were sent on")
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
         XCTAssertFalse(app.buttons.matching(identifier: "choose").firstMatch.exists, "no marks any more")
-        // There, in the order they were said: the first before the third.
+        // There, in the order they were said, after the words written with them.
         try await eventually("both in the other room, the first before the third") {
             // (Newest first.)
             let sent = try await ben.events(in: notesId).filter { $0["sender"] as? String == me.userId }.compactMap(said)
             guard let third = sent.firstIndex(of: "the third glaze"), let first = sent.firstIndex(of: "the first glaze") else { return false }
             XCTAssertLessThan(third, first, "the third was sent on after the first: \(sent)")
+            XCTAssertEqual(sent.firstIndex(of: "my own glaze"), first + 1, "the words just before the first: \(sent)")
             return true
         }
 

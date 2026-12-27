@@ -3580,19 +3580,26 @@ impl Timeline {
         in_runtime(async move { Ok(self.handle.forward(&id, &to_room_id).await?) }).await
     }
 
-    /// Forwards messages, in the order given, to each of several rooms, side by side:
-    /// `listener` is told how it went in each, as each one's outcome comes; all of them at the
-    /// end, in the order of `room_ids` (`TimelineHandle::forward_to_rooms`).
+    /// Forwards messages, in the order given, to each of several rooms, side by side, after
+    /// `words` of the user's own where those say something: `listener` is told how it went in
+    /// each, as each one's outcome comes; all of them at the end, in the order of `room_ids`
+    /// (`TimelineHandle::forward_to_rooms_telling`).
     pub async fn forward_to_rooms(
         self: Arc<Self>,
         ids: Vec<String>,
         room_ids: Vec<String>,
+        words: Option<String>,
         listener: Arc<dyn SentToListener>,
     ) -> Result<Vec<smaltino_core::SentTo>, ClientError> {
         in_runtime(async move {
             let told: smaltino_core::Callback<smaltino_core::SentTo> =
                 Box::new(move |sent| listener.on_sent(sent));
-            Ok(self.handle.forward_to_rooms(&ids, &room_ids, told).await)
+            let words = words.as_deref();
+            let queued = Box::new(|()| {});
+            Ok(self
+                .handle
+                .forward_to_rooms_telling(&ids, &room_ids, words, told, queued)
+                .await)
         })
         .await
     }

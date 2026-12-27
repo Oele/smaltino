@@ -2039,7 +2039,7 @@ class FilesTest : AppTest() {
                         ViewerActions(
                             client, room, viewed, openTimeline(client, room, null, file.eventId),
                             inspect = {}, selected = { true }, onShow = {},
-                            onForward = { item, sent, to ->
+                            onForward = { item, sent, to, _ ->
                                 assertEquals(notes, to.single().id)
                                 assertEquals("the message's one file", item.id, sent)
                                 forwarded.set(item.eventId)
@@ -2383,6 +2383,7 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("viewer-forward").performClick()
         waitFor("Notes to choose", hasTestTag("choose-rooms"))
         app.onNode(hasText("Notes") and hasAnyAncestor(hasTestTag("choose-rooms"))).performClick()
+        app.onNodeWithTag("forward-words").performTextReplacement("the second of them")
         waitFor("the way to send it", hasTestTag("send-to") and isEnabled())
         app.onNodeWithTag("send-to").performClick()
         waitFor("the forward confirmed", hasText(t("Forwarded to {room}.", "room" to "Notes")))

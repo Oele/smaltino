@@ -802,7 +802,7 @@ internal fun MediaViewer(
     here: OpenTimeline?,
     inspect: (String) -> Unit = {},
     onShow: (String) -> Unit,
-    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>, String) -> Unit,
     onProblem: (String) -> Unit,
     /** What the page under it says for a moment, said over this too: that a file could not be kept or shared. */
     told: MutableState<Told?>,
@@ -928,7 +928,7 @@ internal fun ViewerActions(
     inspect: (String) -> Unit,
     selected: () -> Boolean,
     onShow: (String) -> Unit,
-    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>, String) -> Unit,
     onProblem: (String) -> Unit,
     onClose: () -> Unit,
     behind: List<ViewerWay> = emptyList(),
@@ -1021,7 +1021,7 @@ internal fun ViewerActions(
         if (choosing) {
             if (rooms.isEmpty()) {
                 LaunchedEffect(Unit) { choosing = false }
-            } else ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
+            } else ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to, words ->
                 val target = current()
                 val file = target?.let { fileIn(it, viewed.media) }
                 val available = destinations(listed.value?.rooms.orEmpty(), roomId)
@@ -1029,7 +1029,7 @@ internal fun ViewerActions(
                     to.isNotEmpty() && to.all { room -> available.any { it.id == room.id } }
                 ) {
                     choosing = false
-                    onForward(target, file.id, to)
+                    onForward(target, file.id, to, words)
                     onClose()
                 }
             }, onDismiss = { choosing = false })

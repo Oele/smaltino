@@ -1221,17 +1221,19 @@ internal fun openTimeline(client: Client, roomId: String, thread: String?, at: S
 }
 
 /**
- * Forwards the messages [ids] of the conversation [open] to the rooms [to]: from the
- * conversation itself, and from a picture opened in the room's info. To one, a toast says
- * where it went ([told]), unless it did not, and before that, where it takes a while, that it
- * is on its way (a file is fetched first, and goes up again); to several, or where it did not
- * go, how it went in each is handed over to be shown ([onSummary], SendTo.kt).
+ * Forwards the messages [ids] of the conversation [open] to the rooms [to], after [words] of
+ * the user's own where those say something: from the conversation itself, and from a picture
+ * opened in the room's info. To one, a toast says where it went ([told]), unless it did not,
+ * and before that, where it takes a while, that it is on its way (a file is fetched first, and
+ * goes up again); to several, or where it did not go, how it went in each is handed over to be
+ * shown ([onSummary], SendTo.kt).
  */
 internal fun forwardMessages(
     client: Client,
     open: Timeline,
     ids: List<String>,
     to: List<RoomSummary>,
+    words: String,
     scope: CoroutineScope,
     told: MutableState<Told?>,
     onSummary: (SendingTo) -> Unit,
@@ -1242,7 +1244,7 @@ internal fun forwardMessages(
         override fun onSent(sent: SentTo) {}
     }
     val run = SendingTo(to) { room, was ->
-        if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
+        if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), words, quiet).first()
     }
     val one = to.singleOrNull()
     if (one == null) onSummary(run)
@@ -1254,7 +1256,7 @@ internal fun forwardMessages(
     }
     SendOrder.launchAfter(scope, to.map { it.id }) {
         try {
-            val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
+            val all = open.forwardToRooms(ids, to.map { it.id }, words, run.listener)
             long?.cancel()
             val first = all.firstOrNull()
             if (one != null && first != null) {
@@ -1449,9 +1451,9 @@ private fun ConversationAt(
     // Messages forwarded to several conversations at once: where, and how it went in each so
     // far, while that is shown (SendTo.kt). To one, a toast says where it went, unless it did not.
     var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
-    fun forwardTo(ids: List<String>, to: List<RoomSummary>) {
+    fun forwardTo(ids: List<String>, to: List<RoomSummary>, words: String) {
         val open = timeline ?: return
-        forwardMessages(client, open, ids, to, scope, told, onSummary = { sending = it })
+        forwardMessages(client, open, ids, to, words, scope, told, onSummary = { sending = it })
     }
     // A reaction given, from under the message or from its actions, is felt; one taken back
     // is not (Tokens.kt, Haptics).
@@ -1646,12 +1648,12 @@ private fun ConversationAt(
                         client,
                         count = chosen?.size ?: 0,
                         rooms = elsewhere,
-                        onForward = { to ->
+                        onForward = { to, words ->
                             // In the order they were said, whatever the order they were chosen in.
                             val all = chosen.orEmpty()
                             val ids = items.filterIsInstance<TimelineItem.Event>().filter { it.id in all }.sortedBy { it.timestamp }.map { it.id }
                             chosen = null
-                            forwardTo(ids, to)
+                            forwardTo(ids, to, words)
                         },
                         onCancel = { chosen = null },
                     )
@@ -1709,7 +1711,7 @@ private fun ConversationAt(
         MediaViewer(
             client, roomId, entries, opened, backTo, share, save, here,
             onShow = LocalGoToMessage.current,
-            onForward = { _, file, to -> forwardTo(listOf(file), to) },
+            onForward = { _, file, to, words -> forwardTo(listOf(file), to, words) },
             onProblem = ::refuse,
             told = told,
         ) { viewing = null }
@@ -1754,7 +1756,7 @@ private fun ConversationAt(
             source = timeline?.takeIf { Developer.on }?.let { open -> suspend { open.eventSource(item.id) } },
             onChoose = if (forwardable(item) && elsewhere.isNotEmpty()) ({ chosen = setOf(item.id) }) else null,
             rooms = elsewhere,
-            onForward = { to -> forwardTo(listOf(item.id), to) },
+            onForward = { to, words -> forwardTo(listOf(item.id), to, words) },
             // (The server takes a report only of a message it has, from someone in the room.)
             onReport = if (inRoom && item.eventId != null) ({ why, ignore -> report(item, why, ignore) }) else null,
             onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },

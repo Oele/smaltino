@@ -256,10 +256,10 @@ private struct ForwardMedia: View {
             NavigationStack {
                 Group {
                     if file != nil {
-                        ChooseRooms(session: session, rooms: destinations(session.rooms, here: roomId), way: .forward) { chosen in
+                        ChooseRooms(session: session, rooms: destinations(session.rooms, here: roomId), way: .forward) { chosen, words in
                             guard let file else { return }
                             work.open(session, roomId: roomId, conversation: source)
-                            work.forward([file], to: chosen, summed: true)
+                            work.forward([file], to: chosen, after: words, summed: true)
                         }
                     } else if may(), conversation == nil, around.failed == nil, !around.isOpen(session, in: roomId) || around.opening {
                         LoadingView(words: t("Loading…"))

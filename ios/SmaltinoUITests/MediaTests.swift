@@ -227,9 +227,10 @@ final class MediaTests: AppTest {
         more.tap()
         tap(forward, until: there, "where to")
         there.tap()
+        write("a tile", in: "forward-words")
         send.tap()
         XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
-        try await eventually("the picture alone went there") { try await forwarded() == ["tile.png"] }
+        try await eventually("the picture alone went there, after the words") { try await forwarded() == ["a tile", "tile.png"] }
         element("sent-done").tap()
         XCTAssertTrue(element("sent-done").waitForNonExistence(timeout: 10))
 
@@ -260,7 +261,7 @@ final class MediaTests: AppTest {
         there.tap()
         send.tap()
         XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
-        try await eventually("and the video after it") { try await forwarded() == ["tile.png", "kiln.mp4"] }
+        try await eventually("and the video after it") { try await forwarded() == ["a tile", "tile.png", "kiln.mp4"] }
         let latest = try await ben.events(in: notesId).first { $0["type"] as? String == "m.room.message" }
         XCTAssertEqual(latest.map { content($0)["body"] as? String }, "the kiln film, corrected")
         element("sent-done").tap()
