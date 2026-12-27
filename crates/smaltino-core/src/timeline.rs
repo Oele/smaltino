@@ -30,7 +30,7 @@ use matrix_sdk::{
             unstable_start::UnstablePollStartEventContent,
         },
         events::room::{
-            MediaSource,
+            ImageInfo, MediaSource,
             message::{
                 EmoteMessageEventContent, FormattedBody, MessageFormat, MessageType,
                 RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
@@ -851,6 +851,30 @@ fn handle(source: &MediaSource) -> String {
     serde_json::to_string(source).unwrap_or_default()
 }
 
+/// The small version of a picture, where it shows what the picture does. One of quite another
+/// shape is a piece cut out of it: some apps send a square, which in the place of a very wide
+/// picture is a small square with nothing beside it. Then the picture itself is shown.
+fn small_version(info: &ImageInfo) -> Option<&MediaSource> {
+    let small = info.thumbnail_info.as_deref();
+    let sides = (
+        info.width.zip(info.height),
+        small.and_then(|small| small.width.zip(small.height)),
+    );
+    let is_piece = if let (Some((width, height)), Some((small_width, small_height))) = sides {
+        let area = |a: UInt, b: UInt| u128::from(u64::from(a)) * u128::from(u64::from(b));
+        // (As it lies or on its side: the measures of a photo may be from before it was turned.)
+        let [as_it_lies, on_its_side] = [
+            (area(width, small_height), area(height, small_width)),
+            (area(width, small_width), area(height, small_height)),
+        ]
+        .map(|(a, b)| a.max(b) * 2 <= a.min(b) * 3);
+        !as_it_lies && !on_its_side
+    } else {
+        false
+    };
+    info.thumbnail_source.as_ref().filter(|_| !is_piece)
+}
+
 /// An attachment's body. `formatted` is its caption with its formatting, if it has any.
 fn media(
     kind: MediaKind,
@@ -1201,7 +1225,7 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
                 width: i.width,
                 height: i.height,
                 duration: None,
-                thumbnail: i.thumbnail_source.as_ref(),
+                thumbnail: small_version(i),
                 voice: false,
                 waveform: Vec::new(),
             }),
@@ -1373,7 +1397,7 @@ pub(crate) fn describe_sticker(content: &StickerEventContent) -> EventBody {
             width: info.width,
             height: info.height,
             duration: None,
-            thumbnail: info.thumbnail_source.as_ref(),
+            thumbnail: small_version(info),
             voice: false,
             waveform: Vec::new(),
         }),
@@ -5503,6 +5527,41 @@ mod tests {
             "msgtype": "m.gallery", "body": "x", "itemtypes": [],
         }));
         assert!(matches!(empty, EventBody::Unsupported { .. }));
+    }
+
+    /// A small version of the shape of its picture stands in for it; a square cut out of a very
+    /// wide one does not.
+    #[test]
+    fn a_piece_of_a_picture_is_not_its_small_version() {
+        let small = |(w, h): (u32, u32), info: Option<(u32, u32)>| {
+            let mut content = serde_json::json!({
+                "msgtype": "m.image", "body": "wide.jpg", "url": "mxc://example.org/whole",
+                "info": { "w": w, "h": h, "thumbnail_url": "mxc://example.org/small" },
+            });
+            if let Some((w, h)) = info {
+                content["info"]["thumbnail_info"] = serde_json::json!({ "w": w, "h": h });
+            }
+            let msgtype: MessageType = serde_json::from_value(content).unwrap();
+            match super::describe_msgtype(&msgtype, msgtype.body().to_owned()) {
+                EventBody::Media { thumbnail, .. } => thumbnail.is_some(),
+                _ => panic!("not a picture"),
+            }
+        };
+        for (whole, of_it) in [
+            ((4_000, 3_000), (800, 600)),
+            // Rounded, cut by a little, or turned since it was measured.
+            ((4_000, 350), (800, 70)),
+            ((4_000, 3_001), (800, 601)),
+            ((1_200, 900), (320, 320)),
+            ((4_000, 3_000), (600, 800)),
+            ((4_000, 400), (80, 800)),
+        ] {
+            assert!(small(whole, Some(of_it)), "{of_it:?} of {whole:?}");
+        }
+        for (whole, piece) in [((4_000, 400), (320, 320)), ((500, 9_000), (320, 320))] {
+            assert!(!small(whole, Some(piece)), "{piece:?} of {whole:?}");
+        }
+        assert!(small((4_000, 400), None), "nothing said of its measures");
     }
 
     /// The SDK's filter leaves out the messages of types it does not know: a gallery and
