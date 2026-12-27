@@ -1642,20 +1642,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 ),
                 _ => (false, Vec::new(), None, false),
             };
-            let mut body = body_of(event);
-            match &mut body {
-                EventBody::Call { standing } => *standing = known.calls.standing(event),
-                EventBody::LiveLocation { live, until, .. } => {
-                    let now = known.clock.now();
-                    let not_stopped = *live
-                        || event
-                            .event_id()
-                            .is_some_and(|id| known.not_stopped.contains(id));
-                    *live = not_stopped && now < *until;
-                    *until = known.clock.ahead().ours(*until);
-                }
-                _ => {}
-            }
+            let body = body_now(event, known);
             let effect = effect_of_content(event.content());
             let links = body.links_beside_hidden();
             let mentioned = event.content().as_message().and_then(Message::mentions);
@@ -1705,6 +1692,26 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
             }
         }
     }
+}
+
+/// What a message says, with what else is known now: how its call stands, and whether the place
+/// it shares is still shared, by this device's clock.
+fn body_now(event: &EventTimelineItem, known: &Known) -> EventBody {
+    let mut body = body_of(event);
+    match &mut body {
+        EventBody::Call { standing } => *standing = known.calls.standing(event),
+        EventBody::LiveLocation { live, until, .. } => {
+            let now = known.clock.now();
+            let not_stopped = *live
+                || event
+                    .event_id()
+                    .is_some_and(|id| known.not_stopped.contains(id));
+            *live = not_stopped && now < *until;
+            *until = known.clock.ahead().ours(*until);
+        }
+        _ => {}
+    }
+    body
 }
 
 /// How far a message of one's own has come.
