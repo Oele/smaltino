@@ -336,11 +336,13 @@ final class Push {
 
     /// Nothing waits in these rooms of `userId` any more: what was announced of messages and
     /// invitations there, by `then` at the latest, goes. Not a call, which says itself what
-    /// becomes of it (CallNotifications.swift), nor that an answer was not sent.
-    func done(with rooms: Set<String>, of userId: String, before then: Date? = nil) {
-        guard !rooms.isEmpty else { return }
+    /// becomes of it (CallNotifications.swift), nor that an answer was not sent. (The task it
+    /// goes in, for who has to wait for that.)
+    @discardableResult
+    func done(with rooms: Set<String>, of userId: String, before then: Date? = nil) -> Task<Void, Never>? {
+        guard !rooms.isEmpty else { return nil }
         let center = UNUserNotificationCenter.current()
-        Task {
+        return Task {
             let done = await center.deliveredNotifications().filter { shown in
                 let content = shown.request.content
                 let told = content.userInfo
@@ -352,6 +354,20 @@ final class Push {
             }.map(\.request.identifier)
             if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
         }
+    }
+
+    /// Something was read on another device, by the account whose tag here is `tag` (else the
+    /// one awake): its homeserver said so with a push that names no event, only how much is
+    /// still unread. iOS has put that number on the icon; what was said of the messages read
+    /// goes, as at once on Android. Says whether the account could be woken for it.
+    func readElsewhere(tag: String?) async -> Bool {
+        let userId = tag.flatMap(AccountsHere.account(tagged:))
+        // (Of an account that has left this device.)
+        if tag != nil, userId == nil { return false }
+        return await Background.shared.awake("read elsewhere", in: nil, as: userId) { session in
+            await session.readElsewhere()
+            return true
+        } ?? false
     }
 
     /// The conversation `roomId` of `userId` is on screen, in the view that `view` marks.
@@ -564,6 +580,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         // Tried again at the next start.
         NSLog("smaltino: Apple gave no token: \(error.localizedDescription)")
+    }
+
+    /// iOS woke or started the app out of sight for a push that names no event: something was
+    /// read on another device (`Push.readElsewhere`). On screen the app hears of that itself.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard userInfo["event_id"] == nil, application.applicationState == .background else { return .noData }
+        return await Push.shared.readElsewhere(tag: userInfo["account"] as? String) ? .newData : .failed
     }
 
     /// While the app is on screen, a message or an invitation for another room than the

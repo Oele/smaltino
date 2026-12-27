@@ -224,11 +224,34 @@ final class Session {
     private func doneWhileAway(before then: Date) {
         Task { [weak self] in
             guard let client = self?.client, await client.caughtUp() else { return }
-            // (The list hears of it a moment after.)
-            try? await Task.sleep(for: .seconds(1))
-            guard let self, self.roomList != nil else { return }
-            Push.shared.done(with: Set(self.roomsUnheard.filter { !Self.waits($0) }.map(\.id)), of: self.userId, before: then)
+            await self?.takeDoneAway(before: then)
         }
+    }
+
+    /// Something was read on another device while the app is out of sight, and iOS woke it to
+    /// hear what (`Push.readElsewhere`): what was announced there goes. Half a minute is all
+    /// iOS gives for it, and the core pauses in that too: a server that takes longer to answer
+    /// is heard the next time.
+    func readElsewhere() async {
+        let since = Date()
+        let client = client
+        let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+        Task { answer.yield(await client.caughtUp()) }
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            answer.yield(false)
+        }
+        guard await answers.first(where: { _ in true }) == true else { return }
+        await takeDoneAway(before: since)
+    }
+
+    /// Takes away what was announced before `then` in the rooms where nothing waits any more,
+    /// once the list has them as they are now.
+    private func takeDoneAway(before then: Date) async {
+        // (The list hears of it a moment after the core has caught up.)
+        try? await Task.sleep(for: .seconds(1))
+        guard roomList != nil else { return }
+        await Push.shared.done(with: Set(roomsUnheard.filter { !Self.waits($0) }.map(\.id)), of: userId, before: then)?.value
     }
 
     /// Notes which rooms this account is in, where the extension for notifications looks to

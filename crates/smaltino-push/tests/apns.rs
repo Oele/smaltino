@@ -272,8 +272,8 @@ async fn a_notification_reaches_apple_with_what_the_app_needs_and_no_more() {
 
 /// A pusher the app made with a tag for its account (`data.account`, which the homeserver
 /// passes back with every notification): Apple is told it beside the room and the event,
-/// for the app's extension to know whose the notification is. A number alone, for the
-/// app's icon, has no need of it.
+/// for the app's extension to know whose the notification is. Beside a number alone too, for
+/// the app, which is woken to hear what that account read elsewhere.
 #[tokio::test]
 async fn the_tag_of_the_account_goes_along_where_the_pusher_has_one() {
     let (gateway, apple) = started().await;
@@ -305,7 +305,7 @@ async fn the_tag_of_the_account_goes_along_where_the_pusher_has_one() {
                 "room_id": "!room:example.org",
                 "account": "3f9a0c2e",
             }),
-            &json!({ "aps": { "badge": 0 } }),
+            &json!({ "aps": { "badge": 0, "content-available": 1 }, "account": "3f9a0c2e" }),
         ]
     );
 }
@@ -356,7 +356,8 @@ async fn a_sound_said_in_a_list_of_actions_is_heard_too() {
 #[tokio::test]
 async fn how_much_is_unread_alone_changes_the_number_and_announces_nothing() {
     let (gateway, apple) = started().await;
-    // Read on another device: the homeserver says the number and no event.
+    // Read on another device: the homeserver says the number and no event. The app is woken
+    // for it, to take away what it said of what was read.
     let (status, _) = notify(
         &gateway,
         json!({ "counts": { "unread": 0 }, "devices": [device("a1b2c3")] }),
@@ -369,7 +370,10 @@ async fn how_much_is_unread_alone_changes_the_number_and_announces_nothing() {
     let [taken] = &apple.taken[..] else {
         panic!("not one notification: {:?}", apple.taken)
     };
-    assert_eq!(taken.payload, json!({ "aps": { "badge": 0 } }));
+    assert_eq!(
+        taken.payload,
+        json!({ "aps": { "badge": 0, "content-available": 1 } })
+    );
     assert_eq!(
         (taken.push_type.as_str(), taken.priority.as_str()),
         ("alert", "5")
