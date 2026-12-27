@@ -460,8 +460,8 @@ struct ConversationFurniture: ViewModifier {
         guard let at = events.firstIndex(where: { $0.id == before }) else { return }
         let now = Date().timeIntervalSince1970 * 1000
         let asked = events[(at + 1)...].last { item in
-            guard item.effect != nil, let message = item.message else { return false }
-            return now - Double(message.timestamp) < Effects.fresh
+            guard item.effect != nil, let until = item.effectUntil else { return false }
+            return now < Double(until)
         }?.effect
         if let asked, Effects.wanted { playing = Playing(effect: asked) }
     }

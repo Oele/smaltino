@@ -1417,7 +1417,9 @@ impl Verifier {
                 .is_some();
             // Keys also come late for old messages, from the backup for one: a request
             // among those is not waiting for an answer any more.
-            let age = now().saturating_sub(said.origin_server_ts.0.into());
+            let age = crate::clock::of(&room.client())
+                .now()
+                .saturating_sub(said.origin_server_ts.0.into());
             let stands = u128::from(age) < REQUEST_STANDS.as_millis();
             if request.to == own && !known && stands {
                 tracing::debug!(%event_id, "a verification request could be read only late");

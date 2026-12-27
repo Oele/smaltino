@@ -66,6 +66,12 @@
 /* The landmark around the conversation takes no part in the layout. */
 .pane { display: contents; }
 * { box-sizing: border-box; }
+/* What Unicode has as an emoji by itself (❌, ✅, a flag) comes in colour from the device's emoji
+   font, also where a typeface before it has a plain drawing of that one character: the system's
+   own is in every family here (fonts.ts), and with Ubuntu's a ❌ was a thin black cross beside a
+   ✅ in colour. What is a sign unless said otherwise (✔, ☎) stays one. On every element, and
+   over all rules: each `font` in these styles sets it back. */
+*, ::before, ::after { font-variant-emoji: unicode !important; }
 html, body, #root { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); }
 /* The window, as the layout measures it. The widths at which the layout changes (one pane or two,

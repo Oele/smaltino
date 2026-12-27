@@ -28,7 +28,8 @@ rings: boolean,
  */
 video: boolean | null, 
 /**
- * When it stops by itself: milliseconds since 1970.
+ * When it stops by itself, by this device's clock, also where that is wrong
+ * (`clock.rs`): milliseconds since 1970.
  */
 until: number, 
 /**

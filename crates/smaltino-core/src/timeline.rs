@@ -17,8 +17,7 @@ use matrix_sdk::{
     },
     room::edit::{EditError, EditedContent},
     ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId,
-        OwnedUserId, RoomId, UInt, UserId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt, UserId,
         api::client::config::get_room_account_data,
         events::AnyMessageLikeEventContent,
         events::Mentions,
@@ -63,6 +62,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     App, Callback, Error, Person, Result, Subscription,
     call_items::{CallChanges, CallItems, CallStanding},
+    clock::{self, Clock, Dated},
     forwarding::Queued,
     forwards::{ForwardedFrom, Origins},
     ignored::Ignored,
@@ -180,7 +180,8 @@ pub enum EventBody {
     /// The sender's place as it changes, for a while (MSC3489, "live location"): `place` is
     /// the latest that came, at `updated` (milliseconds since the Unix epoch), none before
     /// the first; `live` is false once the sender stopped; the share ends by itself at
-    /// `until`, after which it is over whatever `live` says.
+    /// `until`, by this device's clock (`clock.rs`), after which it is over whatever `live`
+    /// says.
     LiveLocation {
         place: Option<crate::Place>,
         #[cfg_attr(feature = "ts", ts(type = "number | null"))]
@@ -656,6 +657,9 @@ pub enum TimelineItem {
         /// The animation the message asks for, if any: played over the conversation when
         /// it arrives while that is open, or is sent from there.
         effect: Option<Effect>,
+        /// Until when that animation may begin, by this device's clock (`clock.rs`): a message
+        /// that is seen later than this is not new, and plays none.
+        effect_until: Option<u64>,
         /// Whether the message is nothing but emoji, one or many: shown larger than words
         /// are, as Element shows such a message.
         emoji_only: bool,
@@ -822,6 +826,20 @@ fn effect_of_content(content: &TimelineItemContent) -> Option<Effect> {
         }) => effect_of(message.msgtype()),
         _ => None,
     }
+}
+
+/// How long after it was sent a message may play its effect, in milliseconds.
+const EFFECT_FRESH_MS: u64 = 60_000;
+
+/// Until when an effect of `event` may begin, by this device's clock.
+fn effect_until(event: &EventTimelineItem, clock: &Clock) -> u64 {
+    let sent = event.timestamp().0.into();
+    let by_us = match event.original_json() {
+        Some(json) => clock.by(json).ours(sent),
+        // (Not at the server yet: dated by this device itself.)
+        None => sent,
+    };
+    by_us.saturating_add(EFFECT_FRESH_MS)
 }
 
 fn snake_case(camel: &str) -> String {
@@ -1624,9 +1642,20 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 _ => (false, Vec::new(), None, false),
             };
             let mut body = body_of(event);
-            if let EventBody::Call { standing } = &mut body {
-                *standing = known.calls.standing(event);
+            match &mut body {
+                EventBody::Call { standing } => *standing = known.calls.standing(event),
+                EventBody::LiveLocation { live, until, .. } => {
+                    let now = known.clock.now();
+                    let not_stopped = *live
+                        || event
+                            .event_id()
+                            .is_some_and(|id| known.not_stopped.contains(id));
+                    *live = not_stopped && now < *until;
+                    *until = known.clock.ahead().ours(*until);
+                }
+                _ => {}
             }
+            let effect = effect_of_content(event.content());
             let links = body.links_beside_hidden();
             let mentioned = event.content().as_message().and_then(Message::mentions);
             let typed = body.typed(event.is_editable(), mentioned);
@@ -1661,7 +1690,8 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 names_room,
-                effect: effect_of_content(event.content()),
+                effect,
+                effect_until: effect.map(|_| effect_until(event, &known.clock)),
                 shield: Shield::of(event),
                 shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
@@ -1857,8 +1887,9 @@ fn readers<'a>(
 
 /// What a timeline has learned beyond what its items say: those who read or reacted to
 /// them, where its forwarded messages were first written, how the calls stand that its
-/// words of calls started, and whether its room has been replaced by a new one (what is
-/// refused there is refused because of that: `NotSentSaid::of_sending`).
+/// words of calls started, whether its room has been replaced by a new one (what is
+/// refused there is refused because of that: `NotSentSaid::of_sending`), and how far this
+/// device's clock is off, with the shared places that are over by that clock alone.
 #[derive(Default)]
 pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
@@ -1866,6 +1897,8 @@ pub(crate) struct Known {
     calls: CallItems,
     sending: crate::bundled::Sending,
     replaced: bool,
+    clock: Arc<Clock>,
+    not_stopped: HashSet<OwnedEventId>,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1905,6 +1938,21 @@ impl Views {
         }
         known.calls.learn(room, items).await;
         known.sending.learn(room, items).await;
+        known.clock = clock::of(&room.client());
+        known.not_stopped = if known.clock.ahead().is_none() {
+            HashSet::new()
+        } else {
+            let over_here = items
+                .iter()
+                .filter_map(|item| item.as_event())
+                .filter(|event| {
+                    let share = event.content().as_live_location_state();
+                    share.is_some_and(|share| !share.is_live())
+                })
+                .filter_map(|event| Some((event.event_id()?.to_owned(), event.sender().to_owned())))
+                .collect();
+            crate::live_locations::not_stopped(room, over_here).await
+        };
     }
 
     fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
@@ -3722,9 +3770,12 @@ struct Left {
     /// where they left it, no read receipt of theirs): what the room held then, until the line
     /// is placed under the reader's own latest event among it (`under_own_latest`).
     unplaced: Mutex<Unplaced>,
-    /// Since when the reader has the end of the conversation before them (milliseconds since
-    /// the Unix epoch), as the app says (`TimelineHandle::watching`); None while they do not.
-    watching_since: Mutex<Option<u64>>,
+    /// Since when the reader has the end of the conversation before them, as the app says
+    /// (`TimelineHandle::watching`), with when the latest event of then was sent; None while
+    /// they do not.
+    watching_since: Mutex<Option<(Dated, Option<u64>)>>,
+    /// This device's clock beside the homeserver's, which dates what comes in.
+    clock: Arc<Clock>,
 }
 
 impl Left {
@@ -3754,6 +3805,7 @@ impl Left {
             moved: tokio::sync::Notify::new(),
             unplaced: Mutex::new(unplaced),
             watching_since: Mutex::new(None),
+            clock: clock::of(&room.client()),
         })
     }
 
@@ -3770,6 +3822,12 @@ impl Left {
             .watching_since
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // (What was there then did not come in since, whatever the clocks say.)
+        let since = since.map(|(then, latest)| {
+            self.clock
+                .theirs(then)
+                .max(latest.map_or(0, |latest| latest.saturating_add(1)))
+        });
         let Some(event) = since.and_then(|since| seen_come_in(&shown, since)) else {
             return shown;
         };
@@ -5081,13 +5139,11 @@ impl TimelineHandle {
             .unwrap_or_else(PoisonError::into_inner);
         *since = watching.then(|| {
             since.unwrap_or_else(|| {
-                // (What is there now did not come in from now on, also where this device's clock
-                // is behind the server's.)
-                let there = self.timeline().room().latest_event_timestamp();
-                let now = MilliSecondsSinceUnixEpoch::now();
-                there.map_or(now.0.into(), |there| {
-                    u64::from(now.0).max(u64::from(there.0) + 1)
-                })
+                let latest = self.timeline().room().latest_event_timestamp();
+                (
+                    self.left.clock.moment(),
+                    latest.map(|latest| latest.0.into()),
+                )
             })
         });
     }
@@ -5125,7 +5181,7 @@ impl TimelineHandle {
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
-mod cache_tests;
+pub(crate) mod cache_tests;
 
 /// What `made` gives, on a stack as small as an app's thread may have one.
 #[cfg(test)]
@@ -5295,6 +5351,7 @@ mod tests {
             highlighted: false,
             names_room: false,
             effect: None,
+            effect_until: None,
             emoji_only: false,
             words: None,
             links: None,

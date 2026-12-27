@@ -83,6 +83,11 @@ names_room: boolean,
  */
 effect: Effect | null, 
 /**
+ * Until when that animation may begin, by this device's clock (`clock.rs`): a message
+ * that is seen later than this is not new, and plays none.
+ */
+effect_until: number | null, 
+/**
  * Whether the message is nothing but emoji, one or many: shown larger than words
  * are, as Element shows such a message.
  */

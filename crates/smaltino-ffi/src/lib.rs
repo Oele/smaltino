@@ -2376,8 +2376,11 @@ impl Client {
 
     /// Has the homeserver wake this device through a push gateway; `account`, a tag of the
     /// app's own for this account, comes back with every push through it (never the Matrix
-    /// ID: the gateway sees it). None where the app has no need of it.
-    #[uniffi::method(default(account = None))]
+    /// ID: the gateway sees it). None where the app has no need of it. `among_several`: the
+    /// device is woken for other accounts too, and the app puts the number on its icon
+    /// itself (`App::set_pusher`).
+    #[uniffi::method(default(account = None, among_several = false))]
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_pusher(
         self: Arc<Self>,
         gateway: String,
@@ -2386,6 +2389,7 @@ impl Client {
         device_name: String,
         language: String,
         account: Option<String>,
+        among_several: bool,
     ) -> Result<(), ClientError> {
         in_runtime(async move {
             Ok(self
@@ -2397,6 +2401,7 @@ impl Client {
                     &device_name,
                     &language,
                     account.as_deref(),
+                    among_several,
                 )
                 .await?)
         })

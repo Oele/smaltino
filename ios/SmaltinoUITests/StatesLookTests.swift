@@ -953,7 +953,16 @@ final class StatesLookTests: RoomTest {
         let offline = showing("Offline. Reconnecting…")
         XCTAssertTrue(offline.waitForExistence(timeout: 60), "offline, said over the list")
         settle()
-        holds(ground(beside: offline, card: true).near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1)), "offline, on amber")
+        // (Its asking whether the server is there carries no token, so it is answered: the app
+        // tries again each time, and the banner is away for that moment.)
+        var amber = false
+        for _ in 0..<40 where !amber {
+            if let shown = try? offline.snapshot().frame, !shown.isEmpty {
+                amber = ground(at: shown.midY, card: true, of: "offline").near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1))
+            }
+            if !amber { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        holds(amber, "offline, on amber")
         inEachLook("step7-rooms-offline")
         _ = try await rule(proxy, ["action": "delay", "path": "/sync", "seconds": 5, "times": 6])
         try await noMore(proxy, cut)
@@ -1533,11 +1542,15 @@ final class StatesLookTests: RoomTest {
     /// from where the banner begins (a card, 16 in from the screen's edge; or a band, at the
     /// edge itself), before its drawing, at `element`'s middle.
     private func ground(beside element: XCUIElement, card: Bool = false) -> Colour {
-        let y = element.frame.midY
+        ground(at: element.frame.midY, card: card, of: element.identifier.isEmpty ? element.label : element.identifier)
+    }
+
+    /// The same at a height on the screen, `of` what stands there.
+    private func ground(at y: CGFloat, card: Bool, of name: String) -> Colour {
         let screen = XCUIScreen.main.screenshot().image
         let card = colour(at: CGPoint(x: (card ? cardInset : 0) + 6, y: y), in: screen)
         let found = Colour(red: card.red, green: card.green, blue: card.blue)
-        note("\(element.identifier.isEmpty ? element.label : element.identifier): ground \(found.red),\(found.green),\(found.blue)")
+        note("\(name): ground \(found.red),\(found.green),\(found.blue)")
         return found
     }
 

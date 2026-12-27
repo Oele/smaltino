@@ -22,6 +22,7 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 use crate::{
     Callback, Error, Result, Session, SessionKeeper, Subscription,
     announcements::Announcer,
+    clock::Learning,
     devices::DevicesChanged,
     full_rooms::FullRooms,
     ignored::Ignored,
@@ -117,6 +118,8 @@ pub(crate) async fn while_leaving<T>(asked: impl Future<Output = Result<T>>) -> 
 /// One signed-in device: the entry point for a user interface.
 pub struct App {
     pub(crate) client: Client,
+    /// This device's clock beside the homeserver's (`clock.rs`).
+    pub(crate) clock: Learning,
     pub(crate) sync: Arc<SyncService>,
     session: Session,
     _key_backup: Subscription,
@@ -663,6 +666,7 @@ impl App {
 
     /// The app of `client`, signed in as `session`; `shared` where its renewals are shared
     /// with another process (`renewals.rs`).
+    #[allow(clippy::too_many_lines)] // one part after the other
     pub(crate) async fn with_client(
         client: Client,
         session: Session,
@@ -671,6 +675,8 @@ impl App {
         // Before anything here asks the server anything: a refusal of the session is not to
         // come before anyone listens for it (`session_end.rs`).
         let session_changes = client.subscribe_to_session_changes();
+        // Before what asks it, and before the first answer of the sync, which tells it most.
+        let clock = Learning::begin(&client);
         // (Shared with what stops it when the server ends the session, `session_end.rs`. In
         // the browser nothing here is `Send`, and nothing needs to be: one thread.)
         #[allow(clippy::arc_with_non_send_sync)]
@@ -704,7 +710,12 @@ impl App {
         let parental = Guard::load(&client).await;
         let (ignored, ignored_task) = Ignored::watch(&client).await;
         let presence = crate::privacy::watch(&client, &sync).await;
-        let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
+        let ringer = Ringer::new(
+            &client,
+            parental.rules(),
+            full_rooms.clone(),
+            clock.clock().clone(),
+        );
         let identity_reset_left = crate::reset_left::ResetLeft::load(&client).await;
         let own_lists = Arc::new(crate::own_lists::OwnLists::default());
         own_lists.follow(&client);
@@ -714,6 +725,7 @@ impl App {
             crate::restricted::Restrictions::watch(&client).await;
         Ok(Self {
             invitations: crate::invites::Invitations::load(&client).await,
+            clock,
             client,
             sync,
             session,

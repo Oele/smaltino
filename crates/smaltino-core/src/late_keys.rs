@@ -18,13 +18,17 @@ use std::{
 use matrix_sdk::{
     Client,
     deserialized_responses::{TimelineEvent, TimelineEventKind},
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId},
+    ruma::{OwnedEventId, OwnedRoomId},
     sleep::sleep,
     sync::RoomUpdates,
 };
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{Subscription, nudges::Nudges};
+use crate::{
+    Subscription,
+    clock::{self, Clock},
+    nudges::Nudges,
+};
 
 /// When the sync is nudged for a key: this long after what it is for has come, and as long after
 /// that. A key comes within a second of it as a rule.
@@ -47,13 +51,13 @@ type Unread = Vec<(OwnedRoomId, OwnedEventId)>;
 /// is kept.
 pub(crate) fn of_messages(client: &Client, nudges: &Arc<Nudges>) -> Subscription {
     let mut updates = client.subscribe_to_all_room_updates();
-    let (client, nudges) = (client.clone(), nudges.clone());
+    let (client, nudges, clock) = (client.clone(), nudges.clone(), clock::of(client));
     Subscription::spawn(async move {
         let mut asked = VecDeque::new();
         let mut rest = Duration::ZERO;
         loop {
             let unread = match updates.recv().await {
-                Ok(updates) => unread_in(&updates, &mut asked),
+                Ok(updates) => unread_in(&updates, &mut asked, &clock),
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return,
             };
@@ -78,11 +82,13 @@ pub(crate) fn of_messages(client: &Client, nudges: &Arc<Nudges>) -> Subscription
 
 /// The messages in `updates` that were sent just now and cannot be read yet, but for those with a
 /// key that was nudged for before: those keys are in `asked`, and these join them.
-fn unread_in(updates: &RoomUpdates, asked: &mut VecDeque<String>) -> Unread {
+fn unread_in(updates: &RoomUpdates, asked: &mut VecDeque<String>, clock: &Clock) -> Unread {
     let mut unread = Vec::new();
     for (room, update) in &updates.joined {
         for event in &update.timeline.events {
-            let Some(key) = lacks(event) else { continue };
+            let Some(key) = lacks(event, clock) else {
+                continue;
+            };
             if let Some(id) = event.event_id()
                 && !asked.contains(key)
             {
@@ -98,13 +104,13 @@ fn unread_in(updates: &RoomUpdates, asked: &mut VecDeque<String>) -> Unread {
 }
 
 /// The key that `event` lacks, where it was sent just now and its key may be on its way.
-fn lacks(event: &TimelineEvent) -> Option<&String> {
+fn lacks<'a>(event: &'a TimelineEvent, clock: &Clock) -> Option<&'a String> {
     let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind else {
         return None;
     };
-    let now: u64 = MilliSecondsSinceUnixEpoch::now().0.into();
     let sent: u64 = event.timestamp_raw()?.0.into();
-    let is_new = u128::from(now.saturating_sub(sent)) < JUST_SENT.as_millis();
+    let ago = clock.by(event.raw()).now().saturating_sub(sent);
+    let is_new = u128::from(ago) < JUST_SENT.as_millis();
     (is_new && utd_info.reason.is_missing_room_key())
         .then_some(utd_info.session_id.as_ref())
         .flatten()
@@ -210,7 +216,7 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{InCall, Keys, unread_in};
+    use super::{Clock, InCall, Keys, unread_in};
 
     /// An answer of the sync with messages that cannot be read: how many seconds ago each was
     /// sent, and with which key.
@@ -239,23 +245,49 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_nudged_for_by_the_age_the_homeserver_gives() {
+        // By this device's clock alone, a message of this moment was an old one where that is a
+        // minute ahead, and one of a minute ago a new one where it is a minute behind.
+        let now: u64 = MilliSecondsSinceUnixEpoch::now().0.into();
+        for (said, age, nudged) in [(now - 60_000, 50, true), (now + 60_000, 60_000, false)] {
+            let event = json!({
+                "type": "m.room.encrypted", "event_id": "$message", "sender": "@ada:example.org",
+                "origin_server_ts": said - age, "content": {}, "unsigned": { "age": age },
+            });
+            let event = serde_json::from_value::<Raw<AnySyncTimelineEvent>>(event).unwrap();
+            let lacks = UnableToDecryptInfo {
+                session_id: Some("key".to_owned()),
+                reason: UnableToDecryptReason::MissingMegolmSession {
+                    withheld_code: None,
+                },
+            };
+            let lacks = TimelineEvent::from_utd(event, lacks);
+            assert_eq!(super::lacks(&lacks, &Clock::default()).is_some(), nudged);
+        }
+    }
+
+    #[test]
     fn a_key_is_nudged_for_once_and_not_for_old_messages() {
         let missing = UnableToDecryptReason::MissingMegolmSession {
             withheld_code: None,
         };
-        let mut asked = VecDeque::new();
+        let (mut asked, clock) = (VecDeque::new(), Clock::default());
         let old: Vec<_> = (0..500).map(|n| (3600 + n, "old")).collect();
-        assert_eq!(unread_in(&brings(&old, &missing), &mut asked), []);
+        assert_eq!(unread_in(&brings(&old, &missing), &mut asked, &clock), []);
         let new = brings(
             &[(2, "one"), (1, "one"), (0, "two"), (3600, "old")],
             &missing,
         );
-        assert_eq!(unread_in(&new, &mut asked).len(), 2, "one for each key");
-        assert_eq!(unread_in(&new, &mut asked), [], "asked for before");
+        assert_eq!(
+            unread_in(&new, &mut asked, &clock).len(),
+            2,
+            "one for each key"
+        );
+        assert_eq!(unread_in(&new, &mut asked, &clock), [], "asked for before");
         // Nor for one that will not come.
         let refused = UnableToDecryptReason::MegolmDecryptionFailure;
         assert_eq!(
-            unread_in(&brings(&[(0, "three")], &refused), &mut asked),
+            unread_in(&brings(&[(0, "three")], &refused), &mut asked, &clock),
             []
         );
     }

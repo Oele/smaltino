@@ -560,6 +560,7 @@ async fn find(
             raw,
             &session.matrix.meta.user_id,
             room.as_ref().is_none_or(rings::in_two),
+            crate::clock::of(client).by(raw),
         )
     {
         // An invitation that is an ordinary event here counts for nothing, nor one whose slot
@@ -634,6 +635,7 @@ async fn call_passed_over(
         event.raw(),
         &session.matrix.meta.user_id,
         rings::in_two(&room),
+        crate::clock::of(client).by(event.raw()),
     ) else {
         return Ok(Woken::Nothing);
     };
