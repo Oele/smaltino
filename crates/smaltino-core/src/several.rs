@@ -19,6 +19,9 @@
 //! own copy anyway, and the one copy would be outside the queue's keeping. So it is with a
 //! file that is forwarded too (`forwarding.rs`), which has to be here first; large ones go to
 //! one room after another.
+//!
+//! What is forwarded can have words of the user's own before it: a message like any other, the
+//! first of what goes to each room.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -420,10 +423,7 @@ impl App {
                 .await
         } else {
             let text = text.ok_or(Error::NothingToSend)?;
-            let emoticons = emoticons_for(text, room).await;
-            let people = nameable_for(text, room).await;
-            let content = RoomMessageEventContent::from(compose(text, &[], &emoticons, &people)?);
-            queue.send(content.into()).await
+            queue.send(written_in(room, text).await?.into()).await
         };
         let queued = queued.map_err(matrix_sdk_ui::timeline::Error::from)?;
         Ok(queued.transaction_id().to_owned())
@@ -450,6 +450,14 @@ impl App {
     }
 }
 
+/// `text` as the message it is once it was written in `room`'s box: with its Markdown, a command
+/// at its start, that room's own emoji, and the people there it names.
+pub(crate) async fn written_in(room: &Room, text: &str) -> Result<RoomMessageEventContent> {
+    let emoticons = emoticons_for(text, room).await;
+    let people = nameable_for(text, room).await;
+    Ok(compose(text, &[], &emoticons, &people)?.into())
+}
+
 impl TimelineHandle {
     /// Forwards the messages with the item IDs `ids`, in that order, to each of the rooms
     /// `room_ids` (each as `forward` does), side by side, but for large files, which go to one
@@ -462,18 +470,21 @@ impl TimelineHandle {
         room_ids: &[String],
         each: Callback<SentTo>,
     ) -> Vec<SentTo> {
-        self.forward_to_rooms_telling(ids, room_ids, each, Box::new(|()| {}))
+        self.forward_to_rooms_telling(ids, room_ids, None, each, Box::new(|()| {}))
             .await
     }
 
-    /// As `forward_to_rooms`, and calls `queued` once every room has them in its queue, or
-    /// cannot have them: until then a file that is being fetched is in this process alone, and
-    /// from then on nothing is lost where that ends. For the web, whose page asks before it is
-    /// closed meanwhile.
+    /// As `forward_to_rooms`, with `words` of the user's own: they go first, in each room, as a
+    /// message written in its box does (Markdown, a command, the room's own emoji, names), and
+    /// not where nothing else goes. Blank ones do not go. Calls `queued` once every room has all
+    /// of it in its queue, or cannot have it: until then a file that is being fetched is in this
+    /// process alone, and from then on nothing is lost where that ends. For the web, whose page
+    /// asks before it is closed meanwhile.
     pub async fn forward_to_rooms_telling(
         &self,
         ids: &[String],
         room_ids: &[String],
+        words: Option<&str>,
         each: Callback<SentTo>,
         queued: Callback<()>,
     ) -> Vec<SentTo> {
@@ -492,7 +503,7 @@ impl TimelineHandle {
             .collect();
         let rooms: Vec<Room> = to.iter().flatten().cloned().collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let (mut queueing, problem) = match self.forwarding(&ids, &rooms).await {
+        let (mut queueing, problem) = match self.forwarding(&ids, words, &rooms).await {
             Ok(queueing) => (queueing.into_iter(), None),
             Err(e) => (Vec::new().into_iter(), Some(e)),
         };

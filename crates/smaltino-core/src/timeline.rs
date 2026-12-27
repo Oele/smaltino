@@ -3237,6 +3237,8 @@ pub struct TimelineHandle {
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
+    /// What the app knows of links, for a message that is sent on (`previews.rs`).
+    pub(crate) previews: Arc<Mutex<crate::previews::Known>>,
     /// Asked when the interface wants the whole list again (`resend`).
     resend: Arc<Resend>,
     _updates: Subscription,
@@ -3543,6 +3545,7 @@ impl App {
             pausing: self.pausing.clone(),
             privacy: self.presenting.chosen.clone(),
             turn,
+            previews: self.previews.clone(),
             _updates: updates,
         })
     }
@@ -4633,7 +4636,7 @@ impl TimelineHandle {
     /// once it is queued: at once, but for a file that has to be fetched first.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
         let room = self.room_to_forward_to(to_room_id)?;
-        let Some(queueing) = self.forwarding(&[id], &[room]).await?.pop() else {
+        let Some(queueing) = self.forwarding(&[id], None, &[room]).await?.pop() else {
             return Ok(());
         };
         let Queued {

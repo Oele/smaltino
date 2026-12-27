@@ -1,6 +1,11 @@
 //! Sending a message on to other rooms: what goes, and the files of it.
 //!
-//! Words and a place go as they are. A file goes as a file of its own: its bytes, and
+//! Words and a place go as they are, words with the card of their link: the one that was sent
+//! along with them, or that this device had of it already (`bundled.rs`), its picture put up anew
+//! for each room. Before what is sent on go the user's own words, where there are any: a message
+//! of its own, read as what is written in that room is.
+//!
+//! A file goes as a file of its own: its bytes, and
 //! those of its small version, are fetched here (from the device's cache, where it was looked
 //! at before) and go into each room as a new attachment does, through that room's send queue:
 //! put up once for each room, encrypted anew where the room is and plain where it is not, and
@@ -22,9 +27,14 @@
 //! ([`HELD_AT_MOST`]) is refused before anything is fetched, as is a file over the size the
 //! server takes.
 
-use std::{io::Cursor, sync::Arc, task::Poll, time::Duration};
+use std::{
+    io::Cursor,
+    sync::{Arc, PoisonError},
+    task::Poll,
+    time::Duration,
+};
 
-use futures_util::poll;
+use futures_util::{future::join_all, poll};
 use matrix_sdk::{
     Client, Room,
     attachment::{
@@ -53,12 +63,12 @@ use tokio::sync::{
 };
 
 use crate::{
-    Error, NotSent, Result, TimelineHandle,
-    bundled::sniffed,
+    BundledPreview, Error, EventBody, LinkPreview, NotSent, Result, TimelineHandle,
+    bundled::{sent_on, sniffed, taken_along},
     pause::Pausing,
     rooms::settle,
-    several::joined,
-    timeline::{GALLERY_TYPES, gallery_files},
+    several::{joined, written_in},
+    timeline::{GALLERY_TYPES, describe_msgtype, gallery_files},
     turns::Turn,
 };
 
@@ -80,9 +90,9 @@ const SIDE_BY_SIDE: u64 = if cfg!(target_family = "wasm") {
     64 * MIB
 };
 
-/// How long a room's turn is kept for files that are being fetched: what the cache has is
-/// there by then, and goes in its place. What takes longer does not hold up what is written in
-/// the room meanwhile.
+/// How long a room's turn is kept for files that are being fetched, and pictures of cards that
+/// are put up: what the cache has is there by then, and goes in its place. What takes longer does
+/// not hold up what is written in the room meanwhile.
 const AT_HAND: Duration = Duration::from_millis(500);
 
 /// A file up to this size goes without asking the server first how large a file it takes: none
@@ -111,8 +121,9 @@ const GOES_ALONG: [&str; 6] = [
 /// What goes of one message, to every room alike.
 #[derive(Debug)]
 enum Passed {
-    /// No file: all of it, as the content of the new message.
-    Words(Value),
+    /// No file: all of it, as the content of the new message, but for what that says of the card
+    /// of its link.
+    Words(Value, BundledPreview),
     File(PassedFile),
     /// Several files in one message (MSC4274): the message without them, and each.
     Several(Map<String, Value>, Vec<PassedFile>),
@@ -155,11 +166,13 @@ impl Held {
 impl Passed {
     /// What goes of a message that says `msgtype`, whose content was `raw` as its sender's app
     /// wrote it: all of it, or of several files the one at the place `at` among those shown,
-    /// by itself and with its own words. None where there is no such file.
+    /// by itself and with its own words. None where there is no such file. `known` gives what
+    /// this device has of a link already.
     fn of(
         msgtype: &MessageType,
         raw: Option<&Map<String, Value>>,
         at: Option<&str>,
+        known: &dyn Fn(&str) -> Option<LinkPreview>,
     ) -> Option<Self> {
         if let Some(at) = at {
             let (raw, file, _) = gallery_files(msgtype).into_iter().nth(at.parse().ok()?)?;
@@ -170,7 +183,16 @@ impl Passed {
         }
         let mut content = object(msgtype)?;
         if !GALLERY_TYPES.contains(&msgtype.msgtype()) {
-            return Some(Self::Words(Value::Object(content)));
+            let card = match describe_msgtype(msgtype, msgtype.body().to_owned()) {
+                EventBody::Text { text, html }
+                | EventBody::Emote { text, html }
+                | EventBody::Notice { text, html } => {
+                    let raw = Value::Object(raw.cloned().unwrap_or_default());
+                    sent_on(&raw, &text, html.as_deref(), known)
+                }
+                _ => BundledPreview::Absent,
+            };
+            return Some(Self::Words(Value::Object(content), card));
         }
         content.retain(|key, _| {
             matches!(
@@ -188,7 +210,7 @@ impl Passed {
     /// Adds `value` to the new message's content under `key`.
     fn mark(&mut self, key: &str, value: Value) {
         let content = match self {
-            Self::Words(content) => content.as_object_mut(),
+            Self::Words(content, _) => content.as_object_mut(),
             Self::File(file) => Some(&mut file.said),
             Self::Several(content, _) => Some(content),
         };
@@ -199,7 +221,7 @@ impl Passed {
 
     fn files(&self) -> &[PassedFile] {
         match self {
-            Self::Words(_) => &[],
+            Self::Words(..) => &[],
             Self::File(file) => std::slice::from_ref(file),
             Self::Several(_, files) => files,
         }
@@ -471,6 +493,8 @@ fn as_written(event: &EventTimelineItem) -> Option<Map<String, Value>> {
 /// Messages on their way to one room or several.
 #[derive(Debug)]
 struct Forwarding {
+    /// The user's own words, which go before it.
+    words: Option<String>,
     what: Vec<Passed>,
     client: Client,
     pausing: Arc<Pausing>,
@@ -497,12 +521,14 @@ pub(crate) struct Queued {
 
 impl TimelineHandle {
     /// Begins to forward the messages with the item IDs `ids`, in that order, to each of
-    /// `rooms`: what each of the tasks gives, once the messages are queued in its room, or
-    /// cannot be. Its place among what is sent in each room is where this is called. The tasks
-    /// go on when nobody waits for them any more.
+    /// `rooms`, after the user's own `words` where those say something: what each of the tasks
+    /// gives, once the messages are queued in its room, or cannot be. Its place among what is
+    /// sent in each room is where this is called. The tasks go on when nobody waits for them any
+    /// more.
     pub(crate) async fn forwarding(
         &self,
         ids: &[&str],
+        words: Option<&str>,
         rooms: &[Room],
     ) -> Result<Vec<JoinHandle<Queued>>> {
         let mut places = Vec::with_capacity(rooms.len());
@@ -526,6 +552,10 @@ impl TimelineHandle {
         }
         #[allow(clippy::arc_with_non_send_sync)] // (in the browser, on its one thread)
         let forwarding = Arc::new(Forwarding {
+            words: words
+                .map(str::trim)
+                .filter(|words| !words.is_empty())
+                .map(str::to_owned),
             what,
             client: self.timeline().room().client(),
             pausing: self.pausing.clone(),
@@ -546,8 +576,14 @@ impl TimelineHandle {
     async fn passed_on(&self, id: &str) -> Result<Passed> {
         let (id, at) = (id.split_once(' ')).map_or((id, None), |(id, at)| (id, Some(at)));
         let item = self.item(id).await?;
+        let known = |url: &str| {
+            let known = self.previews.lock();
+            known.unwrap_or_else(PoisonError::into_inner).given(url)
+        };
         let mut passed = (item.content().as_message())
-            .and_then(|message| Passed::of(message.msgtype(), as_written(&item).as_ref(), at))
+            .and_then(|message| {
+                Passed::of(message.msgtype(), as_written(&item).as_ref(), at, &known)
+            })
             .ok_or(Error::UnknownMessage)?;
         let from = self.timeline().room().clone();
         if let Some(origin) = crate::forwards::origin_for_forward(&item, &from).await {
@@ -579,14 +615,17 @@ impl Forwarding {
         place: impl Future<Output = OwnedMutexGuard<()>>,
         queued: &mut Queued,
     ) -> Result<(), Arc<Error>> {
-        let mut fetching = std::pin::pin!(self.held());
+        let mut fetching = std::pin::pin!(async {
+            let held = self.held().await?;
+            Ok::<_, Arc<Error>>((held, self.cards(room).await))
+        });
         let at_hand = tokio::select! {
             biased;
-            held = &mut fetching => Some(held),
+            fetched = &mut fetching => Some(fetched),
             () = sleep(AT_HAND) => None,
         };
-        let (held, mut place) = if let Some(held) = at_hand {
-            (held?, Some(place))
+        let ((held, cards), mut place) = if let Some(fetched) = at_hand {
+            (fetched?, Some(place))
         } else {
             drop(place);
             (fetching.await?, None)
@@ -612,9 +651,10 @@ impl Forwarding {
             .map_err(Arc::new)?;
         let mut files = held.iter();
         let mut ready = Vec::with_capacity(self.what.len());
-        for passed in &self.what {
+        for (passed, card) in self.what.iter().zip(cards) {
             let own: Vec<&Held> = files.by_ref().take(passed.files().len()).collect();
-            ready.push(self.made_ready(passed, own, room).await.map_err(Arc::new)?);
+            let one = self.made_ready(passed, own, card, room).await;
+            ready.push(one.map_err(Arc::new)?);
         }
 
         let turn = match place {
@@ -626,6 +666,11 @@ impl Forwarding {
         crate::held::refuse_where_held(room)
             .await
             .map_err(Arc::new)?;
+        if let Some(words) = &self.words {
+            let words = written_in(room, words).await.map_err(Arc::new)?;
+            let words = serde_json::to_value(words).map_err(|e| Arc::new(e.into()))?;
+            ready.insert(0, Ready::Words(words));
+        }
         let queue = room.send_queue();
         let going_up = if in_a_row {
             queue.subscribe().await.ok()
@@ -658,6 +703,26 @@ impl Forwarding {
             }
         }
         Ok(())
+    }
+
+    /// What each of the messages takes along to `room` of the card of its link, in order. (All at
+    /// once: the picture of each has its time to go up, and is left out when that is over.)
+    async fn cards(&self, room: &Room) -> Vec<Option<Map<String, Value>>> {
+        self.pausing.over().await;
+        // (Where nothing goes, which is found out below, no picture does either.)
+        let goes = joined(room).is_ok() && crate::held::refuse_where_held(room).await.is_ok();
+        let cards = self.what.iter().map(|passed| async move {
+            let Passed::Words(content, card) = passed else {
+                return None;
+            };
+            let text = content.get("body")?.as_str()?;
+            taken_along(room, text, card).await
+        });
+        if goes {
+            join_all(cards).await
+        } else {
+            vec![None; self.what.len()]
+        }
     }
 
     /// The files of all the messages, in order: fetched by the first room that asks, for all.
@@ -742,15 +807,23 @@ impl Forwarding {
         Ok(())
     }
 
-    /// `passed` as it can be queued in `room`, its files being `held`.
+    /// `passed` as it can be queued in `room`, its files being `held` and what it says of a card
+    /// `card`.
     async fn made_ready<'a>(
         &self,
         passed: &'a Passed,
         held: Vec<&'a Held>,
+        card: Option<Map<String, Value>>,
         room: &Room,
     ) -> Result<Ready<'a>> {
         match passed {
-            Passed::Words(content) => Ok(Ready::Words(content.clone())),
+            Passed::Words(content, _) => {
+                let mut content = content.clone();
+                if let Some(content) = content.as_object_mut() {
+                    content.extend(card.unwrap_or_default());
+                }
+                Ok(Ready::Words(content))
+            }
             Passed::File(file) => match held.first() {
                 Some(held) => Ok(Ready::File(file, held)),
                 None => Err(Error::UnknownMessage),
@@ -847,11 +920,11 @@ mod tests {
     use matrix_sdk::ruma::events::room::message::MessageType;
     use serde_json::{Map, Value, json};
 
-    use super::{Held, Kind, Passed, PassedFile, media_type};
+    use super::{BundledPreview, Held, Kind, Passed, PassedFile, media_type};
 
     fn passed(content: &Value, at: Option<&str>) -> Option<Passed> {
         let msgtype: MessageType = serde_json::from_value(content.clone()).unwrap();
-        Passed::of(&msgtype, content.as_object(), at)
+        Passed::of(&msgtype, content.as_object(), at, &|_| None)
     }
 
     fn file(content: &Value, at: Option<&str>) -> PassedFile {
@@ -1050,6 +1123,40 @@ mod tests {
         assert_eq!(files[1].among(&own, Some(&small)).unwrap(), item);
     }
 
+    /// The card a message has goes along with its words, of whatever kind they are; not with
+    /// a place, nor with a file and what is said under it.
+    #[test]
+    fn a_card_goes_along_with_words() {
+        let page = "https://example.org/kiln";
+        let entry = json!([{ "matrix:matched_url": page, "og:title": "The kiln" }]);
+        let card = |msgtype: &str| {
+            let content = json!({
+                "msgtype": msgtype, "body": page, "filename": "a", "url": "mxc://example.org/a",
+                "geo_uri": "geo:52.3,4.8", "m.url_previews": entry,
+            });
+            match passed(&content, None).unwrap() {
+                Passed::Words(sent, card) => {
+                    assert_eq!(sent.get("m.url_previews"), None);
+                    card
+                }
+                Passed::File(file) => {
+                    assert_eq!(file.said.get("m.url_previews"), None);
+                    BundledPreview::Absent
+                }
+                other @ Passed::Several(..) => panic!("{other:?}"),
+            }
+        };
+        for words in ["m.text", "m.emote", "m.notice"] {
+            assert!(
+                matches!(card(words), BundledPreview::Given { .. }),
+                "{words}"
+            );
+        }
+        for other in ["m.location", "m.image"] {
+            assert_eq!(card(other), BundledPreview::Absent, "{other}");
+        }
+    }
+
     /// Words go as they are, and so does a place.
     #[test]
     fn what_has_no_file_goes_as_it_is() {
@@ -1060,7 +1167,7 @@ mod tests {
             let mut whole = passed(&content, None).unwrap();
             whole.mark("org.example.mark", json!(1));
             assert!(whole.files().is_empty());
-            let Passed::Words(sent) = whole else {
+            let Passed::Words(sent, _) = whole else {
                 panic!("a file: {whole:?}");
             };
             let mut wanted: Map<String, Value> = serde_json::from_value(content).unwrap();
