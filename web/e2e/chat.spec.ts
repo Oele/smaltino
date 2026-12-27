@@ -11084,6 +11084,10 @@ test("words of one's own go before a message that is forwarded, and its link's c
     body: `the glaze: ${page}`,
     "m.url_previews": [{ "matrix:matched_url": page, "og:title": "Deep blue", "og:description": "Four parts ash" }],
   });
+  // (Bo's device is there before anything is sent: it is given the keys.)
+  const b = await openPage(browser);
+  await signIn(b, bo);
+  await expect(row(b, `Shed ${run}`)).toBeVisible();
   const a = await openPage(browser);
   // Nothing is asked of the homeserver about the link because of the forward.
   const asked: string[] = [];
@@ -11146,8 +11150,6 @@ test("words of one's own go before a message that is forwarded, and its link's c
     "m.url_previews": [expect.objectContaining({ "matrix:matched_url": page, "og:title": "Deep blue", "og:description": "Four parts ash" })],
   });
   // And in the encrypted one, as Bo reads it.
-  const b = await openPage(browser);
-  await signIn(b, bo);
   await row(b, `Shed ${run}`).click();
   const read = messages(b).locator(".text");
   await expect(read.filter({ hasText: "the glaze:" })).toBeVisible();
