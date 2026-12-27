@@ -167,7 +167,7 @@ async fn current_room_state_confirms_a_peer_without_a_history_cursor() {
     let event = json!({
         "type":"org.matrix.msc3401.call.member", "sender":OTHER,
         "state_key":"_@other:example.org_SAME-DEVICE_m.call","event_id":"$current",
-        "origin_server_ts":crate::rings::now_ms().saturating_sub(20_000),
+        "origin_server_ts":crate::clock::now_ms().saturating_sub(20_000),
         "content":{"application":"m.call","call_id":"","scope":"m.room","device_id":"SAME-DEVICE",
             "expires":3_600_000,"focus_active":{"type":"livekit","focus_selection":"oldest_membership"},
             "foci_preferred":[]}
@@ -206,7 +206,7 @@ fn membership_of_the_other(event_id: &str, content: &Value) -> Value {
     json!({
         "type":"org.matrix.msc3401.call.member", "sender":OTHER,
         "state_key":"_@other:example.org_SAME-DEVICE_m.call","event_id":event_id,
-        "origin_server_ts":crate::rings::now_ms().saturating_sub(20_000),
+        "origin_server_ts":crate::clock::now_ms().saturating_sub(20_000),
         "content":content
     })
 }

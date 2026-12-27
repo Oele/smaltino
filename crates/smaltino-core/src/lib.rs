@@ -26,6 +26,7 @@ mod call_away;
 mod call_items;
 mod call_unheard;
 mod calls;
+mod clock;
 mod commands;
 mod dates;
 mod deleted_whole;

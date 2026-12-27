@@ -314,10 +314,14 @@ fn sift(
             // (An invitation to a call of the newer shape under the older name, which the SDK
             // cannot read, as the `m.rtc.invite` it is: `rings.rs`.)
             let event = rings::readable(&raw)?;
+            // (By this device's clock, as when it started.)
+            let sent = crate::clock::of(&room.client())
+                .ahead()
+                .ours(event.origin_server_ts().get().into());
             if never_announced(&event, own_user)
                 || !started.includes(
                     &raw,
-                    event.origin_server_ts(),
+                    MilliSecondsSinceUnixEpoch(sent.try_into().unwrap_or_default()),
                     reported.is_live,
                     reported.request_started,
                 )

@@ -17,7 +17,7 @@
 //! Not when somebody answered or declined meanwhile, nor when too little of the ring's time is
 //! left to answer in.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::{
     Room,
@@ -30,7 +30,8 @@ use vermiculatum::{Member, notification};
 
 use crate::{
     Subscription,
-    rings::{OwnRing, now_ms},
+    clock::{self, Clock},
+    rings::OwnRing,
     rooms::membership_since,
 };
 
@@ -92,8 +93,9 @@ impl RingAgain {
         let (Some(ours), Some(first)) = (ours, first) else {
             return;
         };
+        let clock = clock::of(&room.client());
         // (One sent with the membership put back, after a first try had failed say, is on.)
-        if first.sent >= ours.created_ts || left_of(&first) < LEAST_LEFT_MS {
+        if first.sent >= ours.created_ts || left_of(&first, &clock) < LEAST_LEFT_MS {
             return;
         }
         for user in room.joined_user_ids().await.unwrap_or_default() {
@@ -108,26 +110,29 @@ impl RingAgain {
             room.clone(),
             first,
             ours.event_id.clone(),
+            clock,
         )));
     }
 }
 
 /// How much of the time of `ring` is left, in milliseconds.
-fn left_of(ring: &OwnRing) -> u64 {
-    ring.until.saturating_sub(now_ms())
+fn left_of(ring: &OwnRing, clock: &Clock) -> u64 {
+    ring.until.saturating_sub(clock.here())
 }
 
 /// Sends `first` again, referencing our membership `membership`, for what is left of its time;
 /// tried again for as long as that is worth it.
-async fn ring_again(room: Room, first: OwnRing, membership: String) {
+async fn ring_again(room: Room, first: OwnRing, membership: String, clock: Arc<Clock>) {
     let txn_id = TransactionId::new();
     loop {
-        let left = left_of(&first);
+        let left = left_of(&first, &clock);
         if left < LEAST_LEFT_MS {
             tracing::debug!("could not ring again in time");
             return;
         }
-        let content = again(&first.content, &first.event_id, &membership, now_ms(), left);
+        // (Its time runs from then on for whoever gets it: by the homeserver's clock.)
+        let now = clock.now();
+        let content = again(&first.content, &first.event_id, &membership, now, left);
         let sending = async {
             room.send_raw(notification::EVENT_TYPE, content)
                 .with_transaction_id(&txn_id)

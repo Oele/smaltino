@@ -19,7 +19,7 @@ use matrix_sdk::{
 use matrix_sdk_crypto::{store::CryptoStoreError, types::MasterPubkey};
 use serde::{Deserialize, Serialize};
 
-use crate::{bidi, rings::now_ms};
+use crate::{bidi, clock::now_ms};
 
 /// Where what was first seen of a replacement is kept, in the account's store on this device.
 const STORE_KEY: &[u8] = b"smaltino.identity_replaced";

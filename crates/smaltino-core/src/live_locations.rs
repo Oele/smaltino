@@ -8,20 +8,21 @@
 //! `share_location_now`, for each room it is shared in. What a share looks like to those in
 //! the room is in the timeline (`EventBody::LiveLocation`).
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use matrix_sdk::{
     BeaconError, Room,
+    config::RequestConfig,
     deserialized_responses::SyncOrStrippedState,
     ruma::{
-        OwnedEventId, UserId,
-        events::{SyncStateEvent, beacon_info::BeaconInfoEventContent},
+        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, UserId,
+        events::{SyncStateEvent, beacon::BeaconEventContent, beacon_info::BeaconInfoEventContent},
     },
     sleep::sleep,
 };
 use serde::Serialize;
 
-use crate::{App, Error, Place, Result};
+use crate::{App, Error, Place, Result, clock::Clock};
 
 /// A room the user shares their place in now, and until when.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -29,7 +30,8 @@ use crate::{App, Error, Place, Result};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocationShare {
     pub room_id: String,
-    /// When the share ends by itself, in milliseconds since the Unix epoch.
+    /// When the share ends by itself, by this device's clock, also where that is wrong
+    /// (`clock.rs`): milliseconds since the Unix epoch.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub until: u64,
 }
@@ -54,15 +56,17 @@ impl App {
             return Err(Error::NotLongEnough);
         }
         crate::held::refuse_where_held(&room).await?;
-        let started = room
-            .start_live_location_share(u64::try_from(lasting.as_millis()).unwrap_or(u64::MAX), None)
-            .await?;
+        let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
+        // (From now by the homeserver's clock: the others reckon by it when it is over. The
+        // SDK's own way to start one takes this device's.)
+        let now = MilliSecondsSinceUnixEpoch(self.clock().now().try_into().unwrap_or_default());
+        let share = BeaconInfoEventContent::new(None, lasting, true, Some(now));
+        let started = room.send_state_event_for_key(&me, share).await?;
         // A place goes with the share as the device knows it, which it does once sync has
         // brought the share back, a moment later: not before then, or the first place would
         // find no share to go with.
-        let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         for _ in 0..KNOWN_CHECKS {
-            if own_share(&room, &me)
+            if share_of(&room, &me)
                 .await?
                 .is_some_and(|(id, _)| id == started.event_id)
             {
@@ -85,9 +89,21 @@ impl App {
     ) -> Result<()> {
         let place = Place::new(latitude, longitude, uncertainty)?;
         let room = self.room(room_id)?;
-        match room.send_location_beacon(place.geo_uri()).await {
+        let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
+        let (started, share) = share_of(&room, &me)
+            .await?
+            .ok_or_else(|| Error::NotSharingLocation(BeaconError::NotFound.to_string()))?;
+        // (The SDK's own way to send one asks this device's clock whether the share goes on.)
+        if !is_on(&share, self.clock()) {
+            return Err(Error::NotSharingLocation(BeaconError::NotLive.to_string()));
+        }
+        let sent = room
+            .send(BeaconEventContent::new(started, place.geo_uri(), None))
+            .with_request_config(RequestConfig::new().retry_limit(6))
+            .await;
+        match sent {
             Ok(_) => Ok(()),
-            Err(BeaconError::Other(e)) if crate::held::held_back(&e) => {
+            Err(e) if crate::held::held_back(&e) => {
                 self.held.hold_place(room.room_id(), place);
                 Ok(())
             }
@@ -108,9 +124,9 @@ impl App {
         // `sharing_location` says next does not have it going on still.
         let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         for _ in 0..KNOWN_CHECKS {
-            if !own_share(&room, &me)
+            if !share_of(&room, &me)
                 .await?
-                .is_some_and(|(_, share)| share.is_live())
+                .is_some_and(|(_, share)| is_on(&share, self.clock()))
             {
                 break;
             }
@@ -126,12 +142,12 @@ impl App {
         let me = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let mut shares = Vec::new();
         for room in self.client.joined_rooms() {
-            if let Some((_, share)) = own_share(&room, &me).await?
-                && share.is_live()
+            if let Some((_, share)) = share_of(&room, &me).await?
+                && is_on(&share, self.clock())
             {
                 shares.push(LocationShare {
                     room_id: room.room_id().to_string(),
-                    until: until(&share),
+                    until: self.clock().ahead().ours(until(&share)),
                 });
             }
         }
@@ -140,14 +156,14 @@ impl App {
     }
 }
 
-/// The user's latest share in the room as the device knows it, going on or not: its event
+/// The latest share of `user` in the room as the device knows it, going on or not: its event
 /// and what it says.
-async fn own_share(
+async fn share_of(
     room: &Room,
-    me: &UserId,
+    user: &UserId,
 ) -> Result<Option<(OwnedEventId, BeaconInfoEventContent)>> {
     let Some(raw) = room
-        .get_state_event_static_for_key::<BeaconInfoEventContent, _>(me)
+        .get_state_event_static_for_key::<BeaconInfoEventContent, _>(user)
         .await?
     else {
         return Ok(None);
@@ -160,7 +176,31 @@ async fn own_share(
     })
 }
 
-/// When a share ends by itself, in milliseconds since the Unix epoch.
+/// Whether a share goes on: neither stopped, nor over by the homeserver's clock.
+fn is_on(share: &BeaconInfoEventContent, clock: &Clock) -> bool {
+    share.live && clock.now() < until(share)
+}
+
+/// The shares among `shares` (whose event, by whom) that this device's clock alone has over:
+/// neither stopped nor replaced, as the state of the room says. The SDK's timeline says of a
+/// share only whether it goes on by that clock.
+pub(crate) async fn not_stopped(
+    room: &Room,
+    shares: Vec<(OwnedEventId, OwnedUserId)>,
+) -> HashSet<OwnedEventId> {
+    let mut on = HashSet::new();
+    for (event_id, sender) in shares {
+        if let Ok(Some((latest, share))) = share_of(room, &sender).await
+            && latest == event_id
+            && share.live
+        {
+            on.insert(event_id);
+        }
+    }
+    on
+}
+
+/// When a share ends by itself, by the homeserver's clock: milliseconds since the Unix epoch.
 fn until(share: &BeaconInfoEventContent) -> u64 {
     let lasting = u64::try_from(share.timeout.as_millis()).unwrap_or(u64::MAX);
     u64::from(share.ts.0).saturating_add(lasting)

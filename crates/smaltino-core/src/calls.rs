@@ -33,7 +33,7 @@ use crate::{
     late_keys::{InCall, OfACall},
     read_late,
     ring_again::RingAgain,
-    rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
+    rings::{AUDIO, Rung, VIDEO, heard_of, in_two},
     rooms::{call_members_as_read, in_call, membership_since},
     status::is_one_emoji,
 };
@@ -505,9 +505,9 @@ impl App {
         let hearing = room
             .client()
             .event_handler_drop_guard(room.add_event_handler({
-                let (hear, room) = (hear.clone(), room.clone());
+                let (hear, room, clock) = (hear.clone(), room.clone(), self.clock().clone());
                 move |raw: Raw<AnySyncTimelineEvent>| {
-                    if let Some(heard) = gestures::heard(&raw, &room) {
+                    if let Some(heard) = gestures::heard(&raw, &room, clock.by(&raw)) {
                         let _ = hear.send(heard);
                     }
                     async {}
@@ -517,9 +517,10 @@ impl App {
         // room: it is read when the key to it has come.)
         let hearing_late = Subscription::spawn(read_late::each(room.client(), {
             let (hear, room_id) = (hear.clone(), room.room_id().to_owned());
+            let clock = self.clock().clone();
             move |raw, room| {
                 if room.room_id() == room_id
-                    && let Some(heard) = gestures::heard(raw, room)
+                    && let Some(heard) = gestures::heard(raw, room, clock.by_late(raw))
                 {
                     let _ = hear.send(heard);
                 }
@@ -528,7 +529,9 @@ impl App {
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.hold(room.room_id()).await;
-        let joined_at = now_ms();
+        // (By the homeserver's clock, as the ring it is compared with.)
+        let clock = self.clock().clone();
+        let joined_at = clock.now();
         // The keys to the others' media, where there are to be any.
         let mut keys = config
             .keys
@@ -640,11 +643,11 @@ impl App {
                         seen.tell(&room, &own, &mut held).await;
                     }
                     Some(heard) = to_hear.recv() => {
-                        gestures.hear(heard, Instant::now(), now_ms());
+                        gestures.hear(heard, Instant::now(), clock.here());
                     }
                     Some((answer, heard, said)) = saying.next(), if !saying.is_empty() => {
                         for heard in heard {
-                            gestures.hear(heard, Instant::now(), now_ms());
+                            gestures.hear(heard, Instant::now(), clock.here());
                         }
                         if let Err(e) = &said {
                             tracing::warn!("could not say it in the call: {e}");
@@ -1112,9 +1115,13 @@ async fn beginning(
         had: going,
         gone_for: 0,
         next_look: Instant::now() + LOOK_FOR_COMPANY_EVERY,
-        presumed: answering
-            .filter(|_| !going)
-            .and_then(|rung| Some((rung.caller.clone()?, rung.sent.unwrap_or_else(now_ms)))),
+        presumed: answering.filter(|_| !going).and_then(|rung| {
+            let clock = crate::clock::of(&room.client());
+            Some((
+                rung.caller.clone()?,
+                rung.sent.unwrap_or_else(|| clock.now()),
+            ))
+        }),
         cut_off: false,
         patient_until: None,
     });
@@ -1124,18 +1131,24 @@ async fn beginning(
 /// The ring `rung` with who rang and when, as the ring's event says where they are not
 /// known here yet (one answered from its notification before this device heard it).
 async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
+    let clock = crate::clock::of(&room.client());
     let fetched =
         matrix_sdk::timeout::timeout(room.event(&rung.event_id, None), Duration::from_secs(3))
             .await;
     if let Ok(Ok(event)) = fetched
-        && let Some(heard) = heard_of(event.raw(), room.own_user_id(), in_two(room))
+        && let Some(heard) = heard_of(
+            event.raw(),
+            room.own_user_id(),
+            in_two(room),
+            clock.by(event.raw()),
+        )
         && heard.event_id == rung.event_id
         && rung
             .caller
             .as_ref()
             .is_none_or(|caller| caller == &heard.caller)
     {
-        if now_ms() < heard.until {
+        if clock.here() < heard.until {
             rung.membership = heard.membership;
         }
         rung.caller.get_or_insert(heard.caller);

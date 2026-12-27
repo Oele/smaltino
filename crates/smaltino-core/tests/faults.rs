@@ -3304,18 +3304,32 @@ async fn change_during_transport_discovery(change: CallRoomChange) {
 /// when the key has come and the word can be read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
+    Box::pin(a_ring_read_late(0, ("ringxena", "ringyuri"))).await;
+}
+
+/// The same on a device whose clock is two minutes ahead, by which the ring, of a minute and a
+/// half, was over before it came: when it was sent is told by what it said as it came
+/// (`src/clock.rs`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_read_late_rings_on_a_device_whose_clock_is_ahead() {
+    Box::pin(a_ring_read_late(120_000, ("aheadxena", "aheadyuri"))).await;
+}
+
+/// Yuri's clock is `off` milliseconds ahead.
+async fn a_ring_read_late(off: i64, names: (&str, &str)) {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
     let run = common::run();
-    let (xena_name, yuri_name) = (format!("ringxena{run}"), format!("ringyuri{run}"));
+    let (xena_name, yuri_name) = (format!("{}{run}", names.0), format!("{}{run}", names.1));
     let xena_id = register(&lab, &xena_name, "xena-secret-1").await;
     register(&lab, &yuri_name, "yuri-secret-1").await;
     let (xena, _xena_sub, mut xena_rooms) =
         syncing(&store, &lab, &xena_name, "xena-secret-1").await;
     let (yuri, _yuri_sub, mut yuri_rooms) =
         syncing(&store, proxy.url(), &yuri_name, "yuri-secret-1").await;
+    yuri.put_clock_wrong(off);
     let room = shared_room(&lab, (&xena, &mut xena_rooms), (&yuri, &mut yuri_rooms)).await;
     let (to_rings, mut yuri_rings) = collecting::<Vec<Ring>>();
     let _ringing = yuri.subscribe_rings(to_rings);
@@ -3389,6 +3403,12 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
     assert_eq!(ring.room_id, room);
     assert_eq!(ring.caller.user_id, xena_id.as_str());
     assert!(ring.rings, "a conversation of two is rung, not merely told");
+    let right = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let here = i64::try_from(right.as_millis()).unwrap() + off;
+    let left = i64::try_from(ring.until).unwrap() - here;
+    assert!((60_000..=90_500).contains(&left), "{left} ms left of it");
 }
 
 /// The room can echo our membership before the join request returns. The call
