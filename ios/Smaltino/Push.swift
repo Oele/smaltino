@@ -358,12 +358,14 @@ final class Push {
 
     /// Something was read on another device, by the account whose tag here is `tag` (else the
     /// one awake): its homeserver said so with a push that names no event, only how much is
-    /// still unread. iOS has put that number on the icon; what was said of the messages read
-    /// goes, as at once on Android. Says whether the account could be woken for it.
-    func readElsewhere(tag: String?) async -> Bool {
+    /// still unread (`news`). iOS has put that number on the icon, which is that account's
+    /// alone; what was said of the messages read goes, as at once on Android. Says whether the
+    /// account could be woken for it.
+    func readElsewhere(tag: String?, news: Int?) async -> Bool {
         let userId = tag.flatMap(AccountsHere.account(tagged:))
         // (Of an account that has left this device.)
         if tag != nil, userId == nil { return false }
+        if let userId, let news { count(news, of: userId) }
         return await Background.shared.awake("read elsewhere", in: nil, as: userId) { session in
             await session.readElsewhere()
             return true
@@ -387,10 +389,18 @@ final class Push {
         shown.values.contains { $0.roomId == roomId && (userId == nil || $0.userId == userId) }
     }
 
-    /// How many conversations have something new, for the number on the app's icon.
-    func count(_ unread: Int) {
+    /// How many conversations of `userId` have something new: for the number on the app's icon,
+    /// with those of the other accounts here.
+    func count(_ news: Int, of userId: String) {
+        let everyones = AccountsHere.onIcon(news, of: userId)
         guard wanted == true else { return }
-        UNUserNotificationCenter.current().setBadgeCount(unread)
+        UNUserNotificationCenter.current().setBadgeCount(everyones)
+    }
+
+    /// An account has left this device: what is new there no longer counts on the icon.
+    func countWithout() {
+        guard wanted == true else { return }
+        UNUserNotificationCenter.current().setBadgeCount(AccountsHere.onIcon())
     }
 
     #if DEBUG
@@ -587,7 +597,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
         guard userInfo["event_id"] == nil, application.applicationState == .background else { return .noData }
-        return await Push.shared.readElsewhere(tag: userInfo["account"] as? String) ? .newData : .failed
+        let news = (userInfo["aps"] as? [String: Any])?["badge"] as? Int
+        return await Push.shared.readElsewhere(tag: userInfo["account"] as? String, news: news) ? .newData : .failed
     }
 
     /// While the app is on screen, a message or an invitation for another room than the

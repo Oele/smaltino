@@ -6,7 +6,8 @@ import Foundation
 /// Kept here, in the settings both reach (`AppGroup.defaults`), is what else the two need
 /// to know of them: the order they signed in, the one on screen, the tag of each that its
 /// pusher carries, the rooms each was last seen in, whether each allows pictures on
-/// invitations, and which account a notification was lately told for.
+/// invitations, how many conversations of each have something new, and which account a
+/// notification was lately told for.
 ///
 /// As on Android (Account.kt) every account is signed in at once and one is shown at a
 /// time. There the app hears of everything itself; here it is the homeserver's push, which
@@ -24,6 +25,8 @@ enum AccountsHere {
     private static func tagKey(_ userId: String) -> String { tagPrefix + userId }
     private static let invitationPicturesPrefix = "invitation-pictures:"
     private static func invitationPicturesKey(_ userId: String) -> String { invitationPicturesPrefix + userId }
+    private static let newsPrefix = "news:"
+    private static func newsKey(_ userId: String) -> String { newsPrefix + userId }
     private static let againKey = "sign-in-again"
 
     /// How many notifications are remembered for whom they were told.
@@ -81,6 +84,7 @@ enum AccountsHere {
         kept.removeObject(forKey: roomsKey(userId))
         kept.removeObject(forKey: tagKey(userId))
         kept.removeObject(forKey: invitationPicturesKey(userId))
+        kept.removeObject(forKey: newsKey(userId))
         if shown == userId { shown = nil }
     }
 
@@ -95,6 +99,23 @@ enum AccountsHere {
     /// Notes whether `userId`'s account allows pictures on invitations.
     static func keepInvitationPictures(_ allowed: Bool, of userId: String) {
         kept.set(allowed, forKey: invitationPicturesKey(userId))
+    }
+
+    /// Notes how many conversations of `userId` have something new, as the app counts them on
+    /// screen or as its homeserver says with a push, and gives the number for the app's icon:
+    /// that of every account here together. (Each homeserver knows of its own account alone,
+    /// and iOS puts the number of whichever push came last on the icon.)
+    static func onIcon(_ news: Int, of userId: String) -> Int {
+        kept.set(max(0, news), forKey: newsKey(userId))
+        return onIcon(with: [userId])
+    }
+
+    /// The number for the app's icon as it was last noted, of the accounts here (and of
+    /// `more`: an earlier build with just one account kept no order).
+    static func onIcon(with more: Set<String> = []) -> Int {
+        // (By the order kept, not the keychain, which is closed until the device was unlocked
+        // once after it started.)
+        more.union(kept.stringArray(forKey: orderKey) ?? []).reduce(0) { $0 + kept.integer(forKey: newsKey($1)) }
     }
 
     /// The tag of an account on this device, which its pusher is made with (`Push.tell`):
@@ -189,7 +210,7 @@ enum AccountsHere {
         for place in [UserDefaults.standard, UserDefaults(suiteName: AppGroup.group)].compactMap({ $0 }) {
             for key in place.dictionaryRepresentation().keys
             where key == orderKey || key == shownKey || key == toldKey || key == againKey || key.hasPrefix("rooms:") || key.hasPrefix(tagPrefix)
-                || key.hasPrefix(invitationPicturesPrefix) {
+                || key.hasPrefix(invitationPicturesPrefix) || key.hasPrefix(newsPrefix) {
                 place.removeObject(forKey: key)
             }
         }
