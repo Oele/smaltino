@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -28,6 +29,8 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
@@ -50,6 +53,7 @@ import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.LightColors
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -236,8 +240,7 @@ class RoomsLookTest : AppTest() {
         val context = instrumentation.targetContext
         val preferences = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
         fun showCounts(on: Boolean) {
-            app.onNodeWithContentDescription("Account").performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.CONVERSATIONS)
             val setting = hasText(t("Show unread counts")) and hasText(t("Turn off to show dots in the conversation list.")) and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
             waitFor("the unread counts switch", setting)
@@ -247,7 +250,7 @@ class RoomsLookTest : AppTest() {
             if (on) row.assertIsOn() else row.assertIsOff()
             assertTrue("kept on this device", preferences.getBoolean("unread-counts", !on) == on)
             if (!on) shot("unread-switch")
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            leaveSettings()
             waitFor("the list again", hasTestTag("conversation-list"))
         }
         fun dots(where: SemanticsMatcher) {
@@ -284,7 +287,7 @@ class RoomsLookTest : AppTest() {
             val rooms = AtomicReference<List<RoomSummary>>(emptyList())
             val watching = mine.subscribeRooms(object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-            })
+            }).kept()
             try {
                 waitUntil("all three still unread at the core") {
                     val current = rooms.get()
@@ -394,11 +397,9 @@ class RoomsLookTest : AppTest() {
             app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
                 app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top
         }
-        waitFor("a compact invitation", hasText("${t("Invites")} (1)"))
-        gone("Invitation only")
-        app.onNodeWithTag("section-Invites").performClick()
-        waitFor("the invitation opens", hasText("Invitation only"))
-
+        // The invitations stand open by themselves, until they are folded away.
+        waitFor("the invitations", hasText("${t("Invites")} (1)"))
+        waitFor("the invitation, in sight by itself", hasText("Invitation only"))
         app.onNodeWithTag("section-Invites").performClick()
         gone("Invitation only")
         toggleConversationFilter("DMs")
@@ -429,6 +430,23 @@ class RoomsLookTest : AppTest() {
         shot("list-filters-invitations")
         app.onNodeWithTag("search-open").performClick()
         waitFor("the search", hasTestTag("search"))
+        if (app.onAllNodes(hasTestTag("list-pane")).fetchSemanticsNodes().isEmpty()) {
+            waitUntil("the list has given way to search") { app.onAllNodes(hasTestTag("search-open")).fetchSemanticsNodes().isEmpty() }
+        }
+        val field = hasTestTag("search") and SemanticsMatcher.keyIsDefined(SemanticsActions.SetText)
+        val hint = hasContentDescription(t("Search chats and messages"))
+        waitFor("the empty field is ready", field and hint and isFocused())
+        app.onNode(field and hint).assertIsDisplayed()
+        app.onNode(field).performTextReplacement("kiln")
+        waitFor("the way to empty the search", hasTestTag("search-clear"))
+        val typed = app.onNode(field).fetchSemanticsNode().config
+        assertTrue(
+            "the words are read without a hint",
+            typed[SemanticsProperties.EditableText].text == "kiln" && SemanticsProperties.ContentDescription !in typed,
+        )
+        app.onNodeWithTag("search-clear").performClick()
+        waitUntil("the cross is gone") { app.onAllNodes(hasTestTag("search-clear")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(field and hint).assertIsDisplayed().assertIsFocused()
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the invitation on returning from search", hasText("Invitation only"))
         checkFilters("Invitations")
@@ -488,7 +506,7 @@ class RoomsLookTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
             },
-        )
+        ).kept()
         fun known(name: String) = waitUntil("$name at pia") { rooms.get().any { it.name == name } }
         runBlocking { mine.setDisplayName("Pia Vermeer") }
 
@@ -540,7 +558,7 @@ class RoomsLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { talk.sendText("See you at the wheel?") }
 
         // (Notifications not asked about now: the question would stand above the list in each
@@ -722,6 +740,13 @@ class RoomsLookTest : AppTest() {
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room list", hasContentDescription(t("New chat, room or space")))
 
+        fun roomAction(button: String, name: String) {
+            val action = hasText(t(button)) and hasContentDescription(t("$button: {name}", "name" to name)) and hasClickAction()
+            val node = app.onNode(action)
+            node.assertIsDisplayed().assertIsEnabled()
+            assertTrue("$button for $name is a button", node.fetchSemanticsNode().config[SemanticsProperties.Role] == Role.Button)
+        }
+
         // The rooms the server lists: one to join, one she is in. (Where the server lists them:
         // the lab's Synapse does not.)
         if (listsPublicRooms(piaToken, run)) {
@@ -735,6 +760,8 @@ class RoomsLookTest : AppTest() {
             waitFor("a public room she is in", hasText("Kiln share"))
             keyboardSettled()
             still("directory")
+            roomAction("Open", "Kiln share")
+            roomAction("Join", "Clay swap")
             row("a public room without a topic", hasText("Kiln share"), 72)
             // (With its topic, a third line: 84, as ListRow has three lines.)
             row("a public room with a topic", hasText("Clay swap"), 84)
@@ -748,6 +775,7 @@ class RoomsLookTest : AppTest() {
         waitFor("the room of the space to join", hasText("Throwing"))
         waitFor("the space's room she is in", hasText("Raku"))
         still("space")
+        roomAction("Join", "Throwing")
         row("a room of the space to join", hasText("Throwing"), 72)
         words("a room of the space to join", "Throwing", 72f)
         words("the header over them", t("More in this space"), 16f)

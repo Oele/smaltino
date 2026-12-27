@@ -54,7 +54,8 @@ fun LinkedPerson(client: Client, userId: String, onDismiss: () -> Unit, onOpenRo
         title = { Text(name) },
         text = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Avatar(client, userId, person?.avatarUrl, name, 72.dp)
+                val picture = @Composable { Avatar(client, userId, person?.avatarUrl, name, 72.dp) }
+                if (person != null) PersonLinkRow(userId, { !busy }, picture) else picture()
                 Text(
                     userId,
                     Modifier.testTag("linked-person-id"),

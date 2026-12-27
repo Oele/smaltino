@@ -7,6 +7,11 @@ import type { Person } from "./Person";
  */
 export type RoomFile = { 
 /**
+ * What tells it from every other in the list: the message it came with, and where that
+ * brought several, its place among them.
+ */
+id: string, 
+/**
  * The message it came with, to go to in the conversation.
  */
 event_id: string, sender: Person, 
@@ -20,6 +25,12 @@ timestamp: number,
 body: EventBody, 
 /**
  * Its caption as one line of plain words, where the body's `text` is not that: as `words`
- * of [`crate::TimelineItem::Event`].
+ * of [`crate::TimelineItem::Event`]. Of one of several files sent as one message, always
+ * where it has one.
  */
-words: string | null, };
+words: string | null, 
+/**
+ * Of one of several files sent as one message: what was said of them all, as one line of
+ * plain words, where something was.
+ */
+together: string | null, };

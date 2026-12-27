@@ -216,12 +216,15 @@ final class RoomsLookTests: RoomListTest {
         // 8 points down and 20 more.)
         drawing(in: invitation, at: 16, down: 28, "an invitation's picture")
         words(in: invitation, past: 58, at: 72, "an invitation")
-        // Its answers under its words: Decline, in plain words (not danger: the room can
-        // invite again), then Accept, filled, ending the line 16 from the edge.
+        // Its answers under its words: Decline, bordered (not danger: the room can invite
+        // again), then Accept, filled, ending the line 16 from the edge; before them the dots
+        // of the menu with the others.
         let decline = app.buttons["decline Glaze swap"]
         answers(decline, then: app.buttons["accept Glaze swap"], endsAt: width - 16, "an invitation's answers")
         notRed(decline, "declining an invitation")
-        looks(ownGround(decline) == nil, "declining an invitation: words, without a ground")
+        looks(ownGround(decline) != nil, "declining an invitation: a button, on a ground of its own")
+        let more = app.buttons["invitation-more Glaze swap"]
+        looks(more.exists && more.frame.maxX <= decline.frame.minX && abs(more.frame.midY - decline.frame.midY) < 2, "the dots before them, on their line: \(more.frame), \(decline.frame)")
         ends(band(kilns, 0.25...0.42), at: width - 16, "a room's time")
         ends(band(kilns, 0.6...0.72), at: width - 16, "a room's badge")
         ends(band(wheels, 0.6...0.72), at: width - 16, "a room's call and badge")
@@ -256,6 +259,9 @@ final class RoomsLookTests: RoomListTest {
         expandSection("Low priority")
         row(app.buttons["room Old news"], high: 72, "a room put aside")
         row(app.buttons["room Notes"], high: 72, "a room of her own, read")
+        // Its time where one with a badge under it stands: on the line of the name.
+        settle()
+        ends(band(app.buttons["room Notes"], 0.25...0.42), at: width - 16, "the time of a room read")
         for _ in 0..<4 where !away.exists || !away.isHittable { app.swipeUp() }
         let studio = element("left-room Old studio")
         tap(away, until: app.buttons["forget Old studio"], "the rooms left")

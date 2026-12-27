@@ -719,35 +719,19 @@ pub fn is_trusted(security: &Option<Security>) -> Option<()> {
         .map(|_| ())
 }
 
-/// Asks the account's other devices to verify `asker` until `other_stage` shows the request.
+/// Asks the account's other devices to verify `asker`, once, and waits until `other_stage`
+/// shows the request.
 ///
-/// The SDK drops a request from a device it has not heard of yet, and a device hears of a
-/// new sign-in only a moment later: over Synapse's sliding sync sometimes only when its long
-/// poll ends. The core then refreshes its list of devices, so that asking again works; the
-/// interface has an "Ask again" for it. A person takes seconds to get here; a test does not.
-pub async fn ask_until_seen(asker: &App, other_stage: &mut watch::Receiver<Verification>) {
-    let started = std::time::Instant::now();
-    for attempt in 1..=10 {
-        asker.request_verification().await.unwrap();
-        let seen = tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                let wanted = matches!(&*other_stage.borrow_and_update(), Verification::Requested { device_id, .. } if device_id == asker.device_id());
-                if wanted {
-                    break;
-                }
-                other_stage.changed().await.expect("subscription alive");
-            }
-        })
-        .await;
-        if seen.is_ok() {
-            eprintln!(
-                "{:>6} ms  the request is on the other device, asked {attempt} time(s)",
-                started.elapsed().as_millis()
-            );
-            return;
-        }
-    }
-    panic!("the other device never showed the verification request");
+/// A device hears of a new sign-in only a moment later (over Synapse's sliding sync sometimes
+/// only when its long poll ends), and a person takes seconds to get here, where a test does
+/// not. The request then waits on the other device until that knows who asks.
+pub async fn ask_and_see(asker: &App, other_stage: &mut watch::Receiver<Verification>) {
+    asker.request_verification().await.unwrap();
+    wait_for(other_stage, "the request on the other device", |stage| {
+        matches!(stage, Verification::Requested { device_id, .. } if device_id == asker.device_id())
+            .then_some(())
+    })
+    .await;
 }
 
 /// Accepts on `accepter` whatever request is on screen there until the comparison has
@@ -1080,7 +1064,9 @@ impl Proxy {
         }
     }
 
-    /// Waits until `check` finds what it looks for among the requests that `query` selects.
+    /// Waits until `check` finds what it looks for among the requests that `query` selects:
+    /// longer than one long poll takes (30 s), for a busy Synapse can answer the poll that was
+    /// open with nothing and give what came only to the next one.
     pub async fn wait_for<R>(
         &self,
         what: &str,
@@ -1095,7 +1081,7 @@ impl Proxy {
                 return found;
             }
             assert!(
-                started.elapsed() < TIMEOUT,
+                started.elapsed() < TIMEOUT * 3 / 2,
                 "timed out waiting for {what}; the proxy saw: {passed:#?}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;

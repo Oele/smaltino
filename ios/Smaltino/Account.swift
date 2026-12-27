@@ -636,7 +636,7 @@ final class Account {
         guard accounts.contains(userId), shown != userId, switching == nil else { return }
         // Not during a call: the account shown would be put aside, its core paused, and
         // the call ended with it (Calls.swift). A touched notification of another account
-        // opens nothing meanwhile; the switch on the account's screen is off.
+        // opens nothing meanwhile; the way to switch (AccountsSection.swift) is off.
         guard !Calls.shared.going else { return }
         // One that is to sign in again: the form for that, with the way back to the one on screen.
         if AccountsHere.toSignInAgain.contains(userId) {
@@ -956,6 +956,7 @@ final class Account {
         OpenRoom.forget(userId)
         Emojis.forget(userId)
         AccountsHere.removed(userId)
+        Push.shared.countWithout()
         names[userId] = nil
         UserDefaults.standard.set(names, forKey: Self.namesKey)
         clients[userId] = nil
@@ -1082,7 +1083,8 @@ extension ClientError {
     /// where it said something. As Android's and the web's `errorWords`.
     var said: String {
         switch self {
-        case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message), .MemberNotSecure(let message):
+        case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message), .MemberNotSecure(let message), .PackTooLarge(let message),
+             .PictureRefused(let message), .CallNotBegun(let message):
             return message
         case .NoConnection(let message):
             NSLog("smaltino: the server was not reached: %@", message)

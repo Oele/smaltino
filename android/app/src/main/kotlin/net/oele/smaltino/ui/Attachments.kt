@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import android.media.ExifInterface
 import java.io.ByteArrayInputStream
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import android.content.ContentResolver
 import android.content.ClipData
 import android.content.Intent
@@ -58,13 +59,19 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -98,7 +105,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.DialogProperties
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -113,8 +119,10 @@ import kotlinx.coroutines.withContext
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EmojiFile
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.PictureForMessage
 import net.oele.smaltino.core.Thumbnail
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -131,6 +139,22 @@ import androidx.media3.transformer.VideoEncoderSettings
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import android.content.ActivityNotFoundException
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.UUID
+import net.oele.smaltino.AppLock
+import net.oele.smaltino.SmaltinoApplication
+import net.oele.smaltino.Stage
+import net.oele.smaltino.pictureForMessage
+import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomListFilter
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.TimelineItem
 
 /** The longer side, in pixels, of the small version that goes along with a large picture. */
 private const val THUMBNAIL_SIDE = 800
@@ -181,31 +205,19 @@ fun givenByAnotherApp(uri: Uri): Boolean = uri.scheme == ContentResolver.SCHEME_
  * Reads the file the user picked, to send it: its name, its kind and its bytes, and for a
  * picture its size and a small version to show before the whole is fetched; a photo made
  * smaller where pictures go smaller ([Sending]); a picture, a sound or a video without its
- * private metadata either way ([MediaMetadata]).
+ * private metadata either way ([withoutNotes]).
  */
 @Throws(IOException::class)
 suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dispatchers.IO) {
-    val resolver = context.contentResolver
-    val named = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
-            if (row.moveToFirst()) row.getString(0) else null
-        }
-    }.getOrNull()
-    var name = named ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
-    var mime = resolver.getType(uri)
-        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-        ?: "application/octet-stream"
+    var (name, mime) = nameAndKind(context, uri)
     // A photo whose orientation note says it is to be turned goes upright, as it was taken:
     // that note is read by browsers, not by every app, nor by the sizes and the small
     // version made here. (Turned, it is a new picture: its other notes, such as where it
     // was taken, do not go with it.)
-    var bytes = (resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("nothing to read at $uri"))
-        .let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
+    var bytes = allOf(context, uri).let { read -> if (mime == "image/jpeg") upright(read) ?: read else read }
     if (Sending.smaller && mime.startsWith("image/")) {
         madeSmaller(bytes, mime)?.let { (smaller, made) ->
-            if (made == "image/jpeg" && !name.lowercase().let { it.endsWith(".jpg") || it.endsWith(".jpeg") }) {
-                name = name.substringBeforeLast('.', name) + ".jpg"
-            }
+            if (made != mime) name = endingAs(made, name)
             bytes = smaller
             mime = made
         }
@@ -273,15 +285,93 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
             }
         }
     }
-    // Whatever goes as it is, or was made here, goes without what it says of where, when and
-    // by whom it was made ([MediaMetadata]): a picture's EXIF, XMP and comments, a sound's tags, a
-    // video's place and dates and its timed metadata (where it was, moment by moment). Without
-    // anything of the picture or the sound being coded again.
-    if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/")) {
-        bytes = MediaMetadata.withoutMetadata(bytes)
-    }
-    Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null)
+    withoutNotes(Attachment(name, mime, bytes, width, height, duration, null, thumbnail, null))
 }
+
+/**
+ * A picture whose file is so damaged that its private metadata cannot be taken out of it: it is
+ * not to be sent, and the message says so, in words for the user.
+ */
+class PictureNotSent(why: String) : IOException(why)
+
+/** What is said of a file that could not be read, [words]; or why a picture is not to be sent. */
+fun notRead(e: IOException, words: String): String = (e as? PictureNotSent)?.message ?: words
+
+/**
+ * What goes of [file]: whatever goes as it is, or was made here, goes without what it says of
+ * where, when and by whom it was made: a picture's EXIF, XMP and comments, which the core takes
+ * out of the kinds that every app can show; a sound's tags, a video's place and dates and its
+ * timed metadata (where it was, moment by moment), and what a HEIC photo says ([MediaMetadata]).
+ * Without anything of the picture or the sound being coded again, but for a picture whose file
+ * is damaged. Takes a while: not for the main thread.
+ */
+@Throws(PictureNotSent::class)
+fun withoutNotes(file: Attachment): Attachment {
+    val media = file.mime.substringBefore('/')
+    val picture = try {
+        if (media == "image") pictureForMessage(file.bytes, file.filename) else PictureForMessage.Other
+    } catch (e: ClientException) {
+        throw PictureNotSent(e.message ?: t("That picture could not be read."))
+    }
+    return when (picture) {
+        is PictureForMessage.AsItWas -> file.copy(bytes = picture.bytes)
+        is PictureForMessage.Anew -> file.copy(
+            filename = if (picture.mime == file.mime) file.filename else endingAs(picture.mime, file.filename),
+            mime = picture.mime,
+            bytes = picture.bytes,
+            width = picture.width,
+            height = picture.height,
+        )
+        PictureForMessage.Other -> if (media in setOf("image", "audio", "video")) {
+            file.copy(bytes = MediaMetadata.withoutMetadata(file.bytes))
+        } else {
+            file
+        }
+    }
+}
+
+/** A file's name with the ending that says what kind of picture was made of it: a JPEG, or a PNG. */
+private fun endingAs(mime: String, name: String): String {
+    val endings = if (mime == "image/png") listOf(".png") else listOf(".jpg", ".jpeg")
+    return if (endings.any { name.endsWith(it, ignoreCase = true) }) name else name.substringBeforeLast('.', name) + endings[0]
+}
+
+/**
+ * Reads a picture chosen for a pack, for the core, which takes out its private metadata, makes a
+ * large one smaller and refuses what not every app can show: as it is. Only a photo larger than
+ * one goes in a message, and a HEIC one, which the core cannot read, is made a JPEG of that size
+ * first. As on the web and iOS.
+ */
+@Throws(IOException::class)
+suspend fun readForPack(context: Context, uri: Uri): EmojiFile = withContext(Dispatchers.IO) {
+    val (name, mime) = nameAndKind(context, uri)
+    val read = allOf(context, uri)
+    val large = mime == "image/jpeg" && BitmapFactory.Options().let { bounds ->
+        bounds.inJustDecodeBounds = true
+        BitmapFactory.decodeByteArray(read, 0, read.size, bounds)
+        maxOf(bounds.outWidth, bounds.outHeight) > SENT_SIDE
+    }
+    val photo = if (large || mime == "image/heic" || mime == "image/heif") madeSmaller(read, mime)?.first else null
+    EmojiFile(name, photo ?: read)
+}
+
+/** What a file that was picked is called, and its kind. */
+private fun nameAndKind(context: Context, uri: Uri): Pair<String, String> {
+    val resolver = context.contentResolver
+    val named = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { row ->
+            if (row.moveToFirst()) row.getString(0) else null
+        }
+    }.getOrNull()
+    val name = named ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+    val mime = resolver.getType(uri)
+        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: "application/octet-stream"
+    return name to mime
+}
+
+private fun allOf(context: Context, uri: Uri): ByteArray =
+    context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("nothing to read at $uri")
 
 /**
  * How a video's picture may be coded that many browsers and devices cannot play: Firefox and
@@ -412,8 +502,9 @@ private fun madeSmaller(bytes: ByteArray, mime: String): Pair<ByteArray, String>
     while (longer / (sample * 2) >= SENT_SIDE) sample *= 2
     val read = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: return null
-    // (A JPEG was put upright already; a HEIC photo says how to turn it in the same way.)
-    val upright = turnOf(bytes)?.takeIf { mime != "image/jpeg" }?.let { turn ->
+    // (A HEIC photo says how to turn it as a JPEG does. For a message a JPEG was put upright
+    // already, and says nothing any more.)
+    val upright = turnOf(bytes)?.let { turn ->
         Bitmap.createBitmap(read, 0, 0, read.width, read.height, turn, true)
     } ?: read
     val (made, _, _) = shrunk(upright, SENT_SIDE, quality = 88, png = !photo)
@@ -592,11 +683,20 @@ fun rememberSaver(client: Client, onProblem: (String) -> Unit): (EventBody.Media
 /**
  * Sharing the file of a message with another app: the result is called with the message's
  * file, fetches it (and decrypts it), keeps it among the app's passing files under its
- * name, and offers it through Android's share sheet. `onProblem`
- * hears what went wrong, if anything did.
+ * name, and offers it through Android's share sheet. With [open], it is a picture or video
+ * that the app chosen shows. `onProblem` hears what went wrong, if anything did.
+ *
+ * [current] says whether it is still wanted once it is here; [finished] is called when it was
+ * offered, or was not.
  */
 @Composable
-fun rememberSharer(client: Client, onProblem: (String) -> Unit): (EventBody.Media) -> Unit {
+fun rememberSharer(
+    client: Client,
+    open: Boolean = false,
+    current: () -> Boolean = { true },
+    finished: () -> Unit = {},
+    onProblem: (String) -> Unit,
+): (EventBody.Media) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     return { file ->
@@ -604,22 +704,36 @@ fun rememberSharer(client: Client, onProblem: (String) -> Unit): (EventBody.Medi
             try {
                 val bytes = client.media(file.source)
                 val kept = withContext(Dispatchers.IO) {
-                    val shared = File(context.cacheDir, "shared").apply { mkdirs() }
+                    // A folder of its own for each: another app is let in to one file by its
+                    // address, and a later one of the same name, of another account even,
+                    // would be read by who was let in to the first.
+                    val shared = File(context.cacheDir, "shared/${UUID.randomUUID()}").apply { mkdirs() }
                     // (Its own name, without what would make it a path.)
-                    val name = file.filename.replace('/', '_').trim().ifEmpty { "file" }
+                    val name = file.filename.replace('/', '_').replace('\\', '_').replace('\u0000', '_').trim().trim('.').ifEmpty { "file" }
                     File(shared, name).apply { writeBytes(bytes) }
                 }
+                // Not once the app was locked meanwhile, or the account is no longer the one here.
+                val account = (context.applicationContext as SmaltinoApplication).account
+                if (!current() || AppLock.locked.value || (account.stage.value as? Stage.SignedIn)?.client !== client) return@launch
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", kept)
-                val send = Intent(Intent.ACTION_SEND)
-                    .setType(file.mime ?: "application/octet-stream")
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val send = if (open) {
+                    // (What its sender says it is, only as far as the app shows it as that.)
+                    val kind = if (file.media == MediaKind.IMAGE) "image/" else "video/"
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mime?.lowercase()?.takeIf { it.startsWith(kind) } ?: "$kind*")
+                } else {
+                    Intent(Intent.ACTION_SEND).setType(file.mime ?: "application/octet-stream").putExtra(Intent.EXTRA_STREAM, uri)
+                }
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 send.clipData = ClipData.newRawUri(file.filename, uri)
                 context.startActivity(Intent.createChooser(send, null))
             } catch (e: ClientException) {
                 onProblem(e.message ?: t("The file could not be fetched."))
             } catch (_: IOException) {
                 onProblem(t("The file could not be shared."))
+            } catch (_: ActivityNotFoundException) {
+                onProblem(t("The file could not be shared."))
+            } finally {
+                finished()
             }
         }
     }
@@ -653,22 +767,45 @@ private const val NEARLY_FITS = 1.12f
 /** How large a double tap makes a picture that was at the size that fits. */
 private const val TAPPED_LARGE = 2.5f
 
-/** An entry in the open room's viewer, called [title]. The same file can occur in more than one message. */
-class Viewed(val id: String, val media: EventBody.Media, val title: String, val sender: String, val sent: Long)
+/**
+ * An entry in the open room's viewer, called [title], of the message [eventId] once the server
+ * has it. The same file can occur in more than one message. [caption] is what was said under it.
+ */
+class Viewed(
+    val id: String,
+    val eventId: String?,
+    val media: EventBody.Media,
+    val title: String,
+    val sender: String,
+    val sent: Long,
+    val caption: String? = null,
+)
 
 /**
  * The pictures and videos already in the conversation or files list, oldest first.
  * Only the selected one is opened. Follow its message as the list changes, and close
  * the viewer if it goes away (for example, when the message is removed).
+ *
+ * [here] is the conversation the one in sight is found in, where it is open ([inspect] asks
+ * for that): from the bar's menu it is shown there ([onShow]) and forwarded ([onForward],
+ * with its message and what the file goes by).
  */
 @Composable
-fun MediaViewer(
+internal fun MediaViewer(
     client: Client,
+    roomId: String,
     entries: List<Viewed>,
     opened: String,
     backTo: String,
     share: (EventBody.Media) -> Unit,
     save: (EventBody.Media) -> Unit,
+    here: OpenTimeline?,
+    inspect: (String) -> Unit = {},
+    onShow: (String) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
+    onProblem: (String) -> Unit,
+    /** What the page under it says for a moment, said over this too: that a file could not be kept or shared. */
+    told: MutableState<Told?>,
     onClose: () -> Unit,
 ) {
     var selected by remember(client, opened) { mutableStateOf(opened) }
@@ -692,10 +829,18 @@ fun MediaViewer(
     // One window for all of them, so that moving on is not closing one and opening another,
     // and TalkBack stays on the button that moved; each file gets its own zoom, rotation,
     // details, download and player.
-    ViewerWindow(onClose) { here, close ->
+    ViewerWindow(onClose, told) { arriving, close ->
         key(viewed.id, media.source) {
+            // (Not for one that has not gone out yet: there is no message to do it to.)
+            val actions: (@Composable (List<ViewerWay>) -> Unit)? = if (viewed.eventId == null) null else {
+                { behind ->
+                    ViewerActions(client, roomId, viewed, here, inspect, { selected == viewed.id }, onShow, onForward, onProblem, onClose, behind) {
+                        rememberRooms(client)
+                    }
+                }
+            }
             if (media.media == MediaKind.VIDEO) {
-                VideoViewer(client, viewed, backTo, pages, here, onShare = { share(media) }, onSave = { save(media) }, onBack = close)
+                VideoViewer(client, viewed, backTo, pages, arriving, onShare = { share(media) }, onSave = { save(media) }, actions = actions, onBack = close)
             } else {
                 PictureViewer(
                     client,
@@ -703,14 +848,16 @@ fun MediaViewer(
                     media.thumbnail,
                     name,
                     onSave = { save(media) },
-                    here = here,
+                    here = arriving,
                     onBack = close,
                     onGone = onClose,
                     mime = media.mime,
                     backTo = backTo,
+                    from = viewed,
                     onShare = { share(media) },
                     details = { whole -> detailsOf(context, viewed, whole?.let { it.width to it.height }) },
                     pages = pages,
+                    actions = actions,
                 )
             }
         }
@@ -726,6 +873,7 @@ fun MediaViewer(
 @Composable
 private fun ViewerWindow(
     onClose: () -> Unit,
+    told: MutableState<Told?>? = null,
     content: @Composable BoxScope.(here: Animatable<Float, AnimationVector1D>, close: () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -740,8 +888,152 @@ private fun ViewerWindow(
             }
         }
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize()) { content(here, close) }
+    Dialog(onDismissRequest = close, properties = WholeScreen) {
+        // (Black under the system's bars too, so their icons are light.)
+        CompositionLocalProvider(LocalContentColor provides Color.White) { BarsOfWindow() }
+        Box(Modifier.fillMaxSize()) {
+            content(here, close)
+            if (told != null) Toast(told, Modifier.align(Alignment.BottomCenter).clearOfBars(WindowInsetsSides.Bottom))
+        }
+    }
+}
+
+/** Clear of the system's bars (and a camera in the screen) at the [side] it lies at, and left and right. */
+@Composable
+private fun Modifier.clearOfBars(side: WindowInsetsSides) = windowInsetsPadding(WindowInsets.safeDrawing.only(side + WindowInsetsSides.Horizontal))
+
+/** The very file [seen] among those [item] still holds: another put in its place is not the one looked at. */
+private fun fileIn(item: TimelineItem.Event, seen: EventBody.Media): OneFile? = filesOf(item).firstOrNull {
+    it.body.source == seen.source && it.body.media == seen.media && it.body.filename == seen.filename && it.body.mime == seen.mime
+}
+
+/**
+ * What else can be done with the picture or video in sight, in a menu at the end of its bar:
+ * forwarded (where it can be, to where one may send), found back in the conversation, and
+ * opened with another app of the device. It is about this one alone: moved on to another,
+ * its chooser and the fetching of its file are over.
+ *
+ * What is on screen can be an older list (the room's files), so the message itself is looked
+ * at ([here], opened by [inspect] where it was not), as a way is offered and again as it is
+ * taken: one that was deleted or changed meanwhile has none.
+ *
+ * Under them, what the bar itself has no room for ([behind]).
+ */
+@Composable
+internal fun ViewerActions(
+    client: Client,
+    roomId: String,
+    viewed: Viewed,
+    here: OpenTimeline?,
+    inspect: (String) -> Unit,
+    selected: () -> Boolean,
+    onShow: (String) -> Unit,
+    onForward: (TimelineItem.Event, String, List<RoomSummary>) -> Unit,
+    onProblem: (String) -> Unit,
+    onClose: () -> Unit,
+    behind: List<ViewerWay> = emptyList(),
+    destinationPage: @Composable () -> Rooms,
+) {
+    val event = viewed.eventId ?: return
+    var menu by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
+    Box {
+        DrawnButton(Drawing.More, t("More"), onClick = {
+            inspect(event)
+            menu = true
+        }, enabled = !opening, modifier = Modifier.testTag("viewer-more"))
+        if (!menu && !choosing && !opening) return@Box
+
+        val account = (LocalContext.current.applicationContext as SmaltinoApplication).account
+        // (The room it is in can be past the first page of the rooms to send to: asked for by
+        // its ID.)
+        val source = rememberRooms(client, RoomListFilter.ALL, listOf(roomId)).list
+        val sourceList = source.collectAsStateWithLifecycle().value
+        val listed = destinationPage().list
+        val list = listed.collectAsStateWithLifecycle().value
+        fun current(): TimelineItem.Event? {
+            if (!selected() || AppLock.locked.value || here?.timeline == null) return null
+            if ((account.stage.value as? Stage.SignedIn)?.client !== client || account.accountState.value is AccountState.Locked) return null
+            if (source.value?.rooms?.any { it.id == roomId && it.membership == Membership.JOINED } != true) return null
+            // (Read from state, so that the menu follows what happens to the message.)
+            return here.changes.items.value.firstOrNull {
+                if (it !is TimelineItem.Event || it.eventId != event) return@firstOrNull false
+                fileIn(it, viewed.media) != null
+            } as? TimelineItem.Event
+        }
+        val item = current()
+        val suspended = LocalSuspended.current
+        val rooms = if (item != null && forwardable(item) && !suspended) destinations(list?.rooms.orEmpty(), roomId) else emptyList()
+        val open = rememberSharer(client, open = true, current = { current() != null }, finished = { opening = false }) { words ->
+            onClose()
+            onProblem(words)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.testTag("viewer-menu")) {
+            if (item == null) {
+                val loading = sourceList == null || (here?.timeline == null && here?.problem == null)
+                DropdownMenuItem(text = { Text(if (loading) t("Loading…") else t("That message cannot be shown.")) }, enabled = false, onClick = {})
+            } else {
+                if (rooms.isNotEmpty()) DropdownMenuItem(
+                    text = { Text(t("Forward")) },
+                    leadingIcon = { Icon(Drawing.Forward.image, null) },
+                    modifier = Modifier.testTag("viewer-forward"),
+                    onClick = {
+                        menu = false
+                        choosing = current()?.let(::forwardable) == true && !suspended
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(t("Show in conversation")) },
+                    leadingIcon = { Icon(Drawing.Chat.image, null) },
+                    modifier = Modifier.testTag("viewer-show"),
+                    onClick = {
+                        if (current() != null) {
+                            onClose()
+                            onShow(event)
+                        }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(t("Open with another app")) },
+                    leadingIcon = { Icon(Drawing.Open.image, null) },
+                    modifier = Modifier.testTag("viewer-open"),
+                    onClick = {
+                        menu = false
+                        if (current() != null) {
+                            opening = true
+                            open(viewed.media)
+                        }
+                    },
+                )
+            }
+            for (way in behind) {
+                DropdownMenuItem(
+                    text = { Text(way.words) },
+                    leadingIcon = { Icon(way.drawing.image, null) },
+                    onClick = {
+                        menu = false
+                        way.onClick()
+                    },
+                )
+            }
+        }
+        if (choosing) {
+            if (rooms.isEmpty()) {
+                LaunchedEffect(Unit) { choosing = false }
+            } else ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
+                val target = current()
+                val file = target?.let { fileIn(it, viewed.media) }
+                val available = destinations(listed.value?.rooms.orEmpty(), roomId)
+                if (choosing && file != null && forwardable(target) && !suspended && account.accountState.value is AccountState.Usable &&
+                    to.isNotEmpty() && to.all { room -> available.any { it.id == room.id } }
+                ) {
+                    choosing = false
+                    onForward(target, file.id, to)
+                    onClose()
+                }
+            }, onDismiss = { choosing = false })
+        }
     }
 }
 
@@ -759,7 +1051,7 @@ private class Pages(val previous: (() -> Unit)?, val next: (() -> Unit)?) {
 private fun PageButtons(pages: Pages, said: String?, modifier: Modifier) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Row(
-            modifier.fillMaxWidth().safeDrawingPadding().padding(start = Space.s, end = Space.s, top = Space.xxxl + Space.m),
+            modifier.fillMaxWidth().clearOfBars(WindowInsetsSides.Top).padding(start = Space.s, end = Space.s, top = Space.xxxl + Space.m),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val button = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(Radius.full))
@@ -831,6 +1123,8 @@ fun OwnPictureViewer(client: Client, url: String, name: String, onClose: () -> U
  * goes to the adjacent one instead. `source` is what the core gave for
  * the picture; without `onSave` it cannot be kept from here, without `onShare` not shared,
  * and without `details` (given the whole picture, once it is there) it has none to show.
+ * One that was sent has who sent it and when in the bar, and what was said under it at the foot
+ * ([from]).
  * Back, in the bar over it or Android's own, leads to `backTo` ([onBack], in its own time);
  * flown off, it is gone at once ([onGone]). Shown in a [ViewerWindow], which brings it in and
  * takes it away ([here]).
@@ -848,9 +1142,11 @@ private fun PictureViewer(
     standIn: ImageBitmap? = null,
     mime: String? = null,
     backTo: String? = null,
+    from: Viewed? = null,
     onShare: (() -> Unit)? = null,
     details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
     pages: Pages? = null,
+    actions: (@Composable (List<ViewerWay>) -> Unit)? = null,
 ) {
     val latestPages by rememberUpdatedState(pages)
     // Slow to come or not to be had, the whole picture can be tried again from here (as on
@@ -1009,29 +1305,36 @@ private fun PictureViewer(
                 if (!delayed) Text(t("Loading picture…"), color = Color.White)
             }
         }
-        // Slow or not to be had: said at the foot, over what stands in, with a way to try again.
-        if (delayed) {
-            PictureRetry(
-                slow = loading.load is PictureLoad.Slow,
-                onRetry = loading.retry,
-                onOpenOriginal = null,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .safeDrawingPadding()
-                    .padding(start = Space.l, end = Space.l, bottom = Space.l)
-                    .clip(RoundedCornerShape(Radius.s))
-                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                    .padding(vertical = Space.s),
-                ink = MaterialTheme.colorScheme.onSurface,
-            )
+        // Slow or not to be had: said at the foot, over what stands in, with a way to try again;
+        // and under that what was said under it.
+        Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (delayed) {
+                PictureRetry(
+                    slow = loading.load is PictureLoad.Slow,
+                    onRetry = loading.retry,
+                    onOpenOriginal = null,
+                    modifier = Modifier
+                        .then(if (from?.caption == null) Modifier.clearOfBars(WindowInsetsSides.Bottom) else Modifier)
+                        .padding(start = Space.l, end = Space.l, bottom = Space.l)
+                        .clip(RoundedCornerShape(Radius.s))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(vertical = Space.s),
+                    ink = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            from?.caption?.let {
+                ViewerCaption(it, Modifier.graphicsLayer { alpha = fade }.background(Color.Black.copy(alpha = 0.5f)).clearOfBars(WindowInsetsSides.Bottom))
+            }
         }
         ViewerBar(
             backTo,
+            from,
             onBack = onBack,
             onTurn = { turns += it },
             onShare = onShare,
             onDetails = details?.let { { detailing = true } },
             onSave = onSave,
+            actions = actions,
             modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = fade },
         )
         if (detailing && details != null) MediaDetails(details(whole), onDismiss = { detailing = false })
@@ -1079,6 +1382,7 @@ private fun VideoViewer(
     here: Animatable<Float, AnimationVector1D>,
     onShare: () -> Unit,
     onSave: () -> Unit,
+    actions: (@Composable (List<ViewerWay>) -> Unit)?,
     onBack: () -> Unit,
 ) {
     val video = viewed.media
@@ -1108,7 +1412,8 @@ private fun VideoViewer(
     }
     val name = viewed.title
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(Color.Black).semantics { paneTitle = t("Video") }) {
-        Box(Modifier.fillMaxSize().testTag("video-stage").swipeMedia(pages)) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth().testTag("video-stage").swipeMedia(pages)) {
             val ready = file
             when {
                 problem != null -> Text(problem.orEmpty(), color = Color.White, modifier = Modifier.align(Alignment.Center))
@@ -1134,54 +1439,99 @@ private fun VideoViewer(
                         player.setMediaController(null)
                         player.stopPlayback()
                     },
+                    // (The player fits the video in what it is given. Left as small as a small
+                    // video is, its controls, as wide as it, had no room for their slider.)
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .fillMaxSize()
                         .semantics { contentDescription = if (playing) t("{name}, playing", "name" to name) else t("{name}, loading", "name" to name) },
                 )
             }
         }
+        viewed.caption?.let { ViewerCaption(it) }
+        }
         ViewerBar(
             backTo,
+            viewed,
             onBack = onBack,
             onShare = onShare,
             onDetails = { detailing = true },
             onSave = onSave,
+            actions = actions,
             modifier = Modifier.align(Alignment.TopCenter),
         )
         if (detailing) MediaDetails(detailsOf(context, viewed, null) + inside, onDismiss = { detailing = false })
     }
 }
 
+/** What was said under a picture or a video, at the foot of the viewer: a long one is scrolled. */
+@Composable
+private fun ViewerCaption(caption: String, modifier: Modifier = Modifier) {
+    val highest = with(LocalDensity.current) { (LocalWindowInfo.current.containerSize.height / 4).toDp() }
+    Box(modifier.fillMaxWidth().heightIn(max = highest).verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+        Text(
+            caption,
+            color = Color.White,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.widthIn(max = 640.dp).padding(horizontal = Space.l, vertical = Space.m).testTag("viewer-caption"),
+        )
+    }
+}
+
 /**
  * The bar over a picture or a video by itself, as Element X has it:
  * on the left, back, named after where it leads ([backTo], the conversation), as Android's
- * own back is; on the right, what can be done with it, where it can: turn it a quarter left
- * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it.
+ * own back is, and beside it who sent it and when ([from]; of a picture that nobody sent, where
+ * back leads); on the right, what can be done with it, where it can: turn it a quarter left
+ * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it, and
+ * what else there is behind the menu at its end ([actions]). Where all of them would leave the
+ * way back too little room ([BACK_ROOM]: a narrow screen, a window beside another), that menu
+ * takes some of them: turning first, then the details, keeping and sharing it.
  */
 @Composable
 private fun ViewerBar(
     backTo: String?,
+    from: Viewed?,
     onBack: () -> Unit,
     onTurn: ((Int) -> Unit)? = null,
     onShare: (() -> Unit)?,
     onDetails: (() -> Unit)?,
     onSave: (() -> Unit)?,
+    actions: (@Composable (List<ViewerWay>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val turning = onTurn?.let { turn ->
+        listOf(
+            ViewerWay(Drawing.TurnLeft, t("Turn left")) { turn(-1) },
+            ViewerWay(Drawing.TurnRight, t("Turn right")) { turn(1) },
+        )
+    }.orEmpty()
+    val sharing = listOfNotNull(onShare?.let { ViewerWay(Drawing.Share, t("Share"), it) })
+    val details = listOfNotNull(onDetails?.let { ViewerWay(Drawing.Info, t("Details"), it) })
+    val saving = listOfNotNull(onSave?.let { ViewerWay(Drawing.Download, t("Download"), it) })
     CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Row(
-            modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.5f))
-                // (A touch on the bar is not one on the picture under it: one beside the way
-                // back is the way back's.)
-                .keepsTouches()
-                .safeDrawingPadding()
-                .padding(horizontal = Space.xs, vertical = Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+      BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.5f))
+            // (A touch on the bar is not one on the picture under it: one beside the way
+            // back is the way back's.)
+            .keepsTouches()
+            .clearOfBars(WindowInsetsSides.Top)
+            .padding(horizontal = Space.xs, vertical = Space.xs),
+      ) {
+        val inBar = (turning + sharing + details + saving).toMutableList()
+        val behind = mutableListOf<ViewerWay>()
+        if (actions != null) {
+            for (some in listOf(turning, details, saving, sharing)) {
+                if (maxWidth - BAR_BUTTON * (inBar.size + 1) >= BACK_ROOM) break
+                inBar -= some
+                behind += some
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val back = if (backTo != null) t("Back to {room}", "room" to backTo) else t("Back")
-            Box(Modifier.weight(1f)) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(Radius.full))
@@ -1196,7 +1546,7 @@ private fun ViewerBar(
                     horizontalArrangement = Arrangement.spacedBy(Space.m),
                 ) {
                     Icon(Drawing.Back.image, contentDescription = null, modifier = Modifier.size(24.dp))
-                    if (backTo != null) {
+                    if (backTo != null && from == null) {
                         Text(
                             backTo,
                             style = MaterialTheme.typography.titleMedium,
@@ -1205,17 +1555,30 @@ private fun ViewerBar(
                         )
                     }
                 }
+                if (from != null) {
+                    Column(Modifier.semantics(mergeDescendants = true) {}.testTag("viewer-from")) {
+                        Text(from.sender, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(readAt(LocalContext.current, from.sent), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
-            onTurn?.let { turn ->
-                DrawnButton(Drawing.TurnLeft, t("Turn left"), onClick = { turn(-1) })
-                DrawnButton(Drawing.TurnRight, t("Turn right"), onClick = { turn(1) })
-            }
-            onShare?.let { DrawnButton(Drawing.Share, t("Share"), onClick = it) }
-            onDetails?.let { DrawnButton(Drawing.Info, t("Details"), onClick = it) }
-            onSave?.let { DrawnButton(Drawing.Download, t("Download"), onClick = it) }
+            for (way in inBar) DrawnButton(way.drawing, way.words, onClick = way.onClick)
+            actions?.invoke(behind)
         }
+      }
     }
 }
+
+/** One of the things to do in the viewer's bar: a button there, or a line in the menu at its end. */
+internal class ViewerWay(val drawing: Drawing, val words: String, val onClick: () -> Unit)
+
+/** What a button takes of the viewer's bar, and what its start needs at the least: the arrow back, and who sent it and when. */
+private val BAR_BUTTON = 48.dp
+private val BACK_ROOM = 176.dp
+
+/** [MediaDetails] of a file in the list of a room's files, which was not looked at by itself. */
+@Composable
+internal fun FileDetails(viewed: Viewed, onDismiss: () -> Unit) = MediaDetails(detailsOf(LocalContext.current, viewed, null), onDismiss)
 
 /**
  * The details of a picture or a video, coming up from below as what can be done with a

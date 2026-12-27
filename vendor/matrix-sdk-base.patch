@@ -1,18 +1,35 @@
 diff -ruN a/src/client.rs b/src/client.rs
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -12,6 +12,10 @@
+@@ -12,11 +12,17 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
-+// Changed for smaltino to persist a restored membership under the state-store lock, and to
-+// take over the user's own change of what rooms are direct before a sync brings it.
++// Changed for smaltino to persist a restored membership under the state-store lock, to
++// take over the user's own change of what rooms are direct before a sync brings it, and to
++// keep nobody waiting for good who holds the OlmMachine while it is made anew. The new one
++// takes over the requests to verify that wait, and those who listen to the old one.
 +// See vendor/README.md and vendor/matrix-sdk-base.patch.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::collections::BTreeMap;
-@@ -49,13 +53,15 @@
+ #[cfg(feature = "e2e-encryption")]
+-use std::sync::Arc;
++use std::{sync::Arc, time::Duration};
+ #[cfg(all(feature = "e2e-encryption", feature = "unstable-msc4354"))]
+ use std::sync::Mutex as StdMutex;
+ use std::{
+@@ -31,6 +37,8 @@
+ #[cfg(all(feature = "e2e-encryption", feature = "unstable-msc4354"))]
+ use matrix_sdk_common::executor::AbortOnDrop;
+ use matrix_sdk_common::{cross_process_lock::CrossProcessLockConfig, timer};
++#[cfg(feature = "e2e-encryption")]
++use matrix_sdk_common::{sleep::sleep, timeout::timeout};
+ #[cfg(feature = "experimental-x509-identity-verification")]
+ use matrix_sdk_crypto::x509::{RawX509Signer, RawX509Verifier};
+ #[cfg(feature = "e2e-encryption")]
+@@ -49,13 +57,15 @@
      OwnedRoomId, OwnedUserId, RoomId, UserId,
      api::client::{self as api, sync::sync_events::msc4186},
      events::{
@@ -29,7 +46,33 @@ diff -ruN a/src/client.rs b/src/client.rs
  };
  use tokio::sync::{Mutex, MutexGuard, broadcast};
  #[cfg(feature = "e2e-encryption")]
-@@ -643,6 +649,41 @@
+@@ -460,7 +470,24 @@
+         #[cfg(feature = "unstable-msc4354")]
+         let room_keys_stream = olm_machine.store().room_keys_received_stream();
+ 
+-        *self.olm_machine.write().await = Some(olm_machine);
++        // Not simply `write().await`: who waits for that keeps every new reader out, and there
++        // are those who hold a guard while they ask the server something, and take a second one
++        // for the answer (`Encryption::request_user_identity`). They would wait for this, and
++        // this for them, for good. So the place in the queue is given up now and then.
++        let mut current = loop {
++            match timeout(self.olm_machine.write(), Duration::from_millis(250)).await {
++                Ok(current) => break current,
++                Err(_) => sleep(Duration::from_millis(20)).await,
++            }
++        };
++        // The requests to verify that wait are in memory alone.
++        if let Some(previous) = current.as_ref() {
++            olm_machine.take_over_verification_requests(previous);
++            // And who listens to it would hear nothing more.
++            olm_machine.take_over_news(previous);
++        }
++        *current = Some(olm_machine);
++        drop(current);
+ 
+         // Retry pending encrypted sticky events as this machine receives room
+         // keys; the task bound to the previous machine, if any, is dropped.
+@@ -643,6 +670,41 @@
          self.state_store.lock()
      }
  
@@ -71,6 +114,104 @@ diff -ruN a/src/client.rs b/src/client.rs
      /// Receive a response from a sync call.
      ///
      /// # Arguments
+diff -ruN a/src/event_cache/store/integration_tests.rs b/src/event_cache/store/integration_tests.rs
+--- a/src/event_cache/store/integration_tests.rs
++++ b/src/event_cache/store/integration_tests.rs
+@@ -1665,7 +1665,7 @@
+         //
+         // We must get an empty `ThreadInfo` because we want to create if if
+         // missing.
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } =
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } =
+             self.load_thread_info(room_id.into(), thread_id, true).await.unwrap().unwrap();
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+@@ -1681,7 +1681,7 @@
+         // create it if missing.
+         let mut thread_info =
+             self.load_thread_info(room_id.into(), thread_id, false).await.unwrap().unwrap();
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } = &thread_info;
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } = &thread_info;
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+         assert_eq!(*num_unread, 0);
+@@ -1698,7 +1698,7 @@
+         // Load for the fourth time.
+         //
+         // We must get the updated `ThreadInfo`.
+-        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts } =
++        let ThreadInfo { number_of_replies: _, latest_event: _, read_receipts, from_server: _ } =
+             self.load_thread_info(room_id.into(), thread_id, true).await.unwrap().unwrap();
+         let ReadReceipts { num_unread, num_notifications, num_mentions, latest_active, pending } =
+             read_receipts;
+diff -ruN a/src/event_cache/thread.rs b/src/event_cache/thread.rs
+--- a/src/event_cache/thread.rs
++++ b/src/event_cache/thread.rs
+@@ -11,10 +11,14 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: `ThreadInfo::from_server`, what the server said of the
++// thread, which the cache need not hold. See vendor/README.md and vendor/matrix-sdk-base.patch
++// in the smaltino repository.
+ 
+ //! Threads types related to the Event Cache.
+ 
+-use ruma::OwnedEventId;
++use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::read_receipts::ReadReceipts;
+@@ -39,12 +43,47 @@
+ 
+     /// Read receipts for the current thread.
+     pub read_receipts: ReadReceipts,
++
++    /// (smaltino) What the server said of the thread, when it last gave its
++    /// root: the replies that the cache does not hold are counted in it.
++    #[serde(default)] // For backwards compatibility.
++    pub from_server: Option<ThreadFromServer>,
++}
++
++/// (smaltino) The replies of a thread as the server counted them, bundled with
++/// the thread's root.
++#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
++pub struct ThreadFromServer {
++    /// How many replies there were.
++    pub number_of_replies: u32,
++
++    /// The latest one, unless it was redacted since.
++    pub latest_event: Option<OwnedEventId>,
++
++    /// When the latest one was sent: what is newer is not counted.
++    pub latest_at: MilliSecondsSinceUnixEpoch,
+ }
+ 
+ impl ThreadInfo {
+     /// Create a new [`ThreadInfo`].
+     pub fn new() -> Self {
+-        Self { number_of_replies: 0, latest_event: None, read_receipts: ReadReceipts::default() }
++        Self {
++            number_of_replies: 0,
++            latest_event: None,
++            read_receipts: ReadReceipts::default(),
++            from_server: None,
++        }
++    }
++
++    /// (smaltino) How many replies the thread has, where those sent at `held`
++    /// are held here: those the server counted, and what came after them; or
++    /// all that are held, where that is more.
++    pub fn count_replies(&self, held: &[MilliSecondsSinceUnixEpoch]) -> u32 {
++        let all = u32::try_from(held.len()).unwrap_or(u32::MAX);
++        let Some(said) = &self.from_server else { return all };
++        let newer = held.iter().filter(|at| **at > said.latest_at).count();
++        let newer = u32::try_from(newer).unwrap_or(u32::MAX);
++        all.max(said.number_of_replies.saturating_add(newer))
+     }
+ }
+ 
 diff -ruN a/src/response_processors/notification.rs b/src/response_processors/notification.rs
 --- a/src/response_processors/notification.rs
 +++ b/src/response_processors/notification.rs
@@ -274,6 +415,41 @@ diff -ruN a/src/sticky/extract.rs b/src/sticky/extract.rs
 +    #[test]
      fn test_expired_event_is_not_sticky() {
          let event = sticky_event(json!({ "msc4354_sticky_key": "slot" }));
+ 
+diff -ruN a/src/store/send_queue.rs b/src/store/send_queue.rs
+--- a/src/store/send_queue.rs
++++ b/src/store/send_queue.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: a redaction in the queue can say that what it redacts is
++// a correction of a message. See vendor/README.md and vendor/matrix-sdk-base.patch in the
++// smaltino repository.
+ 
+ //! All data types related to the send queue.
+ 
+@@ -139,6 +143,9 @@
+         redacts: OwnedEventId,
+         /// The reason for the event being redacted.
+         reason: Option<String>,
++        /// (smaltino) Where it is a correction, the message that it corrected.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        corrects: Option<OwnedEventId>,
+     },
+ }
+ 
+@@ -488,6 +495,10 @@
+ 
+         /// The reason for the event being redacted.
+         reason: Option<String>,
++
++        /// (smaltino) Where it was a correction, the message that it corrected.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        corrects: Option<OwnedEventId>,
+     },
+ }
  
 diff -ruN a/src/sync.rs b/src/sync.rs
 --- a/src/sync.rs

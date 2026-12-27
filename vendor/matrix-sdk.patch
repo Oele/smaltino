@@ -758,10 +758,38 @@ diff -ruN a/src/encryption/backups/mod.rs b/src/encryption/backups/mod.rs
      /// Does a backup exist on the server?
      ///
      /// This method is identical to [`Self::fetch_exists_on_server`] except that
+diff -ruN a/src/encryption/identities/users.rs b/src/encryption/identities/users.rs
+--- a/src/encryption/identities/users.rs
++++ b/src/encryption/identities/users.rs
+@@ -11,6 +11,8 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: `UserIdentity::has_pin_violation` (vendor/README.md).
+ 
+ use std::collections::BTreeMap;
+ 
+@@ -432,6 +434,15 @@
+         self.inner.has_verification_violation()
+     }
+ 
++    /// Is this identity another one than the one remembered for this user, and not verified?
++    /// `false` for the own identity.
++    pub fn has_pin_violation(&self) -> bool {
++        match &self.inner {
++            CryptoUserIdentity::Own(_) => false,
++            CryptoUserIdentity::Other(identity) => identity.identity_needs_user_approval(),
++        }
++    }
++
+     /// Remember this identity, ensuring it does not result in a pin violation.
+     ///
+     /// When we first see a user, we assume their cryptographic identity has not
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs
-@@ -12,6 +12,12 @@
+@@ -12,6 +12,16 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -769,12 +797,16 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
 +// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
 +// 2026-12-25: no new cross-signing identity where the account shows signs of having had one
-+// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
++// keys of its device, all the requests with a person, and a way in for a verification message
++// that could be read only late; and nothing encrypted goes straight to the devices of somebody
++// verified who has another identity since (`encrypt_and_send_raw_to_device`), which is told to
++// whoever listens (`HeldBackToDevices`). See vendor/README.md and vendor/matrix-sdk.patch in the
 +// smaltino repository.
  
  #![doc = include_str!("../docs/encryption.md")]
  #![cfg_attr(target_family = "wasm", allow(unused_imports))]
-@@ -24,7 +30,10 @@
+@@ -24,7 +34,10 @@
      iter, mem,
      path::{Path, PathBuf},
      str::FromStr,
@@ -786,7 +818,42 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      time::Duration,
  };
  
-@@ -118,6 +127,7 @@
+@@ -59,7 +72,8 @@
+ };
+ use matrix_sdk_common::{executor::spawn, locks::Mutex as StdMutex};
+ use ruma::{
+-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
++    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
++    UserId,
+     api::{
+         client::{
+             keys::{get_keys, upload_keys, upload_signing_keys},
+@@ -75,9 +89,12 @@
+         error::{ErrorBody, StandardErrorBody},
+     },
+     assign,
+-    events::room::{
+-        MediaSource, ThumbnailInfo,
+-        member::{MembershipChange, OriginalSyncRoomMemberEvent},
++    events::{
++        AnySyncMessageLikeEvent,
++        room::{
++            MediaSource, ThumbnailInfo,
++            member::{MembershipChange, OriginalSyncRoomMemberEvent},
++        },
+     },
+ };
+ #[cfg(feature = "experimental-send-custom-to-device")]
+@@ -88,6 +105,8 @@
+ };
+ use serde::{Deserialize, de::Error as _};
+ use tasks::BundleReceiverTask;
++#[cfg(feature = "experimental-send-custom-to-device")]
++use tokio::sync::broadcast;
+ use tokio::sync::{Mutex, RwLockReadGuard};
+ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+ use tracing::{Instrument, Span, debug, error, instrument, warn};
+@@ -118,6 +137,7 @@
  pub mod identities;
  pub mod recovery;
  pub mod secret_storage;
@@ -794,7 +861,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
  pub(crate) mod tasks;
  pub mod verification;
  
-@@ -216,6 +226,14 @@
+@@ -216,6 +236,18 @@
      /// All state related to secret storage recovery.
      pub recovery_state: SharedObservable<RecoveryState>,
  
@@ -806,19 +873,25 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +    /// none was made here (see `Encryption::shows_signs_of_an_identity`).
 +    pub identity_missing: AtomicBool,
 +
++    /// (smaltino) Who listens to what `Encryption::encrypt_and_send_raw_to_device` holds back.
++    #[cfg(feature = "experimental-send-custom-to-device")]
++    pub held_back_to_devices: broadcast::Sender<HeldBackToDevices>,
++
      /// State for the dehydrated-devices manager (event channel, scheduled
      /// rotation task).
      #[cfg(feature = "unstable-msc3814")]
-@@ -230,6 +248,8 @@
+@@ -230,6 +262,10 @@
              tasks: StdMutex::new(Default::default()),
              backup_state: Default::default(),
              recovery_state: Default::default(),
 +            secrets_behind_done: Default::default(),
 +            identity_missing: Default::default(),
++            #[cfg(feature = "experimental-send-custom-to-device")]
++            held_back_to_devices: broadcast::Sender::new(64),
              #[cfg(feature = "unstable-msc3814")]
              dehydrated_devices_state: Default::default(),
          }
-@@ -991,36 +1011,52 @@
+@@ -991,36 +1027,52 @@
  
      #[instrument(skip_all)]
      pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
@@ -890,7 +963,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      }
  }
  
-@@ -1186,6 +1222,26 @@
+@@ -1186,6 +1238,26 @@
          self.client.inner.e2ee.encryption_settings
      }
  
@@ -917,7 +990,59 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get the public ed25519 key of our own device. This is usually what is
      /// called the fingerprint of the device.
      pub async fn ed25519_key(&self) -> Option<String> {
-@@ -1791,6 +1847,9 @@
+@@ -1346,6 +1418,51 @@
+             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+     }
+ 
++    /// (smaltino) Whether a request to verify that was received waits for the
++    /// keys of the device it is from. Once they have come in, by
++    /// [`Encryption::request_user_identity`] for one,
++    /// [`Encryption::get_verification_request`] gives the request.
++    pub async fn is_verification_request_waiting(
++        &self,
++        user_id: &UserId,
++        flow_id: impl AsRef<str>,
++    ) -> Result<bool> {
++        let olm = self.client.olm_machine().await;
++        let Some(olm) = olm.as_ref() else { return Ok(false) };
++
++        Ok(olm.is_verification_request_waiting(user_id, flow_id).await?)
++    }
++
++    /// (smaltino) All the `VerificationRequest` objects there are with the given
++    /// user.
++    pub async fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
++        let olm = self.client.olm_machine().await;
++        let requests = olm.as_ref().map(|olm| olm.get_verification_requests(user_id));
++
++        requests
++            .into_iter()
++            .flatten()
++            .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
++            .collect()
++    }
++
++    /// (smaltino) Hands a verification message of a room to the crypto machine
++    /// that could be decrypted only after it had arrived. (The sync hands over
++    /// what it can decrypt itself.)
++    pub async fn receive_late_verification_event(
++        &self,
++        room_id: &RoomId,
++        event: AnySyncMessageLikeEvent,
++    ) -> Result<()> {
++        let olm = self.client.olm_machine().await;
++
++        if let Some(olm) = olm.as_ref() {
++            olm.receive_verification_event(&event.into_full_event(room_id.to_owned())).await?;
++        }
++
++        Ok(())
++    }
++
+     /// Get a specific device of a user.
+     ///
+     /// # Arguments
+@@ -1791,6 +1908,9 @@
      /// This will only create a new cross-signing identity if the user had never
      /// done it before. If the user did it before, then this is a no-op.
      ///
@@ -927,7 +1052,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
      /// behavior of this function.
      ///
-@@ -1844,12 +1903,48 @@
+@@ -1844,12 +1964,48 @@
          self.ensure_initial_key_query().await?;
  
          if self.client.encryption().get_user_identity(user_id).await?.is_none() {
@@ -976,7 +1101,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Export E2EE keys that match the given predicate encrypting them with the
      /// given passphrase.
      ///
-@@ -2368,7 +2463,11 @@
+@@ -2368,7 +2524,11 @@
  
                      if is_verified {
                          self.client.inner.verification_state.set(VerificationState::Verified);
@@ -989,6 +1114,133 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
                          // We don't know our own identity yet, so we can't tell
                          // whether we're verified; it'll be updated after the
                          // next keys query.
+@@ -2450,6 +2610,14 @@
+         });
+     }
+ 
++    /// (smaltino) What [`Self::encrypt_and_send_raw_to_device`] holds back from now on. Whoever
++    /// listens sends it once it is settled, by the same function, which looks again: to whoever
++    /// called it, those devices have it.
++    #[cfg(feature = "experimental-send-custom-to-device")]
++    pub fn held_back_to_devices(&self) -> broadcast::Receiver<HeldBackToDevices> {
++        self.client.inner.e2ee.held_back_to_devices.subscribe()
++    }
++
+     /// Encrypts then send the given content via the `/sendToDevice` end-point
+     /// using Olm encryption.
+     ///
+@@ -2459,6 +2627,13 @@
+     /// # Returns
+     ///
+     /// A list of failures. The list of devices that couldn't get the messages.
++    ///
++    /// (smaltino) Among them those of somebody whom the user had verified and who has another
++    /// identity since ([`has_changed_since_verified`]), whatever the strategy: what goes out
++    /// this way, such as the media key of a call, is not for whoever that is until the user has
++    /// settled it. The other devices get it, and the caller can try those again. Where somebody
++    /// listens ([`Self::held_back_to_devices`]) it is theirs to send later, and those devices are
++    /// not among the failures.
+     #[cfg(feature = "experimental-send-custom-to-device")]
+     pub async fn encrypt_and_send_raw_to_device(
+         &self,
+@@ -2477,9 +2652,50 @@
+         let olm = self.client.olm_machine().await;
+         let olm = olm.as_ref().expect("Olm machine wasn't started");
+ 
++        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
++
++        let mut changed: BTreeMap<OwnedUserId, bool> = Default::default();
++        let mut without = Vec::new();
++        let mut devices = Vec::new();
++        for device in recipient_devices {
++            let user_id = device.user_id();
++            let held_back = match changed.get(user_id) {
++                Some(held_back) => *held_back,
++                None => {
++                    // (Where their keys are being asked for, as when their identity is just
++                    // another: with the answer, for a few seconds.)
++                    let held_back = olm
++                        .get_identity(user_id, Some(Duration::from_secs(5)))
++                        .await?
++                        .is_some_and(|identity| has_changed_since_verified(&identity));
++                    changed.insert(user_id.to_owned(), held_back);
++                    held_back
++                }
++            };
++            if held_back {
++                without.push((user_id.to_owned(), device.device_id().to_owned()));
++            } else {
++                devices.push(device.deref().clone());
++            }
++        }
++        if !without.is_empty() {
++            let told = self.client.inner.e2ee.held_back_to_devices.send(HeldBackToDevices {
++                devices: without,
++                event_type: event_type.to_owned(),
++                content: content.clone(),
++                share_strategy: share_strategy.clone(),
++            });
++            if let Err(nobody_listens) = told {
++                failures.extend(nobody_listens.0.devices);
++            }
++        }
++        if devices.is_empty() {
++            return Ok(failures);
++        }
++
+         let (requests, withhelds) = olm
+             .encrypt_content_for_devices(
+-                recipient_devices.into_iter().map(|d| d.deref().clone()).collect(),
++                devices,
+                 event_type,
+                 &content
+                     .deserialize_as::<serde_json::Value>()
+@@ -2488,8 +2704,6 @@
+             )
+             .await?;
+ 
+-        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
+-
+         // Push the withhelds in the failures
+         withhelds.iter().for_each(|(d, _)| {
+             failures.push((d.user_id().to_owned(), d.device_id().to_owned()));
+@@ -2531,6 +2745,36 @@
+     }
+ }
+ 
++/// (smaltino) What was to go to devices of somebody whom the user had verified and who has another
++/// identity since, as it was to go. (Not for a log: it may hold a key.)
++#[cfg(feature = "experimental-send-custom-to-device")]
++#[derive(Clone)]
++#[allow(missing_debug_implementations)]
++pub struct HeldBackToDevices {
++    /// The devices it did not go to.
++    pub devices: Vec<(OwnedUserId, OwnedDeviceId)>,
++    /// The type it was to go by.
++    pub event_type: String,
++    /// What it says.
++    pub content: Raw<AnyToDeviceEventContent>,
++    /// The strategy it was to go with.
++    pub share_strategy: CollectStrategy,
++}
++
++/// (smaltino) Whether this is the identity of somebody else whom the user had verified, and who
++/// has another one since: neither verified again, nor taken for it by the user, who withdraws
++/// the verification for that. Not where theirs is the identity that was verified, and it is the
++/// user who has another one, which never vouched for them.
++pub(crate) fn has_changed_since_verified(
++    identity: &matrix_sdk_base::crypto::UserIdentity,
++) -> bool {
++    identity.has_verification_violation()
++        && matches!(
++            identity,
++            matrix_sdk_base::crypto::UserIdentity::Other(other) if other.identity_needs_user_approval()
++        )
++}
++
+ #[cfg(all(test, not(target_family = "wasm")))]
+ mod tests {
+     use std::{
 diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
 --- a/src/encryption/recovery/mod.rs
 +++ b/src/encryption/recovery/mod.rs
@@ -1785,18 +2037,57 @@ diff -ruN a/src/event_cache/caches/aggregator.rs b/src/event_cache/caches/aggreg
 diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches/event_focused/mod.rs
 --- a/src/event_cache/caches/event_focused/mod.rs
 +++ b/src/event_cache/caches/event_focused/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,13 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-26: `EventFocusThreadMode::Automatic` says whether to hide
-+// in-thread events, as the timeline asks, instead of always hiding them. See
-+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++// in-thread events, as the timeline asks, instead of always hiding them.
++// Changed for smaltino on 2026-12-26: `refresh`, which asks the server for the events once more
++// before a part of a room is opened again, and the server is asked without the lock on the state
++// of all caches, also to go back or on from there. See vendor/README.md and
++// vendor/matrix-sdk.patch in the smaltino repository.
  
  //! Event-focused timeline cache.
  //!
-@@ -78,7 +82,12 @@
+@@ -29,7 +36,7 @@
+ //! case where we'd want to persist these caches on disk (e.g., for permalinks
+ //! to work across sessions).
+ 
+-use std::sync::Arc;
++use std::{sync::Arc, time::Duration};
+ 
+ use eyeball_im::VectorDiff;
+ use matrix_sdk_base::{
+@@ -37,10 +44,12 @@
+     event_cache::{Event, Gap},
+     linked_chunk::OwnedLinkedChunkId,
+ };
+-use matrix_sdk_common::{linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root};
+-use ruma::{OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
++use matrix_sdk_common::{
++    linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root, timeout::timeout,
++};
++use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
+ use tokio::sync::broadcast::{Receiver, Sender};
+-use tracing::{instrument, trace};
++use tracing::{instrument, trace, warn};
+ 
+ #[cfg(feature = "e2e-encryption")]
+ use super::super::redecryptor::{MaybeResolvedEvent, TryResolveEvents};
+@@ -57,7 +66,9 @@
+ use crate::{
+     Room,
+     event_cache::caches::room::LinkedChunkUpdateSender,
+-    paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
++    paginators::{
++        PaginationResult, PaginationTokens, Paginator, StartFromResult, thread::PaginableThread,
++    },
+     room::{IncludeRelations, MessagesOptions, RelationsOptions, WeakRoom},
+ };
+ 
+@@ -78,7 +89,12 @@
      ///
      /// If the event is part of a thread, the linked chunk will be filtered to
      /// on-thread events.
@@ -1810,7 +2101,111 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
  }
  
  /// The mode of pagination for an event-focused linked chunk.
-@@ -210,7 +219,7 @@
+@@ -95,6 +111,33 @@
+     },
+ }
+ 
++/// (smaltino) How long the server is waited for in [`EventFocusedCache::refresh`].
++const REFRESH_WAIT: Duration = Duration::from_secs(5);
++
++/// (smaltino) The answer to `/context`: the events around the focused one, and
++/// the pagination tokens at both ends.
++type Around = (StartFromResult, PaginationTokens);
++
++/// (smaltino) A page of events, oldest first, and the token to go on from
++/// there with, if there is more.
++type Page = (Vec<Event>, Option<String>);
++
++/// (smaltino) Ask the server for the events around `focused_event_id`.
++async fn ask_around(
++    room: &WeakRoom,
++    focused_event_id: &EventId,
++    num_context_events: u16,
++) -> Result<Around> {
++    let room = room.get().ok_or(EventCacheError::ClientDropped)?;
++
++    trace!(num_context_events, "fetching event with context via /context");
++
++    let paginator = Paginator::new(room);
++    let result = paginator.start_from(focused_event_id, UInt::from(num_context_events)).await?;
++
++    Ok((result, paginator.tokens()))
++}
++
+ pub struct EventFocusedCacheState {
+     /// The room owning this event-focused cache.
+     room: WeakRoom,
+@@ -126,7 +169,7 @@
+ impl EventFocusedCacheState {
+     /// Initialize the cache from a focused event.
+     ///
+-    /// This uses `/context` to fetch the event with surrounding context.
++    /// This takes the event with its surrounding context, from `/context`.
+     ///
+     /// This detects if the event is part of a thread and sets up the
+     /// appropriate pagination mode.
+@@ -136,15 +179,16 @@
+     /// - Backward token (start): Gap at the front of the linked chunk.
+     /// - Forward token (end): Gap at the back of the linked chunk.
+     #[instrument(skip(self), fields(room_id = %self.room.room_id(), event_id = %self.focused_event_id))]
+-    async fn start_from(
++    fn start_from(
+         &mut self,
+         num_context_events: u16,
+         thread_mode: EventFocusThreadMode,
+-    ) -> Result<StartFromResult> {
++        around: Around,
++    ) -> StartFromResult {
+         self.initial_num_context_events = num_context_events;
+         self.thread_mode = thread_mode;
+ 
+-        let result = self.reload_impl().await?;
++        let result = self.take_in(around);
+ 
+         // Empty the updates_as_vector_diffs(), since it's impossible for an
+         // observer to have subscribed to this cache yet, since this code is
+@@ -155,7 +199,7 @@
+         // diffs and as a set of initial events.
+         let _ = self.chunk.updates_as_vector_diffs();
+ 
+-        Ok(result)
++        result
+     }
+ 
+     /// Reload the event-focused cache: only the last events will be reloaded,
+@@ -168,25 +212,18 @@
+         &mut self,
+         _preprocessing: ReloadPreprocessing,
+     ) -> Result<Vec<VectorDiff<Event>>> {
+-        let _ = self.reload_impl().await?;
++        let around =
++            Box::pin(ask_around(&self.room, &self.focused_event_id, self.initial_num_context_events))
++                .await?;
++        let _ = self.take_in(around);
+ 
+         Ok(self.chunk.updates_as_vector_diffs())
+     }
+ 
+-    /// Replace existing events, then load and store fresh events from
+-    /// `/context`.
+-    async fn reload_impl(&mut self) -> Result<StartFromResult> {
+-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+-        let num_context_events = self.initial_num_context_events;
++    /// Replace existing events with fresh ones from `/context`.
++    fn take_in(&mut self, (result, tokens): Around) -> StartFromResult {
+         let thread_mode = self.thread_mode;
+ 
+-        trace!(num_context_events, "fetching event with context via /context");
+-
+-        let paginator = Paginator::new(room);
+-
+-        let result =
+-            paginator.start_from(&self.focused_event_id, UInt::from(num_context_events)).await?;
+-
+         // Detect if the focused event is part of a thread.
+         let thread_root = match thread_mode {
+             EventFocusThreadMode::ForceThread => {
+@@ -210,7 +247,7 @@
                  thread_root
              }
  
@@ -1819,7 +2214,17 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
                  trace!(
                      "automatic thread mode enabled, checking if focused event is part of a thread"
                  );
-@@ -266,8 +275,10 @@
+@@ -222,9 +259,6 @@
+             }
+         };
+ 
+-        // Get pagination tokens from the paginator.
+-        let tokens = paginator.tokens();
+-
+         if let Some(root_id) = thread_root {
+             trace!(thread_root = %root_id, "focused event is part of a thread, setting up thread pagination");
+ 
+@@ -266,8 +300,10 @@
              let backward_token = tokens.previous.into_token();
              let forward_token = tokens.next.into_token();
  
@@ -1832,7 +2237,129 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
  
              self.pagination_mode = EventFocusedPaginationMode::Room { hide_thread_events };
  
-@@ -594,7 +605,7 @@
+@@ -287,7 +323,7 @@
+ 
+         self.propagate_changes();
+ 
+-        Ok(result)
++        result
+     }
+ 
+     /// Add initial events to the chunk, with gaps for pagination tokens.
+@@ -344,40 +380,18 @@
+         self.chunk.last_chunk_as_gap()
+     }
+ 
+-    /// Paginate backwards in this event-focused linked chunk.
+-    ///
+-    /// This finds the gap at the front of the linked chunk, fetches older
+-    /// events, replaces the gap with the events, and inserts a new gap if there
+-    /// are more events to fetch.
+-    #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
+-    async fn paginate_backwards(&mut self, num_events: u16) -> Result<PaginationResult> {
+-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+-
+-        // Find the gap at the front (backward pagination token).
+-        let Some((gap_id, gap)) = self.first_chunk_as_gap() else {
+-            // No gap at front means we've already hit the start of the
+-            // timeline.
+-            trace!("no front gap found, already at timeline start");
+-            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
++    /// (smaltino) Take in the events fetched with the token of that gap, or
++    /// nothing if it is not the gap there anymore: somebody else paginated
++    /// meanwhile, or the events were asked for anew.
++    fn take_in_backwards(&mut self, token: &str, (events, new_token): Page) -> PaginationResult {
++        let gap = self.first_chunk_as_gap();
++        let hit_end_of_timeline = gap.is_none();
++
++        let Some((gap_id, _)) = gap.filter(|(_, gap)| gap.token == token) else {
++            trace!("the gap that was paginated from is gone");
++            return PaginationResult { events: Vec::new(), hit_end_of_timeline };
+         };
+ 
+-        let token = gap.token;
+-        trace!(?token, "paginating backwards with token from front gap");
+-
+-        // Fetch events based on pagination mode.
+-        let (mut events, new_token) = match &self.pagination_mode {
+-            EventFocusedPaginationMode::Room { .. } => {
+-                Self::fetch_room_backwards(&room, num_events, &token).await?
+-            }
+-            EventFocusedPaginationMode::Thread { thread_root } => {
+-                Self::fetch_thread_backwards(&room, num_events, &token, thread_root.clone()).await?
+-            }
+-        };
+-
+-        // Events are in the reverse order, per the API contracts defined in the
+-        // two fetch methods.
+-        events.reverse();
+-
+         let hit_end = new_token.is_none();
+         let new_gap = new_token.map(|t| Gap { token: t });
+ 
+@@ -398,7 +412,7 @@
+         self.propagate_changes();
+         self.notify_subscribers(EventsOrigin::Pagination);
+ 
+-        Ok(PaginationResult { events, hit_end_of_timeline: hit_end })
++        PaginationResult { events, hit_end_of_timeline: hit_end }
+     }
+ 
+     /// Fetch events for backward room pagination (returns events and optional
+@@ -457,33 +471,16 @@
+         Ok((result.chunk, result.next_batch_token))
+     }
+ 
+-    /// Paginate forwards in this event-focused timeline.
+-    ///
+-    /// This finds the gap at the back of the linked chunk, fetches newer
+-    /// events, replaces the gap with the events, and inserts a new gap if there
+-    /// are more events to fetch.
+-    #[instrument(skip(self), fields(room_id = %self.room.room_id()))]
+-    async fn paginate_forwards(&mut self, num_events: u16) -> Result<PaginationResult> {
+-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+-
+-        // Find the gap at the back (forward pagination token).
+-        let Some((gap_id, gap)) = self.last_chunk_as_gap() else {
+-            // No gap at back means we've already hit the end of the timeline.
+-            trace!("no back gap found, already at timeline end");
+-            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
+-        };
+-
+-        let token = gap.token;
+-        trace!(?token, "paginating forwards with token from back gap");
+-
+-        // Fetch events based on pagination mode.
+-        let (events, new_token) = match &self.pagination_mode {
+-            EventFocusedPaginationMode::Room { .. } => {
+-                Self::fetch_room_forwards(&room, num_events, &token).await?
+-            }
+-            EventFocusedPaginationMode::Thread { thread_root } => {
+-                Self::fetch_thread_forwards(&room, num_events, &token, thread_root.clone()).await?
+-            }
++    /// (smaltino) Take in the events fetched with the token of that gap, or
++    /// nothing if it is not the gap there anymore: somebody else paginated
++    /// meanwhile, or the events were asked for anew.
++    fn take_in_forwards(&mut self, token: &str, (events, new_token): Page) -> PaginationResult {
++        let gap = self.last_chunk_as_gap();
++        let hit_end_of_timeline = gap.is_none();
++
++        let Some((gap_id, _)) = gap.filter(|(_, gap)| gap.token == token) else {
++            trace!("the gap that was paginated from is gone");
++            return PaginationResult { events: Vec::new(), hit_end_of_timeline };
+         };
+ 
+         let hit_end = new_token.is_none();
+@@ -506,7 +503,7 @@
+         self.propagate_changes();
+         self.notify_subscribers(EventsOrigin::Pagination);
+ 
+-        Ok(PaginationResult { events, hit_end_of_timeline: hit_end })
++        PaginationResult { events, hit_end_of_timeline: hit_end }
+     }
+ 
+     /// Fetch events for forward room pagination.
+@@ -594,7 +591,7 @@
                          },
                          chunk: EventLinkedChunk::new(),
                          initial_num_context_events: 0, // dummy value
@@ -1841,6 +2368,152 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
                          update_sender: Sender::new(32),
                          linked_chunk_update_sender,
                      })
+@@ -647,19 +644,142 @@
+         num_context_events: u16,
+         thread_mode: EventFocusThreadMode,
+     ) -> Result<StartFromResult> {
+-        self.inner.write().await?.start_from(num_context_events, thread_mode).await
++        // (smaltino) The server is asked before the state is locked for writing: that
++        // lock is one for all the caches of all the rooms.
++        let (room, focused_event_id) = {
++            let state = self.inner.read().await?;
++            (state.room.clone(), state.focused_event_id.clone())
++        };
++        // (On the heap: it would make every future that opens a timeline a large one.)
++        let around = Box::pin(ask_around(&room, &focused_event_id, num_context_events)).await?;
++
++        Ok(self.inner.write().await?.start_from(num_context_events, thread_mode, around))
++    }
++
++    /// (smaltino) Ask the server for the events once more, where nobody looks at
++    /// them: this cache hears nothing of what happens in the room, so that a
++    /// message corrected or deleted since would be shown as it was. Where the
++    /// server does not answer, the events stay what they were.
++    pub(super) async fn refresh(&self) -> Result<()> {
++        let (room, focused_event_id, num_context_events, thread_mode) = {
++            let state = self.inner.read().await?;
++
++            if state.update_sender.receiver_count() > 0 {
++                return Ok(());
++            }
++
++            (
++                state.room.clone(),
++                state.focused_event_id.clone(),
++                state.initial_num_context_events,
++                state.thread_mode,
++            )
++        };
++
++        let around = match timeout(
++            Box::pin(ask_around(&room, &focused_event_id, num_context_events)),
++            REFRESH_WAIT,
++        )
++        .await
++        {
++            Ok(Ok(around)) => around,
++            Ok(Err(error)) => {
++                warn!(%error, "The events around a message could not be asked for again");
++                return Ok(());
++            }
++            Err(_) => {
++                warn!("The server did not say in time what is around a message now");
++                return Ok(());
++            }
++        };
++
++        let mut state = self.inner.write().await?;
++
++        if state.update_sender.receiver_count() == 0 {
++            state.start_from(num_context_events, thread_mode, around);
++        }
++
++        Ok(())
+     }
+ 
+     /// Paginate backwards in this event-focused timeline, be it room or thread
+     /// pagination depending on the mode.
++    ///
++    /// This finds the gap at the front of the linked chunk, fetches older
++    /// events, replaces the gap with the events, and inserts a new gap if there
++    /// are more events to fetch.
++    ///
++    /// (smaltino) The server is asked without the lock on the state, which is
++    /// one for all the caches of all the rooms.
++    #[instrument(skip(self), fields(room_id = %self.room_id))]
+     pub async fn paginate_backwards(&self, num_events: u16) -> Result<PaginationResult> {
+-        self.inner.write().await?.paginate_backwards(num_events).await
++        let (room, mode, gap) = {
++            let state = self.inner.read().await?;
++            (state.room.clone(), state.pagination_mode.clone(), state.first_chunk_as_gap())
++        };
++        let room = room.get().ok_or(EventCacheError::ClientDropped)?;
++
++        let Some((_, Gap { token })) = gap else {
++            // No gap means we've already hit this end of the timeline.
++            trace!("no gap found, already at this end of the timeline");
++            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
++        };
++        trace!(?token, "paginating with the token from the gap");
++
++        // Fetch events based on pagination mode.
++        let mut page = match mode {
++            EventFocusedPaginationMode::Room { .. } => {
++                EventFocusedCacheState::fetch_room_backwards(&room, num_events, &token).await?
++            }
++            EventFocusedPaginationMode::Thread { thread_root } => {
++                EventFocusedCacheState::fetch_thread_backwards(&room, num_events, &token, thread_root)
++                    .await?
++            }
++        };
++
++        // Events are in the reverse order, per the API contracts defined in the
++        // two fetch methods.
++        page.0.reverse();
++
++        Ok(self.inner.write().await?.take_in_backwards(&token, page))
+     }
+ 
+     /// Paginate forwards in this event-focused timeline, be it room or thread
+     /// pagination depending on the mode.
++    ///
++    /// This finds the gap at the back of the linked chunk, fetches newer
++    /// events, replaces the gap with the events, and inserts a new gap if there
++    /// are more events to fetch.
++    ///
++    /// (smaltino) The server is asked without the lock on the state, which is
++    /// one for all the caches of all the rooms.
++    #[instrument(skip(self), fields(room_id = %self.room_id))]
+     pub async fn paginate_forwards(&self, num_events: u16) -> Result<PaginationResult> {
+-        self.inner.write().await?.paginate_forwards(num_events).await
++        let (room, mode, gap) = {
++            let state = self.inner.read().await?;
++            (state.room.clone(), state.pagination_mode.clone(), state.last_chunk_as_gap())
++        };
++        let room = room.get().ok_or(EventCacheError::ClientDropped)?;
++
++        let Some((_, Gap { token })) = gap else {
++            // No gap means we've already hit this end of the timeline.
++            trace!("no gap found, already at this end of the timeline");
++            return Ok(PaginationResult { events: Vec::new(), hit_end_of_timeline: true });
++        };
++        trace!(?token, "paginating with the token from the gap");
++
++        // Fetch events based on pagination mode.
++        let page = match mode {
++            EventFocusedPaginationMode::Room { .. } => {
++                EventFocusedCacheState::fetch_room_forwards(&room, num_events, &token).await?
++            }
++            EventFocusedPaginationMode::Thread { thread_root } => {
++                EventFocusedCacheState::fetch_thread_forwards(&room, num_events, &token, thread_root)
++                    .await?
++            }
++        };
++
++        Ok(self.inner.write().await?.take_in_forwards(&token, page))
+     }
+ 
+     /// Get the thread root event ID if this linked chunk is in thread mode.
 diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/caches/event_linked_chunk.rs
 --- a/src/event_cache/caches/event_linked_chunk.rs
 +++ b/src/event_cache/caches/event_linked_chunk.rs
@@ -1937,7 +2610,7 @@ diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/cache
 diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 --- a/src/event_cache/caches/mod.rs
 +++ b/src/event_cache/caches/mod.rs
-@@ -11,11 +11,22 @@
+@@ -11,11 +11,24 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -1947,7 +2620,9 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 +// limited timeline that went on from what the room's cache holds is not limited for its threads
 +// either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
 +// it had every answer of the room since its own last one, so that it puts no gap before an
-+// answer that goes on from it. See vendor/README.md and vendor/matrix-sdk.patch in the
++// answer that goes on from it. And on 2026-12-26: an event-focused cache that was made before is
++// asked for anew as it is opened again; and how many replies a thread has is kept as the server said
++// it (thread_count.rs). See vendor/README.md and vendor/matrix-sdk.patch in the
 +// smaltino repository.
  
  use std::{
@@ -1961,7 +2636,15 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  };
  
  use aggregator::EphemeralEvents;
-@@ -78,6 +89,11 @@
+@@ -49,6 +62,7 @@
+ pub mod room;
+ pub mod subscriber;
+ pub mod thread;
++mod thread_count;
+ 
+ /// A type to hold all the caches for a given room.
+ #[derive(Debug)]
+@@ -78,6 +92,11 @@
  
      /// Internals data, used to lazily create caches.
      internals: CachesInternals,
@@ -1973,7 +2656,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  }
  
  #[derive(Debug)]
-@@ -182,6 +198,7 @@
+@@ -182,6 +201,7 @@
                  linked_chunk_update_sender,
                  room_version_rules,
              },
@@ -1981,7 +2664,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
          })
      }
  
-@@ -192,6 +209,29 @@
+@@ -192,6 +212,29 @@
          &self.room
      }
  
@@ -2011,7 +2694,20 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
      /// Get or create a [`ThreadEventCache`].
      ///
      /// Note: it is impossible to know if `thread_id` represents a valid thread
-@@ -290,7 +330,17 @@
+@@ -280,7 +323,11 @@
+                 |event_focused_caches| event_focused_caches.get(&key),
+             ) {
+                 // Event-focused cache exists.
+-                Ok(locked_cache) => locked_cache,
++                Ok(locked_cache) => {
++                    // (smaltino) As it was when it was opened before: asked for anew.
++                    Box::pin(locked_cache.refresh()).await?;
++                    locked_cache
++                }
+                 // Event-focused cache does not exist, let's create it.
+                 Err(mut event_focused_caches) => {
+                     let cache = event_focused::EventFocusedCache::new(
+@@ -290,7 +337,17 @@
                          self.internals.linked_chunk_update_sender.clone(),
                      )
                      .await?;
@@ -2030,7 +2726,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                      event_focused_caches.insert(key.clone(), cache);
  
-@@ -305,7 +355,7 @@
+@@ -305,7 +362,7 @@
  
      /// Update all the event caches with a [`JoinedRoomUpdate`].
      pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
@@ -2039,7 +2735,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -339,15 +389,16 @@
+@@ -339,15 +396,16 @@
          } = EphemeralEvents::from_sync(room.own_user_id(), original_ephemeral);
  
          // Room.
@@ -2065,7 +2761,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
              // Broadcast the read receipts, regardless of their user ids. These
              // will be later handled by other components, like the timeline.
-@@ -355,10 +406,14 @@
+@@ -355,10 +413,14 @@
                  room.update_sender()
                      .send(RoomEventCacheUpdate::AddReadReceiptEvent { event }, None);
              }
@@ -2081,7 +2777,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -380,7 +435,15 @@
+@@ -380,7 +442,15 @@
                  .await?
              };
  
@@ -2098,7 +2794,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
                  // Update the thread summary if and only if there are new
                  // events.
                  let has_new_timeline_events = timeline.events.is_empty().not();
-@@ -392,7 +455,15 @@
+@@ -392,7 +462,15 @@
                  }
  
                  let thread = self.thread(thread_id).await?;
@@ -2115,7 +2811,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                  if has_new_timeline_events {
                      let new_thread_summary = thread.update_thread_summary().await?;
-@@ -441,7 +512,7 @@
+@@ -441,7 +519,7 @@
  
      /// Update all the event caches with a [`LeftRoomUpdate`].
      pub(super) async fn handle_left_room_update(&self, updates: LeftRoomUpdate) -> Result<()> {
@@ -2124,7 +2820,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -460,12 +531,13 @@
+@@ -460,12 +538,13 @@
          } = updates;
  
          // Room.
@@ -2140,7 +2836,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -487,9 +559,21 @@
+@@ -487,9 +566,21 @@
                  .await?
              };
  
@@ -2167,7 +2863,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod.rs
 --- a/src/event_cache/caches/room/mod.rs
 +++ b/src/event_cache/caches/room/mod.rs
-@@ -11,12 +11,26 @@
+@@ -11,17 +11,33 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -2176,8 +2872,9 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
 +// stays where the sync put it, the send queue's events are told from the sync's, and one sent
 +// while the room's cache was empty is kept in mind all the same; and a sync's update says
 +// whether its limited timeline went on from what the cache holds; and on 2026-12-03: the hole a
-+// limited answer leaves in what the cache of an open room holds is filled. See vendor/README.md
-+// and vendor/matrix-sdk.patch in the smaltino repository.
++// limited answer leaves in what the cache of an open room holds is filled; and on 2026-12-26:
++// `find_event_as_it_is`. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino
++// repository.
  
  pub mod pagination;
  mod state;
@@ -2195,7 +2892,13 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
  use eyeball::SharedObservable;
  use matrix_sdk_base::{
-@@ -30,7 +44,12 @@
+     deserialized_responses::{AmbiguityChange, ThreadSummary},
+     event_cache::Event,
++    linked_chunk::ChunkContent,
+     sync::Timeline,
+ };
+ use ruma::{
+@@ -30,7 +46,12 @@
      serde::Raw,
  };
  use tokio::sync::{Notify, mpsc};
@@ -2209,7 +2912,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
  use self::pagination::RoomPagination;
  pub use self::{
-@@ -104,6 +123,7 @@
+@@ -104,6 +125,7 @@
                  pagination_batch_token_notifier: Notify::new(),
                  auto_shrink_sender,
                  shared_pagination_status,
@@ -2217,7 +2920,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              }),
          }
      }
-@@ -141,6 +161,9 @@
+@@ -141,6 +163,9 @@
      /// free, as it triggers side-effects.
      pub async fn subscribe(&self) -> Result<(Vec<Event>, Subscriber<RoomEventCacheUpdate>)> {
          let state = self.inner.state.read().await?;
@@ -2227,7 +2930,46 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          let events =
              state.room_linked_chunk().events().map(|(_position, item)| item.clone()).collect();
  
-@@ -271,6 +294,10 @@
+@@ -245,6 +270,38 @@
+             .flatten())
+     }
+ 
++    /// (smaltino) An event of this room with the corrections of it that are held
++    /// here, and whether it may have been deleted or corrected since without
++    /// this cache knowing (`lies_before_a_gap`).
++    pub(crate) async fn find_event_as_it_is(
++        &self,
++        event_id: &EventId,
++    ) -> Result<Option<(Event, Vec<Event>, bool)>> {
++        let state = self.inner.state.read().await?;
++        let corrections = Some(vec![RelationType::Replacement]);
++        let Some((event, corrections)) =
++            state.find_event_with_relations(event_id, corrections).await?
++        else {
++            return Ok(None);
++        };
++        let before_a_gap = state.lies_before_a_gap(event_id).await?;
++        Ok(Some((event, corrections, before_a_gap)))
++    }
++
++    /// (smaltino) The events held in memory that came after the newest gap in
++    /// what the sync brought, in their order: this cache knows all that
++    /// happened to each of them, and what else happened since the first.
++    pub async fn events_since_a_gap(&self) -> Result<Vec<Event>> {
++        let state = self.inner.state.read().await?;
++        let mut events = Vec::new();
++        for chunk in state.room_linked_chunk().rchunks() {
++            let ChunkContent::Items(items) = chunk.content() else { break };
++            events.extend(items.iter().rev().cloned());
++        }
++        events.reverse();
++        Ok(events)
++    }
++
+     /// Try to find the related events for an event by ID in this room.
+     ///
+     /// You can filter which types of related events to retrieve using `filter`.
+@@ -271,6 +328,10 @@
      }
  
      /// Handle an update from a joined room.
@@ -2238,7 +2980,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      #[instrument(skip_all, fields(room_id = %self.room_id()))]
      pub(super) async fn handle_joined_room_update(
          &self,
-@@ -279,27 +306,57 @@
+@@ -279,27 +340,57 @@
          account_data: Vec<Raw<AnyRoomAccountDataEvent>>,
          ambiguity_changes: BTreeMap<OwnedEventId, AmbiguityChange>,
          avatar_changes: Option<BTreeMap<OwnedUserId, Option<OwnedMxcUri>>>,
@@ -2302,7 +3044,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      }
  
      pub(in super::super) fn update_thread_summary(
-@@ -371,6 +428,9 @@
+@@ -371,6 +462,9 @@
  
      /// Update sender for this room.
      update_sender: RoomEventCacheUpdateSender,
@@ -2312,7 +3054,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  }
  
  impl RoomEventCacheInner {
-@@ -416,19 +476,24 @@
+@@ -416,19 +510,24 @@
      }
  
      /// Handle a [`Timeline`], i.e. new events received by a sync for this room.
@@ -2338,7 +3080,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          )
          .await
      }
-@@ -437,13 +502,21 @@
+@@ -437,13 +536,21 @@
      ///
      /// The event is inserted if and only if the cache is not empty.
      async fn insert_sent_event_from_send_queue(&self, event: Event) -> Result<()> {
@@ -2361,7 +3103,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              return self
                  .handle_timeline_inner(
                      state,
-@@ -451,8 +524,16 @@
+@@ -451,8 +558,16 @@
                      MaybeReceiptEventContent::none(),
                      BTreeMap::new(),
                      None,
@@ -2379,7 +3121,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
          }
  
          Ok(())
-@@ -465,20 +546,21 @@
+@@ -465,20 +580,21 @@
          read_receipts: MaybeReceiptEventContent,
          ambiguity_changes: BTreeMap<OwnedEventId, AmbiguityChange>,
          avatar_changes: Option<BTreeMap<OwnedUserId, Option<OwnedMxcUri>>>,
@@ -2405,7 +3147,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
  
          // Now that all events have been added, we can trigger the
          // `pagination_token_notifier`.
-@@ -510,7 +592,101 @@
+@@ -510,7 +626,101 @@
              );
          }
  
@@ -2508,7 +3250,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
      }
  }
  
-@@ -1821,7 +1997,7 @@
+@@ -1821,7 +2031,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(0), 0),
@@ -2517,7 +3259,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                      Update::NewItemsChunk {
                          previous: Some(ChunkIdentifier::new(0)),
-@@ -1830,7 +2006,7 @@
+@@ -1830,7 +2040,7 @@
                      },
                      Update::PushItems {
                          at: Position::new(ChunkIdentifier::new(1), 0),
@@ -2526,7 +3268,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                      },
                  ],
              )
-@@ -1902,13 +2078,17 @@
+@@ -1902,13 +2112,17 @@
          // deduplication kicks in), so that the linked chunk is shrunk to the
          // last chunk, and that the linked chunk only contains the last two
          // events.
@@ -2545,7 +3287,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
                  },
                  MaybeReceiptEventContent::none(),
                  Default::default(),
-@@ -1922,11 +2102,11 @@
+@@ -1922,11 +2136,11 @@
              let state = room_event_cache.inner.state.read().await.unwrap();
              let room_linked_chunk = state.room_linked_chunk();
  
@@ -2559,7 +3301,7 @@ diff -ruN a/src/event_cache/caches/room/mod.rs b/src/event_cache/caches/room/mod
              assert_eq!(room_linked_chunk.event_order(pos), Some(2));
  
              let (pos, ev) = events.next().unwrap();
-@@ -1936,20 +2116,20 @@
+@@ -1936,20 +2150,20 @@
              // No other loaded events.
              assert!(events.next().is_none());
  
@@ -2702,7 +3444,7 @@ diff -ruN a/src/event_cache/caches/room/pagination.rs b/src/event_cache/caches/r
 diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/state.rs
 --- a/src/event_cache/caches/room/state.rs
 +++ b/src/event_cache/caches/room/state.rs
-@@ -11,6 +11,15 @@
+@@ -11,8 +11,19 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -2713,12 +3455,17 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +// the cache holds is taken as one that is not, so that the conversation on screen is not let
 +// go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
 +// open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
-+// away is shared with threads (`forget_gaps_right_before` in persistence.rs). See
++// away is shared with threads (`forget_gaps_right_before` in persistence.rs); and on
++// 2026-12-26: `lies_before_a_gap`, and what the server says of a thread is kept
++// (thread_count.rs). See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
- use std::iter::empty;
+-use std::iter::empty;
++use std::{collections::HashMap, iter::empty};
  
-@@ -20,8 +29,8 @@
+ use eyeball::SharedObservable;
+ use eyeball_im::VectorDiff;
+@@ -20,8 +31,8 @@
      RoomInfoNotableUpdateReasons, apply_redaction,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
      linked_chunk::{
@@ -2729,7 +3476,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -47,7 +56,7 @@
+@@ -47,7 +58,7 @@
              deduplicator::{DeduplicationOutcome, filter_duplicate_events},
              persistence::{
                  find_event, find_event_relations, find_event_with_relations,
@@ -2738,7 +3485,15 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              },
              states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
          },
-@@ -108,8 +117,17 @@
+@@ -58,6 +69,7 @@
+             MaybeReceiptEventContent, RoomReadReceiptEventFilter, compute_unread_counts,
+         },
+         subscriber::SubscribersHandle,
++        thread_count,
+     },
+     RFindMapOutcome, RoomEventCacheUpdateSender, sort_positions_descending,
+ };
+@@ -108,8 +120,17 @@
  
      /// A handle to the shared back-pagination queue.
      back_pagination_queue: Option<BackPaginationQueue>,
@@ -2756,7 +3511,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  impl RoomEventCacheState {
      /// Create a new state, or reload it from storage if it's been enabled.
      ///
-@@ -199,6 +217,7 @@
+@@ -199,6 +220,7 @@
              waited_for_initial_prev_token: false,
              subscribers_handle: Default::default(),
              back_pagination_queue,
@@ -2764,7 +3519,52 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          })
      }
  
-@@ -362,6 +381,7 @@
+@@ -248,6 +270,44 @@
+             .await
+     }
+ 
++    /// (smaltino) Whether a gap in what the sync brought lies between an event
++    /// that is held here and the newest one, or it is not known where it
++    /// stands: it may have been deleted or corrected since without this cache
++    /// knowing.
++    pub async fn lies_before_a_gap(&self, event_id: &EventId) -> Result<bool, EventCacheError> {
++        for chunk in self.room_linked_chunk.rchunks() {
++            match chunk.content() {
++                ChunkContent::Gap(_) => return Ok(true),
++                ChunkContent::Items(events) => {
++                    if events.iter().any(|event| event.event_id() == Some(event_id)) {
++                        return Ok(false);
++                    }
++                }
++            }
++        }
++
++        // It is in a part that is not loaded.
++        let linked_chunk_id = LinkedChunkId::Room(&self.room_id);
++        let placed =
++            self.store.filter_duplicated_events(linked_chunk_id, vec![event_id.to_owned()]).await?;
++        let Some((_, position)) = placed.first() else { return Ok(true) };
++
++        let chunks = self.store.load_all_chunks_metadata(linked_chunk_id).await?;
++        let chunks: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.identifier, chunk)).collect();
++        let mut chunk = chunks.get(&position.chunk_identifier());
++        // (Each chunk once at most, whatever the store says.)
++        for _ in 0..chunks.len() {
++            chunk = chunk.and_then(|chunk| chunks.get(&chunk.next?));
++            match chunk {
++                None => return Ok(false),
++                // A gap has no items, by convention.
++                Some(chunk) if chunk.num_items == 0 => return Ok(true),
++                Some(_) => {}
++            }
++        }
++        Ok(true)
++    }
++
+     //// Find a single event in this room, starting from the most recent event.
+     /// The `predicate` receives the current event as its single argument.
+     ///
+@@ -362,6 +422,7 @@
                  // store.
                  self.room_linked_chunk_mut().reset();
                  self.propagate_changes().await?;
@@ -2772,7 +3572,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  
                  // Reset the pagination state too: pretend we never waited for
                  // the initial prev-batch token, and indicate that we're not at
-@@ -575,6 +595,147 @@
+@@ -575,6 +636,147 @@
          .await
      }
  
@@ -2920,7 +3720,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      /// Handle the result of a sync.
      ///
      /// It may send room event cache updates to the given sender, if it
-@@ -582,12 +743,45 @@
+@@ -582,12 +784,45 @@
      ///
      /// Returns `true` for the first part of the tuple if a new gap
      /// (previous-batch token) has been inserted, `false` otherwise.
@@ -2967,7 +3767,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let mut prev_batch_token = timeline.prev_batch.take();
  
          let DeduplicationOutcome {
-@@ -623,6 +817,9 @@
+@@ -623,6 +858,9 @@
          }
  
          if all_duplicates {
@@ -2977,14 +3777,14 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              // No new events and no gap (per the previous check), thus no need
              // to change the room state. We're done!
              //
-@@ -632,9 +829,34 @@
+@@ -632,9 +870,34 @@
              // Post-process the ephemeral events.
              self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
  
 -            return Ok((false, Vec::new()));
 +            return Ok((false, false, false, Vec::new()));
-+        }
-+
+         }
+ 
 +        // (smaltino) A limited answer that goes on from what the cache holds has
 +        // no hole before it: no gap, and nothing to let go of.
 +        let goes_on = if timeline.limited && prev_batch_token.is_some() && !from_send_queue {
@@ -2998,8 +3798,8 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +                "a limited answer that goes on from what the cache holds (smaltino)"
 +            );
 +            prev_batch_token = None;
-         }
- 
++        }
++
 +        // (smaltino) The send queue's events that go behind what the sync brings.
 +        let left_behind = if from_send_queue {
 +            Vec::new()
@@ -3013,7 +3813,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let has_new_gap = prev_batch_token.is_some();
  
          // If we've never waited for an initial previous-batch token, and we've
-@@ -654,26 +876,91 @@
+@@ -654,26 +917,91 @@
              prev_batch_token.map(|prev_token| Gap { token: prev_token }),
              &events,
          );
@@ -3113,6 +3913,42 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      }
  
      // --------------------------------------------
+@@ -703,7 +1031,15 @@
+                 // can't be decrypted.
+                 #[cfg(feature = "e2e-encryption")]
+                 redecryptor::try_decrypt_in_place(&mut bundled_thread, room.as_ref()).await;
+-                self.save_events([bundled_thread]).await?;
++                self.save_events([bundled_thread.clone()]).await?;
++                // (smaltino) The count goes off the event as it is stored.
++                thread_count::keep_from_server(
++                    &self.store,
++                    &self.state.room_id,
++                    event,
++                    &bundled_thread,
++                )
++                .await?;
+             }
+         }
+ 
+@@ -804,7 +1140,8 @@
+             return Ok(());
+         };
+ 
+-        let target_event_raw = target_event.raw();
++        let before = target_event.clone();
++        let target_event_raw = before.raw();
+ 
+         // Don't redact already redacted events.
+         if let Ok(deserialized) = target_event_raw.deserialize()
+@@ -828,6 +1165,8 @@
+             target_event.replace_raw(redacted_event.cast_unchecked());
+ 
+             self.replace_event_at(location, target_event.clone()).await?;
++            // (smaltino) One reply less in its thread.
++            thread_count::forget_redacted(&self.store, &self.state.room_id, &before).await?;
+         }
+ 
+         Ok(())
 diff -ruN a/src/event_cache/caches/room/updates.rs b/src/event_cache/caches/room/updates.rs
 --- a/src/event_cache/caches/room/updates.rs
 +++ b/src/event_cache/caches/room/updates.rs
@@ -3609,19 +4445,20 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thread/state.rs
 --- a/src/event_cache/caches/thread/state.rs
 +++ b/src/event_cache/caches/thread/state.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
 +// holds puts no gap before its events; and on 2026-12-24: a gap right before another one, or
-+// right before the thread's root, is taken away instead of paged back over. See
++// right before the thread's root, is taken away instead of paged back over; and on 2026-12-26: the
++// replies that only the server knows of are counted (thread_count.rs). See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::iter::empty;
  
-@@ -21,7 +26,8 @@
+@@ -21,7 +27,8 @@
      deserialized_responses::ThreadSummary,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard, thread::ThreadInfo},
      linked_chunk::{
@@ -3631,7 +4468,7 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -45,8 +51,8 @@
+@@ -45,8 +52,8 @@
              EventCacheError, Result,
              deduplicator::{DeduplicationOutcome, filter_duplicate_events},
              persistence::{
@@ -3642,7 +4479,15 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
              },
              states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
          },
-@@ -349,6 +355,56 @@
+@@ -56,6 +63,7 @@
+             MaybeReceiptEventContent, ThreadReadReceiptEventFilter, compute_unread_counts,
+         },
+         subscriber::SubscribersHandle,
++        thread_count,
+     },
+     ThreadEventCacheUpdateSender,
+ };
+@@ -349,6 +357,56 @@
          &mut self.state.thread_linked_chunk
      }
  
@@ -3699,7 +4544,7 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
      /// Get the `waited_for_initial_prev_token` value.
      pub fn waited_for_initial_prev_token(&self) -> bool {
          self.state.waited_for_initial_prev_token
-@@ -394,12 +450,26 @@
+@@ -394,12 +452,26 @@
          Ok((self.thread_linked_chunk_mut().updates_as_vector_diffs(), thread_summary))
      }
  
@@ -3727,6 +4572,198 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
          let prev_batch_token = &timeline.prev_batch;
  
          let DeduplicationOutcome {
+@@ -553,11 +625,17 @@
+         // field, and that field can only be present on room messages, we
+         // don't have to worry about filtering out aggregation events (like
+         // reactions/edits/etc.). Pretty neat, huh?
+-        let num_replies = self
++        let held = self
+             .store
+             .find_event_relations(&self.room_id, &self.thread_id, Some(&[RelationType::Thread]))
++            .await?;
++        // (smaltino) With those that only the server knows of (thread_count.rs).
++        let known = self
++            .store
++            .load_thread_info(&self.room_id, &self.thread_id, true)
+             .await?
+-            .len();
++            .unwrap_or_default();
++        let (num_replies, latest_from_server) = thread_count::count(&known, &held);
+ 
+         // Find the latest event ID, if and only if we consider there is at
+         // least 1 reply.
+@@ -622,7 +700,8 @@
+             None
+         };
+ 
+-        let thread_summary = ThreadSummary::new(latest_event_id, num_replies);
++        let thread_summary =
++            ThreadSummary::new(latest_event_id.or(latest_from_server), num_replies);
+ 
+         self.update_thread_info(|thread_info| {
+             thread_info.latest_event = thread_summary.latest_reply.clone();
+@@ -640,9 +719,22 @@
+     where
+         F: FnOnce(&mut ThreadInfo),
+     {
++        // (smaltino) The room's cache keeps what the server says of the thread, and with it
++        // how many replies there are and which is the latest, in the store alone.
++        let kept = self
++            .store
++            .load_thread_info(&self.state.room_id, &self.state.thread_id, true)
++            .await?;
+         let mut thread_info = self.state.thread_info.write().await;
+ 
+-        ObservableWriteGuard::update(&mut thread_info, update);
++        ObservableWriteGuard::update(&mut thread_info, |thread_info| {
++            if let Some(kept) = kept {
++                thread_info.number_of_replies = kept.number_of_replies;
++                thread_info.latest_event = kept.latest_event;
++                thread_info.from_server = kept.from_server;
++            }
++            update(thread_info);
++        });
+ 
+         Ok(self
+             .store
+diff -ruN a/src/event_cache/caches/thread_count.rs b/src/event_cache/caches/thread_count.rs
+--- a/src/event_cache/caches/thread_count.rs
++++ b/src/event_cache/caches/thread_count.rs
+@@ -0,0 +1,134 @@
++// Made for smaltino on 2026-12-26, under the licence of the rest of this crate (Apache-2.0). See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++
++//! How many replies a thread has, where the cache does not hold them all.
++//!
++//! The server says it with the thread's root (`m.relations`), and that is taken
++//! off the root as it is stored. So it is kept in the thread's `ThreadInfo`.
++
++use matrix_sdk_base::{
++    event_cache::{
++        Event,
++        store::{EventCacheStoreLockGuard, extract_event_relation},
++        thread::{ThreadFromServer, ThreadInfo},
++    },
++    linked_chunk::Position,
++};
++use matrix_sdk_common::serde_helpers::extract_timestamp;
++use ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, events::relation::RelationType};
++
++use super::Result;
++
++/// When each of a thread's replies that are held was sent. The one that the
++/// server named as the latest was sent when it said so: what an event says of
++/// it is no later than when it was taken in, which can differ (a clock ahead).
++fn sent_at(
++    said: Option<&ThreadFromServer>,
++    held: &[(Event, Option<Position>)],
++) -> Vec<MilliSecondsSinceUnixEpoch> {
++    let latest = said.and_then(|said| Some((said.latest_event.as_deref()?, said.latest_at)));
++    held.iter()
++        .filter_map(|(reply, _)| match latest {
++            Some((id, at)) if reply.event_id() == Some(id) => Some(at),
++            _ => reply.timestamp(),
++        })
++        .collect()
++}
++
++/// Keeps what the server says of the thread under `root`, an event it just
++/// gave. `latest` is the reply that came with it, if it is in `root`.
++pub(super) async fn keep_from_server(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    root: &Event,
++    latest: &Event,
++) -> Result<()> {
++    // (Of its JSON: the bundled event itself says that it was sent no later than
++    // the root, by which every reply that is held would be newer.)
++    let latest_at = extract_timestamp(latest.raw(), MilliSecondsSinceUnixEpoch::now());
++    let (Some(root_id), Some(summary), Some(latest_at)) =
++        (root.event_id(), root.thread_summary(), latest_at)
++    else {
++        return Ok(());
++    };
++    let said = ThreadFromServer {
++        number_of_replies: summary.num_replies,
++        latest_event: summary.latest_reply,
++        latest_at,
++    };
++    change(store, room_id, root_id, |info| {
++        let news = info.from_server.as_ref() != Some(&said);
++        info.from_server = Some(said);
++        news
++    })
++    .await
++}
++
++/// Takes a reply that is redacted off what the server said of its thread.
++/// `reply` is as it was before; called once it is stored as redacted.
++pub(super) async fn forget_redacted(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    reply: &Event,
++) -> Result<()> {
++    let Some((root_id, relation)) = extract_event_relation(reply.raw()) else { return Ok(()) };
++    if relation != RelationType::Thread.as_str() {
++        return Ok(());
++    }
++    change(store, room_id, &root_id, |info| {
++        let Some(said) = &mut info.from_server else { return false };
++        if reply.timestamp().is_none_or(|at| at > said.latest_at) {
++            return false;
++        }
++        said.number_of_replies = said.number_of_replies.saturating_sub(1);
++        if said.latest_event.as_deref() == reply.event_id() {
++            said.latest_event = None;
++        }
++        true
++    })
++    .await
++}
++
++/// Changes what is kept of a thread, where `with` says that there is news, and
++/// counts its replies again.
++async fn change(
++    store: &EventCacheStoreLockGuard,
++    room_id: &RoomId,
++    root_id: &EventId,
++    with: impl FnOnce(&mut ThreadInfo) -> bool,
++) -> Result<()> {
++    let mut info = store.load_thread_info(room_id, root_id, true).await?.unwrap_or_default();
++    if !with(&mut info) {
++        return Ok(());
++    }
++    let held =
++        store.find_event_relations(room_id, root_id, Some(&[RelationType::Thread])).await?;
++    info.number_of_replies = info.count_replies(&sent_at(info.from_server.as_ref(), &held));
++    let newest = held
++        .iter()
++        .filter_map(|(reply, _)| Some((reply.timestamp()?, reply.event_id()?)))
++        .max_by_key(|(at, _)| *at);
++    let said = info.from_server.as_ref();
++    info.latest_event = match newest {
++        Some((at, id)) if said.is_none_or(|said| at > said.latest_at) => Some(id.to_owned()),
++        _ => said.and_then(|said| said.latest_event.clone()),
++    }
++    .or_else(|| newest.map(|(_, id)| id.to_owned()));
++    store.update_thread_info(room_id, root_id, &info).await?;
++    Ok(())
++}
++
++/// How many replies a thread has, of which `held` are held; and the latest the
++/// server told of, where none of them is newer.
++pub(super) fn count(
++    info: &ThreadInfo,
++    held: &[(Event, Option<Position>)],
++) -> (u32, Option<ruma::OwnedEventId>) {
++    let held = sent_at(info.from_server.as_ref(), held);
++    let latest = info
++        .from_server
++        .as_ref()
++        .filter(|said| held.iter().all(|at| *at <= said.latest_at))
++        .and_then(|said| said.latest_event.clone());
++    (info.count_replies(&held), latest)
++}
 diff -ruN a/src/event_cache/persistence.rs b/src/event_cache/persistence.rs
 --- a/src/event_cache/persistence.rs
 +++ b/src/event_cache/persistence.rs
@@ -3898,12 +4935,18 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-08: MSC4075's call invitation of the newer shape is a latest
-+// event, as the first form is (`rtc_invitation`). See vendor/README.md and vendor/matrix-sdk.patch
-+// in the smaltino repository.
++// event, as the first form is (`rtc_invitation`); on 2026-12-26: so is a request to verify. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::{
      collections::HashMap,
-@@ -35,6 +39,7 @@
+@@ -30,11 +34,12 @@
+         relation::Replacement,
+         room::{
+             member::MembershipChange,
+-            message::{MessageType, Relation, RoomMessageEventContent},
++            message::{Relation, RoomMessageEventContent},
+             power_levels::RoomPowerLevels,
              redaction::RoomRedactionEventContent,
          },
      },
@@ -3962,6 +5005,32 @@ diff -ruN a/src/latest_events/latest_event/builder.rs b/src/latest_events/latest
  fn filter_any_message_like_event_content(
      event: AnyMessageLikeEventContent,
      current_value_event_id: Option<&OwnedEventId>,
+@@ -743,14 +785,11 @@
+     match event {
+         // `m.room.message`
+         AnyMessageLikeEventContent::RoomMessage(RoomMessageEventContent {
+-            msgtype,
+             relates_to,
+             ..
+         }) => {
+-            // Don't show incoming verification requests.
+-            if let MessageType::VerificationRequest(_) = msgtype {
+-                return filter_continue();
+-            }
++            // (smaltino: a request to verify is one too. It counts as an unread
++            // message, and the timeline shows it.)
+ 
+             // Not all relations are accepted. Let's filter them.
+             match relates_to {
+@@ -1401,7 +1440,7 @@
+                     )))
+                     .into_event()
+             }
+-            is not a candidate
++            is a candidate
+         );
+     }
+ }
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
@@ -4133,20 +5202,262 @@ diff -ruN a/src/media.rs b/src/media.rs
                      .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
                      .await?;
              }
+diff -ruN a/src/room/futures.rs b/src/room/futures.rs
+--- a/src/room/futures.rs
++++ b/src/room/futures.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: nothing is sent in an encrypted room where someone the
++// user had verified has another identity since, but what settles that and what ends a call. See
++// vendor/README.md and vendor/matrix-sdk.patch.
+ 
+ //! Named futures returned from methods on types in [the `room` module][super].
+ 
+@@ -402,7 +406,18 @@
+         Span::current().record("is_room_encrypted", true);
+         // Reactions are currently famously not encrypted, skip encrypting
+         // them until they are.
+-        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
++        let encrypted =
++            MessageLikeEventType::from(event_type) != MessageLikeEventType::Reaction;
++        let held_back = !goes_all_the_same(event_type, &content);
++        if encrypted || held_back {
++            // (The keys of the members first: it is in these that the identity of one of them
++            // turns out to be another.)
++            know_members_and_their_keys(room).await?;
++        }
++        if held_back {
++            room.refuse_for_changed_identities().await?;
++        }
++        if !encrypted {
+             trace!("Sending plaintext event because of the event type.");
+         } else {
+             trace!(
+@@ -410,7 +425,7 @@
+                 "Sending encrypted event because the room is encrypted.",
+             );
+ 
+-            ensure_room_encryption_ready(room).await?;
++            room.preshare_room_key().await?;
+ 
+             let olm = room.client.olm_machine().await;
+             let olm = olm.as_ref().expect("Olm machine wasn't started");
+@@ -795,8 +810,18 @@
+ }
+ 
+ /// Ensures the room is ready for encrypted events to be sent.
+-#[cfg(feature = "e2e-encryption")]
++#[cfg(all(feature = "e2e-encryption", feature = "experimental-encrypted-state-events"))]
+ async fn ensure_room_encryption_ready(room: &Room) -> Result<()> {
++    know_members_and_their_keys(room).await?;
++
++    room.preshare_room_key().await?;
++
++    Ok(())
++}
++
++/// Ensures that who is in the room is known here, and their keys.
++#[cfg(feature = "e2e-encryption")]
++pub(super) async fn know_members_and_their_keys(room: &Room) -> Result<()> {
+     if !room.are_members_synced() {
+         room.sync_members().await?;
+     }
+@@ -808,7 +833,25 @@
+     // query their keys ever.
+     room.query_keys_for_untracked_or_dirty_users().await?;
+ 
+-    room.preshare_room_key().await?;
+-
+     Ok(())
+ }
++
++/// (smaltino) Whether an event goes out in an encrypted room also while somebody there whom the
++/// user had verified has another identity since ([`Room::refuse_for_changed_identities`]): what
++/// verifies them again, which goes by messages in the room, and what a call says of who is in it
++/// and that a ring is declined, without which a call could not be left. Whether a call may begin
++/// is for the application to ask.
++#[cfg(feature = "e2e-encryption")]
++fn goes_all_the_same(event_type: &str, content: &Raw<AnyMessageLikeEventContent>) -> bool {
++    const OF_A_CALL: [&str; 4] = [
++        "m.rtc.member",
++        "org.matrix.msc4143.rtc.member",
++        "m.rtc.decline",
++        "org.matrix.msc4310.rtc.decline",
++    ];
++    event_type.starts_with("m.key.verification.")
++        || OF_A_CALL.contains(&event_type)
++        || (event_type == "m.room.message"
++            && content.get_field::<String>("msgtype").ok().flatten().as_deref()
++                == Some("m.key.verification.request"))
++}
 diff -ruN a/src/room/mod.rs b/src/room/mod.rs
 --- a/src/room/mod.rs
 +++ b/src/room/mod.rs
-@@ -11,6 +11,9 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-+// says so. See vendor/README.md and vendor/matrix-sdk.patch.
++// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, `redact_correction`, an
++// attachment is sent as the kind of file its info is of, and whose changed identity holds back
++// what is sent (`refuse_for_changed_identities`). See vendor/README.md and
++// vendor/matrix-sdk.patch.
  
  //! High-level room API
  
-@@ -1940,6 +1943,7 @@
+@@ -36,7 +42,8 @@
+ use matrix_sdk_base::crypto::types::events::room::encrypted::EncryptedEvent;
+ #[cfg(feature = "e2e-encryption")]
+ use matrix_sdk_base::crypto::{
+-    IdentityStatusChange, RoomIdentityProvider, UserIdentity, types::events::CryptoContextInfo,
++    IdentityStatusChange, OlmError, RoomIdentityProvider, SessionRecipientCollectionError,
++    UserIdentity, types::events::CryptoContextInfo,
+ };
+ pub use matrix_sdk_base::store::StoredThreadSubscription;
+ use matrix_sdk_base::{
+@@ -45,6 +52,7 @@
+     deserialized_responses::{
+         RawAnySyncOrStrippedState, RawSyncOrStrippedState, SyncOrStrippedState,
+     },
++    event_cache::store::extract_event_relation,
+     media::{MediaThumbnailSettings, store::IgnoreMediaRetentionPolicy},
+     serde_helpers::extract_relation,
+     store::{StateStoreExt, ThreadSubscriptionStatus},
+@@ -54,7 +62,7 @@
+ #[cfg(feature = "e2e-encryption")]
+ use matrix_sdk_common::BoxFuture;
+ use matrix_sdk_common::{
+-    deserialized_responses::TimelineEvent,
++    deserialized_responses::{TimelineEvent, UnsignedDecryptionResult, UnsignedEventLocation},
+     executor::{JoinHandle, spawn},
+     timeout::timeout,
+ };
+@@ -169,7 +177,7 @@
+     },
+ };
+ #[cfg(feature = "e2e-encryption")]
+-use crate::encryption::backups::BackupState;
++use crate::encryption::{backups::BackupState, has_changed_since_verified};
+ #[cfg(doc)]
+ use crate::event_cache::EventCache;
+ #[cfg(feature = "experimental-encrypted-state-events")]
+@@ -201,6 +209,7 @@
+ mod member;
+ mod messages;
+ pub mod power_levels;
++pub mod redact_correction;
+ pub mod reply;
+ 
+ pub mod calls;
+@@ -316,7 +325,17 @@
+ 
+         let (thumbnail_source, thumbnail_info) = $thumbnail.unzip();
+ 
+-        match $content_type.type_() {
++        // (smaltino) The info says what the file is sent as; the media type only
++        // where there is none.
++        let kind = match &$info {
++            Some(AttachmentInfo::Image(_)) => mime::IMAGE,
++            Some(AttachmentInfo::Video(_)) => mime::VIDEO,
++            Some(AttachmentInfo::Audio(_) | AttachmentInfo::Voice(_)) => mime::AUDIO,
++            Some(AttachmentInfo::File(_)) => mime::APPLICATION,
++            None => $content_type.type_(),
++        };
++
++        match kind {
+             mime::IMAGE => {
+                 let info = assign!($info.map(ImageInfo::from).unwrap_or_default(), {
+                     mimetype: Some($content_type.as_ref().to_owned()),
+@@ -397,6 +416,16 @@
+     }};
+ }
+ 
++/// (smaltino) Whether this device cannot read an event, or the correction that
++/// the server bundled in it.
++fn unreadable(event: &TimelineEvent) -> bool {
++    let bundled = event
++        .kind
++        .unsigned_encryption_map()
++        .and_then(|map| map.get(&UnsignedEventLocation::RelationsReplace));
++    event.kind.is_utd() || matches!(bundled, Some(UnsignedDecryptionResult::UnableToDecrypt(_)))
++}
++
+ impl Room {
+     /// Create a new `Room`
+     ///
+@@ -911,6 +940,67 @@
+         // comment pointing to this comment to avoid duplicated explanations.
+     }
+ 
++    /// (smaltino) As [`Self::load_or_fetch_event`], for an event that is shown:
++    /// as it is now, with the corrections of it that count. Those the server
++    /// knows of are bundled in the event it gives.
++    ///
++    /// What the event cache holds of an event from before a gap in what the
++    /// sync brought is as it was then, and the event may have been deleted or
++    /// corrected in there. With `ask_after_a_gap` the server is asked for such
++    /// a one; where it does not answer soon, or with something that this device
++    /// cannot read, it is as this device knows it. The corrections that the
++    /// sync brought since the gap count with the server's answer, also those
++    /// that came while it was waited for.
++    pub async fn load_or_fetch_event_as_it_is(
++        &self,
++        event_id: &EventId,
++        ask_after_a_gap: bool,
++    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
++        const WITHIN: Duration = Duration::from_secs(3);
++
++        let mut held = None;
++        let mut cache = None;
++        if let Some(event_cache) = self.client.event_cache() {
++            match event_cache.room(self.room_id()).await {
++                Ok((room_event_cache, drop_handles)) => {
++                    if let Some((event, corrections, before_a_gap)) =
++                        room_event_cache.find_event_as_it_is(event_id).await?
++                    {
++                        if !(before_a_gap && ask_after_a_gap) {
++                            return Ok((event, corrections));
++                        }
++                        held = Some((event, corrections));
++                    }
++                    cache = Some((room_event_cache, drop_handles));
++                }
++                Err(err) => {
++                    debug!("error when getting the event cache: {err}");
++                }
++            }
++        }
++
++        let event = if let Some(held) = held {
++            let once = RequestConfig::new().timeout(WITHIN).disable_retry();
++            match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
++                Ok(Ok(event)) if !unreadable(&event) || held.0.kind.is_utd() => event,
++                _ => return Ok(held),
++            }
++        } else {
++            Box::pin(self.event(event_id, None)).await?
++        };
++
++        let mut corrections = Vec::new();
++        if let Some((cache, _drop_handles)) = cache {
++            corrections = cache.events_since_a_gap().await?;
++            corrections.retain(|one| {
++                extract_event_relation(one.raw()).is_some_and(|(corrected, relation)| {
++                    corrected == event_id && relation == RelationType::Replacement.as_str()
++                })
++            });
++        }
++        Ok((event, corrections))
++    }
++
+     /// Try to load the event and its relations from the
+     /// [`EventCache`][crate::event_cache], if it's enabled, or fetch it from
+     /// the homeserver.
+@@ -1940,6 +2030,7 @@
          let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
  
          self.client.send(request).await?;
@@ -4154,10 +5465,221 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
          Ok(())
      }
  
+@@ -2709,6 +2800,110 @@
+         Ok(())
+     }
+ 
++    /// (smaltino) The identities of the members of this room, as this device holds them: all but
++    /// the user's own.
++    #[cfg(feature = "e2e-encryption")]
++    async fn identities_of_others(&self) -> Result<Vec<UserIdentity>> {
++        let olm = self.client.olm_machine().await;
++        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
++        let members =
++            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
++
++        let mut identities = Vec::new();
++        // (Some at a time: a large room has thousands of them.)
++        for some in members.chunks(32) {
++            for identity in join_all(some.iter().map(|user| olm.get_identity(user, None))).await {
++                identities.extend(identity?.filter(|i| matches!(i, UserIdentity::Other(_))));
++            }
++        }
++        Ok(identities)
++    }
++
++    /// (smaltino) The members of this room, where it is encrypted, whom the user had verified and
++    /// who have another identity since, as far as this device knows: neither verified again, nor
++    /// taken for it by the user, who withdraws the verification for that
++    /// ([`UserIdentity::withdraw_verification`]). Not where theirs is the identity that was
++    /// verified, and it is the user who has another one, which never vouched for them.
++    #[cfg(feature = "e2e-encryption")]
++    pub async fn members_with_changed_identities(&self) -> Result<Vec<OwnedUserId>> {
++        if !self.encryption_state().is_encrypted() {
++            return Ok(Vec::new());
++        }
++        let olm = self.client.olm_machine().await;
++        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
++        let members =
++            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
++
++        let mut changed = Vec::new();
++        // (Some at a time: a large room has thousands of them, and this is asked for each message.
++        // So what the store has of each is read first, and the rest only of those few whom the
++        // user ever verified.)
++        for some in members.chunks(32) {
++            let kept = join_all(some.iter().map(|user| olm.store().get_user_identity(user))).await;
++            for (user, kept) in some.iter().zip(kept) {
++                let kept = kept.map_err(|e| Error::CryptoStoreError(Box::new(e)))?;
++                if !kept.is_some_and(|identity| identity.was_previously_verified()) {
++                    continue;
++                }
++                if let Some(identity) = olm.get_identity(user, None).await?
++                    && has_changed_since_verified(&identity)
++                {
++                    changed.push(user.to_owned());
++                }
++            }
++        }
++        Ok(changed)
++    }
++
++    /// (smaltino) Refuses to go on where there are such members
++    /// ([`Self::members_with_changed_identities`]), with the error that sharing a room key gives
++    /// for them under `CollectStrategy::ErrorOnVerifiedUserProblem`.
++    #[cfg(feature = "e2e-encryption")]
++    pub async fn refuse_for_changed_identities(&self) -> Result<()> {
++        let changed = self.members_with_changed_identities().await?;
++        if changed.is_empty() {
++            return Ok(());
++        }
++        Err(OlmError::SessionRecipientCollectionError(
++            SessionRecipientCollectionError::VerifiedUserChangedIdentity(changed),
++        )
++        .into())
++    }
++
++    /// (smaltino) Asks the server for the keys of the members whom the user has verified, where
++    /// this room is encrypted: for whatever is sent after a while in which this device heard
++    /// nothing, and may not know yet that the identity of one of them is another. For a few
++    /// seconds at most; without an answer it stays with what is known.
++    #[cfg(feature = "e2e-encryption")]
++    pub async fn ask_for_the_keys_of_verified_members(&self) -> Result<()> {
++        if !self.encryption_state().is_encrypted() {
++            return Ok(());
++        }
++        let verified: Vec<_> = self
++            .identities_of_others()
++            .await?
++            .into_iter()
++            .filter(|identity| identity.is_verified())
++            .map(|identity| identity.user_id().to_owned())
++            .collect();
++        if verified.is_empty() {
++            return Ok(());
++        }
++        let asked = {
++            let olm = self.client.olm_machine().await;
++            let Some(olm) = olm.as_ref() else { return Ok(()) };
++            olm.query_keys_for_users(verified.iter().map(Deref::deref))
++        };
++        let (request_id, request) = asked;
++        let answer = self.client.keys_query(&request_id, request.device_keys);
++        match timeout(answer, Duration::from_secs(5)).await {
++            Ok(Ok(_)) => {}
++            Ok(Err(e)) => warn!("the keys of the verified members could not be asked for: {e}"),
++            Err(_) => warn!("no answer in time about the keys of the verified members"),
++        }
++        Ok(())
++    }
++
+     /// Send a message-like event with custom JSON content to this room.
+     ///
+     /// Returns the parsed response from the server.
+@@ -3511,6 +3706,23 @@
+         self.client.send(request).await
+     }
+ 
++    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
++    /// message `corrects`, and saying so: see [`redact_correction`].
++    pub async fn redact_correction(
++        &self,
++        event_id: &EventId,
++        reason: Option<&str>,
++        txn_id: OwnedTransactionId,
++        corrects: OwnedEventId,
++    ) -> HttpResult<redact_event::v3::Response> {
++        let redact = assign!(
++            redact_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned(), txn_id),
++            { reason: reason.map(ToOwned::to_owned) }
++        );
++
++        self.client.send(redact_correction::RedactCorrection { redact, corrects }).await
++    }
++
+     /// Get a list of servers that should know this room.
+     ///
+     /// Uses the synced members of the room and the suggested
+diff -ruN a/src/room/redact_correction.rs b/src/room/redact_correction.rs
+--- a/src/room/redact_correction.rs
++++ b/src/room/redact_correction.rs
+@@ -0,0 +1,72 @@
++// smaltino: not in matrix-sdk. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
++
++//! (smaltino) The redaction of a correction (`m.replace`) that goes along with the redaction of
++//! the message it corrected, and says so.
++//!
++//! What is left of a redacted event says nothing of what it was related to, so a correction
++//! looks like a message of its own that was deleted. The redaction says in a field of its own
++//! ([`CORRECTION_OF`]) which message it was of, where the server keeps it: the specification
++//! names no such field, and lets events have more than it names.
++
++use std::borrow::Cow;
++
++use ruma::{
++    OwnedEventId,
++    api::{
++        Metadata, OutgoingBodyJson, OutgoingRequest, SupportedVersions,
++        client::redact::redact_event::v3, error::IntoHttpError,
++    },
++};
++use serde::Serialize;
++
++/// The field of a redaction's content with the ID of the message whose correction it redacts.
++pub const CORRECTION_OF: &str = "net.oele.smaltino.correction_of";
++
++/// `PUT /_matrix/client/*/rooms/{roomId}/redact/{eventId}/{txnId}`, with [`CORRECTION_OF`].
++#[derive(Clone, Debug)]
++pub(super) struct RedactCorrection {
++    pub(super) redact: v3::Request,
++    pub(super) corrects: OwnedEventId,
++}
++
++/// Its body.
++#[doc(hidden)]
++#[derive(Clone, Debug, Serialize, OutgoingBodyJson)]
++pub struct Body {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    reason: Option<String>,
++    /// [`CORRECTION_OF`].
++    #[serde(rename = "net.oele.smaltino.correction_of")]
++    corrects: OwnedEventId,
++}
++
++impl Metadata for RedactCorrection {
++    const METHOD: ::http::Method = v3::Request::METHOD;
++    const RATE_LIMITED: bool = v3::Request::RATE_LIMITED;
++    const PATH_BUILDER: Self::PathBuilder = v3::Request::PATH_BUILDER;
++
++    type Authentication = <v3::Request as Metadata>::Authentication;
++    type PathBuilder = <v3::Request as Metadata>::PathBuilder;
++}
++
++impl OutgoingRequest for RedactCorrection {
++    type Body = Body;
++    type EndpointError = <v3::Request as OutgoingRequest>::EndpointError;
++    type IncomingResponse = v3::Response;
++
++    fn try_into_http_request_inner(
++        self,
++        base_url: &str,
++        considering: Cow<'_, SupportedVersions>,
++    ) -> Result<::http::Request<Body>, IntoHttpError> {
++        let Self { redact, corrects } = self;
++        let body = Body { reason: redact.reason, corrects };
++        let path: [&dyn std::fmt::Display; 3] =
++            [&redact.room_id, &redact.event_id, &redact.txn_id];
++        Ok(::http::Request::builder()
++            .method(Self::METHOD)
++            .uri(Self::make_endpoint_url(considering, base_url, &path, "")?)
++            .body(body)?)
++    }
++}
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,13 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -4165,11 +5687,58 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 +// Changed for smaltino on 2026-12-04: the event the send queue puts into the event cache once
 +// the server has taken it carries the transaction ID it was sent under, as the server's own
 +// copy of it does for this device, so that a timeline never shows it beside its local echo.
++// On 2026-12-26: `redact_correction`, and what it needs in the queue; and what cannot be sent
++// because of a verified member's changed identity waits.
 +// See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  //! A send queue facility to serializing queuing and sending of messages.
  //!
-@@ -888,7 +893,7 @@
+@@ -192,7 +199,7 @@
+     client::WeakClient,
+     config::RequestConfig,
+     error::RetryKind,
+-    room::{WeakRoom, edit::EditedContent},
++    room::{WeakRoom, edit::EditedContent, redact_correction::CORRECTION_OF},
+ };
+ 
+ mod progress;
+@@ -698,6 +705,27 @@
+         redacts: OwnedEventId,
+         reason: Option<&str>,
+     ) -> Result<SendHandle, RoomSendQueueError> {
++        self.queue_redaction(redacts, reason, None).await
++    }
++
++    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
++    /// message `corrects`, which is redacted along with that message: the
++    /// redaction says so ([`crate::room::redact_correction::CORRECTION_OF`]).
++    pub async fn redact_correction(
++        &self,
++        redacts: OwnedEventId,
++        reason: Option<&str>,
++        corrects: OwnedEventId,
++    ) -> Result<SendHandle, RoomSendQueueError> {
++        self.queue_redaction(redacts, reason, Some(corrects)).await
++    }
++
++    async fn queue_redaction(
++        &self,
++        redacts: OwnedEventId,
++        reason: Option<&str>,
++        corrects: Option<OwnedEventId>,
++    ) -> Result<SendHandle, RoomSendQueueError> {
+         let Some(room) = self.inner.room.get() else {
+             return Err(RoomSendQueueError::RoomDisappeared);
+         };
+@@ -708,6 +736,7 @@
+         let request = QueuedRequestKind::Redaction {
+             redacts: redacts.clone(),
+             reason: reason.map(str::to_owned),
++            corrects,
+         };
+ 
+         let created_at = MilliSecondsSinceUnixEpoch::now();
+@@ -888,7 +917,7 @@
                                  &update_sender,
                                  room_id,
                                  RoomSendQueueUpdate::SentEvent {
@@ -4178,7 +5747,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      event_id: event_id.clone(),
                                  },
                              );
-@@ -925,6 +930,7 @@
+@@ -925,6 +954,7 @@
                              {
                                  let event = build_timeline_event(
                                      &event_id,
@@ -4186,7 +5755,130 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
                                      MilliSecondsSinceUnixEpoch::now().get(),
                                      room.client().user_id().expect("Client must be logged-in"),
                                      &event_type,
-@@ -3542,8 +3548,13 @@
+@@ -1004,7 +1034,7 @@
+                             });
+                         }
+ 
+-                        SentRequestKey::Redaction { event_id, redacts, reason } => {
++                        SentRequestKey::Redaction { event_id, redacts, reason, corrects } => {
+                             send_update(
+                                 &global_update_sender,
+                                 &update_sender,
+@@ -1029,7 +1059,7 @@
+                                         .is_some_and(|rules| rules.redaction.content_field_redacts)
+                                 });
+ 
+-                                let event = build_redaction_event(
++                                let mut event = build_redaction_event(
+                                     &event_id,
+                                     MilliSecondsSinceUnixEpoch::now().get(),
+                                     room.client().user_id().expect("Client must be logged-in"),
+@@ -1037,6 +1067,9 @@
+                                     reason.as_deref(),
+                                     content_field_redacts,
+                                 );
++                                if let Some(corrects) = corrects {
++                                    event["content"][CORRECTION_OF] = corrects.to_string().into();
++                                }
+ 
+                                 let timeline_event = match serde_json::value::to_raw_value(&event)
+                                     .map(Raw::from_json)
+@@ -1134,6 +1167,20 @@
+                         // we'll get the actual underlying error.
+                         crate::Error::ConcurrentRequestFailed => true,
+ 
++                        // (smaltino) Somebody the user had verified has another identity: that
++                        // is settled by the user, and this waits for it, in its place.
++                        #[cfg(feature = "e2e-encryption")]
++                        crate::Error::OlmError(ref error)
++                            if matches!(
++                                **error,
++                                OlmError::SessionRecipientCollectionError(
++                                    SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)
++                                )
++                            ) =>
++                        {
++                            true
++                        }
++
+                         // As of 2024-06-27, all other error types are
+                         // considered unrecoverable.
+                         _ => false,
+@@ -1209,6 +1256,22 @@
+         cancel_upload_rx: Option<oneshot::Receiver<()>>,
+         progress: Option<SharedObservable<TransmissionProgress>>,
+     ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>), crate::Error> {
++        // (smaltino) What waited here, for a connection mostly, does not go to somebody whose
++        // identity changed in that time without this device having heard of it. (An event is
++        // refused as it is encrypted, a file before it is sent up.)
++        #[cfg(feature = "e2e-encryption")]
++        if !matches!(request.kind, QueuedRequestKind::Redaction { .. })
++            && room.latest_encryption_state().await?.is_encrypted()
++        {
++            let (now, then) = (MilliSecondsSinceUnixEpoch::now(), request.created_at);
++            if u64::from(now.get()).saturating_sub(then.get().into()) >= ASK_AGAIN_AFTER_MS {
++                room.ask_for_the_keys_of_verified_members().await?;
++            }
++            if matches!(request.kind, QueuedRequestKind::MediaUpload { .. }) {
++                room.refuse_for_changed_identities().await?;
++            }
++        }
++
+         match request.kind {
+             QueuedRequestKind::Event {
+                 content,
+@@ -1356,15 +1419,24 @@
+                 }
+             }
+ 
+-            QueuedRequestKind::Redaction { redacts, reason } => {
+-                let result = room
+-                    .redact(&redacts, reason.as_deref(), Some(request.transaction_id.clone()))
+-                    .await?;
++            QueuedRequestKind::Redaction { redacts, reason, corrects } => {
++                let txn_id = request.transaction_id.clone();
++                let result = match corrects.clone() {
++                    Some(corrects) => {
++                        room.redact_correction(&redacts, reason.as_deref(), txn_id, corrects).await?
++                    }
++                    None => room.redact(&redacts, reason.as_deref(), Some(txn_id)).await?,
++                };
+ 
+                 trace!(txn_id = %request.transaction_id, event_id = %result.event_id, "redaction successfully sent");
+ 
+                 Ok((
+-                    Some(SentRequestKey::Redaction { event_id: result.event_id, redacts, reason }),
++                    Some(SentRequestKey::Redaction {
++                        event_id: result.event_id,
++                        redacts,
++                        reason,
++                        corrects,
++                    }),
+                     None,
+                 ))
+             }
+@@ -1484,6 +1556,11 @@
+     }
+ }
+ 
++/// (smaltino) After how long in the queue, in milliseconds, the keys of the members whom the user
++/// has verified are asked for again before something is sent to them.
++#[cfg(feature = "e2e-encryption")]
++const ASK_AGAIN_AFTER_MS: u64 = 30_000;
++
+ struct RoomSendQueueInner {
+     /// The room which this send queue relates to.
+     room: WeakRoom,
+@@ -2320,7 +2397,7 @@
+                         return None;
+                     }
+ 
+-                    QueuedRequestKind::Redaction { redacts, reason } => {
++                    QueuedRequestKind::Redaction { redacts, reason, corrects: _ } => {
+                         LocalEchoContent::Redaction {
+                             redacts,
+                             reason,
+@@ -3542,8 +3619,13 @@
      by_txn.into_values().flat_map(|entries| entries.into_iter().cloned()).collect()
  }
  
@@ -4200,7 +5892,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      now: UInt,
      sender: &UserId,
      event_type: &str,
-@@ -3554,7 +3565,8 @@
+@@ -3554,7 +3636,8 @@
          "origin_server_ts": now,
          "sender": sender,
          "type": event_type,
@@ -4210,7 +5902,7 @@ diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
      })
  }
  
-@@ -3931,6 +3943,7 @@
+@@ -3931,6 +4014,7 @@
  
          let event = build_timeline_event(
              event_id!("$123"),

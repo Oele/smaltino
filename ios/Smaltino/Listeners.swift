@@ -56,6 +56,12 @@ final class VerificationHeard: VerificationListener, @unchecked Sendable {
     func onChange(verification: Verification) { heard(verification) }
 }
 
+final class RoomSettingsHeard: RoomSettingsListener, @unchecked Sendable {
+    private let heard: @Sendable (RoomSettings) -> Void
+    init(_ heard: @escaping @Sendable (RoomSettings) -> Void) { self.heard = heard }
+    func onUpdate(settings: RoomSettings) { heard(settings) }
+}
+
 final class RoomDetailsHeard: RoomDetailsListener, @unchecked Sendable {
     private let heard: @Sendable (RoomDetails) -> Void
     init(_ heard: @escaping @Sendable (RoomDetails) -> Void) { self.heard = heard }

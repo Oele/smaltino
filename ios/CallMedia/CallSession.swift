@@ -21,6 +21,9 @@ enum CallProblem: Equatable {
     case declined(userId: String, name: String?)
     /// The call ended otherwise than by being left: the core's words for why.
     case ended(String)
+    /// The call was not begun at all, somebody's changed identity being in the way: the core's
+    /// words, which are all there is to say of it.
+    case notBegun(String)
 }
 
 /// What a call looks like from outside, for whatever shows it. As Android's `CallState`.
@@ -77,6 +80,10 @@ struct CallState {
     /// device may not use (on plain HTTP elsewhere). Each with the core's words for who and
     /// why, said beside the call until they leave it or can be reached. As Android's.
     var unreachable: [String: String] = [:]
+    /// Whoever in it hears and sees nothing of us, longest in it first: their identity changed
+    /// since the user verified them, and they get no key until that is settled. Said beside the
+    /// call. As Android's.
+    var unheard: [Person] = []
     /// The call is over; nothing more will come of it.
     var over = false
 
@@ -372,8 +379,10 @@ final class CallSession {
                     }
                 }
                 if video { film(true) }
+            } catch ClientError.CallNotBegun(let words) {
+                finish(.notBegun(words))
             } catch {
-                if !ended { finish(callSaid(error)) }
+                if !ended { finish(.ended(callSaid(error))) }
             }
         })
     }
@@ -383,7 +392,7 @@ final class CallSession {
         switch update {
         case .status(let status):
             change { $0.status = status }
-        case let .members(members, away, left):
+        case let .members(members, away, left, unheard):
             // Heard as well: a member whose sound was decrypted before the core told of them,
             // or who was away from the core's list for a moment (as a homeserver that restarts
             // may have them) while their sound went on coming.
@@ -414,6 +423,7 @@ final class CallSession {
                 $0.members = members
                 $0.away = away
                 $0.left = left
+                $0.unheard = unheard
                 $0.heard = kept.union(through.keys)
                 $0.pictures = pictures
                 $0.unreachable = $0.unreachable.filter { id, _ in members.contains { $0.memberId == id } }
@@ -459,7 +469,7 @@ final class CallSession {
                 leave()
             }
         case .ended(let problem):
-            finish(problem)
+            finish(problem.map(CallProblem.ended))
         }
     }
 
@@ -1056,7 +1066,7 @@ final class CallSession {
         for room in rooms { Task.detached(priority: .userInitiated) { await room.disconnect() } }
     }
 
-    private func finish(_ problem: String?) {
+    private func finish(_ problem: CallProblem?) {
         guard !ended else { return }
         NSLog("smaltino-call: the call is over%@", problem.map { ": \($0)" } ?? "")
         ended = true
@@ -1070,7 +1080,7 @@ final class CallSession {
         change {
             $0.status = .left
             $0.over = true
-            $0.problem = leaving ? reason : problem.map(CallProblem.ended) ?? reason
+            $0.problem = leaving ? reason : problem ?? reason
         }
         joined = nil
         for task in work { task.cancel() }

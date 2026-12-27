@@ -72,7 +72,7 @@ struct ChooseRooms: View {
                 ForEach(shown) { room in
                     let name = nameOf(room)
                     let on = ticked.contains(room.id)
-                    ListRow(name, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+                    ListRow(name, leading: .picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl),
                             trailing: .check(on), density: .compact) {
                         if on { ticked.remove(room.id) } else { ticked.insert(room.id) }
                     }
@@ -204,9 +204,18 @@ func notSentWords(_ why: NotSent?) -> String {
     case .noConnection: t("Not sent: no connection to the server.")
     case .roomGone: t("Not sent: the conversation is gone or was replaced.")
     case .suspended: t("Not sent: your account is suspended.")
+    case .identityChanged: t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.")
     case .unreadable: t("What was shared could not be read.")
+    case .notFetched: t("Not sent: the file could not be fetched.")
+    case .tooLargeHere: t("Not sent: too large to forward from this device.")
     case .other, nil: t("Could not be sent.")
     }
+}
+
+/// The same of how it went in one: why a picture is not to be sent is said in the core's words
+/// (`withoutNotes`).
+private func notSentWords(_ outcome: SentTo) -> String {
+    (outcome.why == .unreadable ? outcome.detail : nil) ?? notSentWords(outcome.why)
 }
 
 /// What a notification says of an answer from it that did not go out, in the same words as
@@ -222,10 +231,11 @@ func answerNotSentWords(_ problem: String) -> String {
     case .noConnection: t("Your answer was not sent: no connection to the server.")
     case .roomGone: t("Your answer was not sent: the conversation is gone or was replaced.")
     case .suspended: t("Your answer was not sent: your account is suspended.")
-    case .unreadable, .other: t("Your answer was not sent.")
+    case .identityChanged: t("Your answer was not sent: someone's identity has changed since you verified them. Open the conversation to settle that.")
+    case .unreadable, .notFetched, .tooLargeHere, .other: t("Your answer was not sent.")
     }
     let after = told.serverSaid.map { t("The server said: {words}", ["words": $0]) }
-        ?? ([.other, .unreadable].contains(told.why) ? problem : nil)
+        ?? (unexplained(told.why) ? problem : nil)
     return [why, after].compactMap { $0 }.joined(separator: "\n")
 }
 
@@ -264,15 +274,14 @@ struct SentSummary: View {
 
     @ViewBuilder private func row(_ room: RoomSummary) -> some View {
         let name = nameOf(room)
-        let picture = Leading.picture(session, id: room.id, name: name, mxc: room.avatarUrl)
+        let picture = Leading.picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl)
         if let outcome = sending.outcomes[room.id], !outcome.sent {
-            ListRow(name, supporting: notSentWords(outcome.why),
-                    supportingLines: 2, leading: picture,
+            ListRow(name, supporting: notSentWords(outcome), leading: picture,
                     trailing: .control(AnyView(
                         Button(t("Try again")) { sending.tryAgain(room) }
                             .buttonStyle(.borderless)
                             .accessibilityIdentifier("send-again")
-                    )))
+                    )), wrap: true)
         } else {
             ListRow(name, supporting: sending.outcomes[room.id] == nil ? t("Sending…") : t("Sent"), leading: picture) {
                 open(room.id)
@@ -348,10 +357,13 @@ struct SharesToRooms: ViewModifier {
         sending = run
         guard let shared = ShareInbox.shared.take() else { return }
         Task {
-            guard let what = await read(shared) else {
+            let what: Outgoing
+            do {
+                what = try await read(shared)
+            } catch {
                 shared.done()
                 prepared = .unreadable
-                run.failRest(.unreadable, nil)
+                run.failRest(.unreadable, refusal(error))
                 return
             }
             prepared = .read(what)
@@ -377,11 +389,15 @@ struct SharesToRooms: ViewModifier {
     }
 
     /// Reads what was shared: the words, and the file as one picked to send is read (a photo
-    /// made smaller, a video's still); nil where the file cannot be.
-    private func read(_ shared: ShareInbox.Waiting) async -> Outgoing? {
+    /// made smaller, a video's still); throws where the file cannot be, or is not to be sent.
+    private func read(_ shared: ShareInbox.Waiting) async throws -> Outgoing {
         guard let file = shared.file else { return Outgoing(text: shared.text, file: nil) }
-        guard let picked = await readPicked(file) else { return nil }
-        return Outgoing(text: shared.text, file: picked.attachment)
+        return Outgoing(text: shared.text, file: try await readPicked(file).attachment)
+    }
+
+    /// Why a picture is not to be sent, in the core's words; nil for anything else.
+    private func refusal(_ error: Error) -> String? {
+        if case ClientError.PictureRefused(let why) = error { why } else { nil }
     }
 }
 

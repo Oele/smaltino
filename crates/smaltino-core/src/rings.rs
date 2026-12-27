@@ -44,11 +44,9 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::{
     Client, Room,
     config::RequestConfig,
-    event_cache::RedecryptorReport,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         TransactionId, UserId,
@@ -65,8 +63,11 @@ use vermiculatum::notification::{self, Invite, Kind, Received};
 
 use crate::{
     App, Callback, Person, Result, Subscription,
+    clock::{Clock, Dated},
     full_rooms::FullRooms,
     parental::Rules,
+    read_late,
+    redactions::Named,
     ring_again::goes_on_from,
     rooms::{in_call_as_read, membership_since},
 };
@@ -85,10 +86,12 @@ pub struct Ring {
     pub caller: Person,
     /// Whether to ring, as for a phone call; otherwise it is enough to say so once.
     pub rings: bool,
-    /// Whether it rings for a video call, as whoever calls says (`m.call.intent`); answered,
-    /// our own camera stays off all the same. (Smaltino before this said so of every call.)
-    pub video: bool,
-    /// When it stops by itself: milliseconds since 1970.
+    /// Whether it rings for a video call, or for one to talk, as whoever calls says
+    /// (`m.call.intent`); none where they do not say, as other apps may not. Answered, our own
+    /// camera stays off all the same. (Smaltino before this said video of every call.)
+    pub video: Option<bool>,
+    /// When it stops by itself, by this device's clock, also where that is wrong
+    /// (`clock.rs`): milliseconds since 1970.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub until: u64,
     /// The event that said so: tells one ring from the next in the same room.
@@ -274,7 +277,9 @@ pub(crate) struct Ringer {
     stirred: watch::Sender<()>,
     /// When a ring last looked whether it is still wanted (see [`Ears::looked`]).
     looked: watch::Sender<Instant>,
-    /// The task that hears what could be read only late (see [`hear_late`]).
+    /// See [`Ears::clock`].
+    clock: Arc<Clock>,
+    /// The task that hears what could be read only late (`read_late.rs`).
     _late: Subscription,
     /// The task that keeps the rooms that ring delivered in full (see [`keep_rung_in_full`]).
     _in_full: Subscription,
@@ -296,14 +301,15 @@ pub(crate) struct OwnRing {
     pub(crate) event_id: OwnedEventId,
     /// When it went out, by the homeserver's clock: milliseconds since 1970.
     pub(crate) sent: u64,
-    /// When it stops holding: milliseconds since 1970.
+    /// When it stops holding, by this device's clock: milliseconds since 1970.
     pub(crate) until: u64,
     pub(crate) content: serde_json::Value,
 }
 
 impl OwnRings {
-    /// Keeps `raw`, a word of a call of type `kind` that this account sent in `room_id`.
-    fn keep(&self, raw: &Raw<AnySyncTimelineEvent>, kind: &str, room_id: &RoomId) {
+    /// Keeps `raw`, a word of a call of type `kind` that this account sent in `room_id`, by the
+    /// clock it was `dated` by.
+    fn keep(&self, raw: &Raw<AnySyncTimelineEvent>, kind: &str, room_id: &RoomId, dated: Dated) {
         let (Ok(Some(event_id)), Ok(Some(sent)), Ok(Some(content))) = (
             raw.get_field::<OwnedEventId>("event_id"),
             raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
@@ -324,8 +330,8 @@ impl OwnRings {
             event_id,
             sent,
             until: match received(kind, &content) {
-                Some(Received::Invite(invite)) => invite.expires_ts(sent, now_ms()),
-                _ => sent,
+                Some(Received::Invite(invite)) => holds_until(&invite, sent, dated),
+                _ => dated.ours(sent),
             },
             content,
         });
@@ -415,10 +421,11 @@ pub(crate) struct Rung {
     pub(crate) caller: Option<OwnedUserId>,
     /// When it went out, by the homeserver's clock (milliseconds since 1970), where known.
     pub(crate) sent: Option<u64>,
-    /// Whether it rang for a video call, where that is known: the call that answers it says
-    /// the same.
+    /// Whether it rang for a video call, where that is known and it said so: the call that
+    /// answers it says the same, and else that it is one to talk.
     pub(crate) video: Option<bool>,
-    /// Until when a call joined in the room answers it: milliseconds since 1970.
+    /// Until when a call joined in the room answers it, by this device's clock: milliseconds
+    /// since 1970.
     until: u64,
 }
 
@@ -436,14 +443,14 @@ struct UnreadSticky(Arc<Mutex<HashMap<OwnedRoomId, Vec<Unread>>>>);
 #[derive(Clone, Debug)]
 struct Unread {
     sender: OwnedUserId,
-    /// Until when it is sticky, at the latest: milliseconds since 1970.
+    /// Until when it is sticky, at the latest, by this device's clock: milliseconds since 1970.
     until: u64,
 }
 
 impl UnreadSticky {
-    /// Keeps an event of `room_id` that came, where it is a sticky one that could not be
-    /// read; lets go of those no longer sticky.
-    fn hear(&self, raw: &Raw<AnySyncTimelineEvent>, room_id: &RoomId) {
+    /// Keeps an event of `room_id` that came, by the clock it was `dated` by, where it is a
+    /// sticky one that could not be read; lets go of those no longer sticky.
+    fn hear(&self, raw: &Raw<AnySyncTimelineEvent>, room_id: &RoomId, dated: Dated) {
         if raw.get_field::<String>("type").ok().flatten().as_deref() != Some("m.room.encrypted") {
             return;
         }
@@ -460,8 +467,8 @@ impl UnreadSticky {
         ) else {
             return;
         };
-        let sent: u64 = sent.get().into();
-        let now = now_ms();
+        let sent = dated.ours(sent.get().into());
+        let now = dated.here;
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         for kept in all.values_mut() {
             kept.retain(|unread| unread.until > now);
@@ -473,10 +480,10 @@ impl UnreadSticky {
         });
     }
 
-    /// Whether one of `user` is sticky still in `room_id`: they may be in its call by it.
-    /// (What it is cannot be told: a membership, sent again or not, or a leave.)
-    fn sticky_from(&self, room_id: &RoomId, user: &UserId) -> bool {
-        let now = now_ms();
+    /// Whether one of `user` is sticky still in `room_id` at `now`, by this device's clock:
+    /// they may be in its call by it. (What it is cannot be told: a membership, sent again or
+    /// not, or a leave.)
+    fn sticky_from(&self, room_id: &RoomId, user: &UserId, now: u64) -> bool {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -533,21 +540,24 @@ struct Ears {
     /// When a ring on last looked with what this device holds (not while it is paused),
     /// and did what it found: went on, or was over and taken away.
     looked: watch::Sender<Instant>,
+    /// This device's clock beside the homeserver's: with its own a minute ahead, a ring was
+    /// over before it came. What a ring says of itself is enough for it (`Clock::by`).
+    clock: Arc<Clock>,
 }
 
 impl Ears {
-    /// Whatever an event means here: a ring, one of our own, or a ring declined; or a
-    /// sticky event that could not be read.
-    fn take(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room) {
+    /// Whatever an event means here, by the clock it was `dated` by: a ring, one of our own,
+    /// or a ring declined; or a sticky event that could not be read.
+    fn take(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room, dated: Dated) {
         self.stirred.send_replace(());
-        self.unread.hear(raw, room.room_id());
-        if let Some(heard) = hear(raw, room) {
+        self.unread.hear(raw, room.room_id(), dated);
+        if let Some(heard) = hear(raw, room, dated) {
             if !self.rules.borrow().allows(room) {
                 return;
             }
             take_up(heard, room.clone(), self);
         } else {
-            self.notice(raw, room);
+            self.notice(raw, room, dated);
         }
     }
 
@@ -555,7 +565,7 @@ impl Ears {
     /// another device of ours, it stops ringing here; declined by someone else, the call
     /// it was for is told. Or a word of a call taken back, by its sender or by a redaction,
     /// whose ring is then a missed call.
-    fn notice(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room) {
+    fn notice(&self, raw: &Raw<AnySyncTimelineEvent>, room: &Room, dated: Dated) {
         let (Ok(Some(kind)), Ok(Some(sender))) = (
             raw.get_field::<String>("type"),
             raw.get_field::<OwnedUserId>("sender"),
@@ -563,12 +573,12 @@ impl Ears {
             return;
         };
         if kind == "m.room.redaction" {
-            self.redaction(raw);
+            self.redaction(raw, Named::of(room));
             return;
         }
         let own = sender == room.own_user_id();
         if own && EVENT_TYPES.contains(&kind.as_str()) {
-            self.own_rings.keep(raw, &kind, room.room_id());
+            self.own_rings.keep(raw, &kind, room.room_id(), dated);
             return;
         }
         if is_word_of_a_call(&kind) {
@@ -639,19 +649,12 @@ impl Ears {
     }
 
     /// Keeps the event a redaction takes away: where it is a word of a call, its ring is given
-    /// up (MSC4075 takes a redacted invitation out of the map of sticky events). Its ID is in
-    /// the content from room version 11 on, and beside it before.
-    fn redaction(&self, raw: &Raw<AnySyncTimelineEvent>) {
+    /// up (MSC4075 takes a redacted invitation out of the map of sticky events).
+    fn redaction(&self, raw: &Raw<AnySyncTimelineEvent>, named: Named) {
         let redacts = raw
-            .get_field::<OwnedEventId>("redacts")
+            .deserialize_as_unchecked::<serde_json::Value>()
             .ok()
-            .flatten()
-            .or_else(|| {
-                raw.get_field::<serde_json::Value>("content")
-                    .ok()
-                    .flatten()
-                    .and_then(|content| OwnedEventId::try_from(content["redacts"].as_str()?).ok())
-            });
+            .and_then(|event| OwnedEventId::try_from(named.event(&event)?).ok());
         if let Some(redacts) = redacts {
             remember(&self.redacted, &redacts);
             self.stirred.send_replace(());
@@ -667,9 +670,9 @@ pub(crate) struct Heard {
     /// When it went out, by the homeserver's clock: milliseconds since 1970.
     pub(crate) sent: u64,
     kind: Kind,
-    /// Whether it says that it is a video call: see [`Ring::video`].
-    pub(crate) video: bool,
-    /// When it stops holding: milliseconds since 1970.
+    /// Whether it says that it is a video call, or one to talk: see [`Ring::video`].
+    pub(crate) video: Option<bool>,
+    /// When it stops holding, by this device's clock: milliseconds since 1970.
     pub(crate) until: u64,
     pub(crate) form: Form,
     /// See [`Ring::goes_on_from`].
@@ -797,7 +800,7 @@ impl Heard {
             room_avatar,
             caller,
             rings: self.kind == Kind::Ring,
-            video: self.kind == Kind::Ring && self.video,
+            video: self.video.filter(|_| self.kind == Kind::Ring),
             until: self.until,
             event_id: self.event_id.to_string(),
             goes_on_from: self.goes_on_from.map(|id| id.to_string()),
@@ -805,8 +808,10 @@ impl Heard {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
+/// When `invite`, sent at `sent` by the clock it was `dated` by, stops holding, by this
+/// device's.
+fn holds_until(invite: &Invite, sent: u64, dated: Dated) -> u64 {
+    dated.ours(invite.expires_ts(sent, dated.now()))
 }
 
 impl Ringer {
@@ -814,6 +819,7 @@ impl Ringer {
         client: &Client,
         rules: watch::Receiver<Rules>,
         full_rooms: Arc<FullRooms>,
+        clock: Arc<Clock>,
     ) -> Self {
         let (rings, _) = watch::channel(Vec::new());
         let (declines, _) = broadcast::channel(16);
@@ -840,6 +846,7 @@ impl Ringer {
             unread: UnreadSticky::default(),
             stirred: stirred.clone(),
             looked: looked.clone(),
+            clock: clock.clone(),
         };
         // Every event of every room passes by here, decrypted where it could be; the SDK
         // waits for this before it goes on, so what takes time happens on the side.
@@ -847,10 +854,12 @@ impl Ringer {
             let ears = ears.clone();
             move |raw: Raw<AnySyncTimelineEvent>, room: Room| {
                 let ears = ears.clone();
-                async move { ears.take(&raw, &room) }
+                async move { ears.take(&raw, &room, ears.clock.by(&raw)) }
             }
         });
-        let late = Subscription::spawn(hear_late(client.clone(), ears));
+        let late = Subscription::spawn(read_late::each(client.clone(), move |raw, room| {
+            ears.take(raw, room, ears.clock.by_late(raw));
+        }));
         let in_full = Subscription::spawn(keep_rung_in_full(rings.subscribe(), full_rooms));
         Self {
             rings,
@@ -863,6 +872,7 @@ impl Ringer {
             forms,
             stirred,
             looked,
+            clock,
             _late: late,
             _in_full: in_full,
         }
@@ -1024,46 +1034,11 @@ fn take_up(heard: Heard, room: Room, ears: &Ears) {
     matrix_sdk::executor::spawn(ring(heard, room, ears.clone()));
 }
 
-/// Hears the word of a call that could be read only after it had arrived.
-///
-/// In an encrypted room an event and the key to it travel on two connections. The word
-/// that a call has started is often the first thing its sender says in the room, with a
-/// new key: when it is there before its key, the handler above gets something it cannot
-/// read, and is not called again when the SDK reads it after all. The one called was then
-/// never rung, though the room showed the caller in the call (once in three or four full
-/// checks, and in a soak, on 2026-11-14). The SDK reports what it could decrypt late;
-/// those events are looked at here.
-async fn hear_late(client: Client, ears: Ears) {
-    let Some(cache) = client.event_cache() else {
-        return;
-    };
-    let reports = cache.subscribe_to_decryption_reports();
-    pin_mut!(reports);
-    while let Some(report) = reports.next().await {
-        let Ok(RedecryptorReport::ResolvedUtds { room_id, events }) = report else {
-            continue;
-        };
-        let Some(room) = client.get_room(&room_id) else {
-            continue;
-        };
-        let Ok((cache, _handles)) = crate::rooms::event_cache(&room).await else {
-            continue;
-        };
-        for event_id in &events {
-            let Ok(Some(event)) = cache.find_event(event_id).await else {
-                continue;
-            };
-            tracing::debug!(%event_id, "an event could be read only late");
-            ears.take(event.raw(), &room);
-        }
-    }
-}
-
 /// Whether an event is the word that a call has started, meant for this user and still
 /// holding: and then what it says. (Not one that has run out: the latest events of every
 /// room come by again at each start.)
-fn hear(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> Option<Heard> {
-    heard_of(raw, room.own_user_id(), in_two(room)).filter(|heard| now_ms() < heard.until)
+fn hear(raw: &Raw<AnySyncTimelineEvent>, room: &Room, dated: Dated) -> Option<Heard> {
+    heard_of(raw, room.own_user_id(), in_two(room), dated).filter(|heard| dated.here < heard.until)
 }
 
 /// Whether an event is the word that a call has started that rings for the user in `room`
@@ -1072,17 +1047,23 @@ fn hear(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> Option<Heard> {
 /// (`announcements.rs`), as a device woken for it does not (`woken.rs`). One that only
 /// tells of a call does not ring, nor one whose time is up.
 pub(crate) fn rings_for(raw: &Raw<AnySyncTimelineEvent>, room: &Room) -> bool {
-    heard_of(raw, room.own_user_id(), in_two(room))
-        .is_some_and(|heard| heard.kind == Kind::Ring && now_ms() < heard.until)
+    let dated = crate::clock::of(&room.client()).by(raw);
+    hear(raw, room, dated).is_some_and(|heard| heard.kind == Kind::Ring)
 }
 
 /// Whether an event is the word that a call has started, meant for `own`: from someone
 /// else, and for them by name or as one of the room. And then what it says, whether it
 /// still holds or not (`until`): a device woken for it after its time has a call to say
 /// was missed (`woken.rs`). `two` is whether the room is a conversation of two
-/// ([`in_two`]), where an invitation of the newer shape rings. (Whether an invitation counts
-/// at all is [`Heard::counts`], and whether its slot is open [`Heard::slot_open`].)
-pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool) -> Option<Heard> {
+/// ([`in_two`]), where an invitation of the newer shape rings, and `dated` the clock that it
+/// was dated by. (Whether an invitation counts at all is [`Heard::counts`], and whether its
+/// slot is open [`Heard::slot_open`].)
+pub(crate) fn heard_of(
+    raw: &Raw<AnySyncTimelineEvent>,
+    own: &UserId,
+    two: bool,
+    dated: Dated,
+) -> Option<Heard> {
     // (A withdrawal is no word: see `Ears::notice`.)
     let Some(Received::Invite(invite)) = received_in(raw) else {
         return None;
@@ -1127,10 +1108,14 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool)
         caller,
         sent,
         kind,
-        video: invite.notification().intent.as_deref() == Some(VIDEO),
+        video: match invite.notification().intent.as_deref() {
+            Some(VIDEO) => Some(true),
+            Some(AUDIO) => Some(false),
+            _ => None,
+        },
         // Its time runs from when its sender made it: under the stable name never later than
         // the homeserver took it (MSC4075), under the older one up to twenty seconds later.
-        until: invite.expires_ts(sent, now_ms()),
+        until: holds_until(&invite, sent, dated),
         form,
         goes_on_from: raw
             .get_field::<serde_json::Value>("content")
@@ -1258,6 +1243,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         unread,
         stirred,
         looked,
+        clock,
         ..
     } = ears;
     let mut stirred = stirred.subscribe();
@@ -1269,7 +1255,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
             || remembered(&redacted, &word)
     };
     let (calling, over) = ((&*caller_id, sent), (&taken, &given_up));
-    match before_ringing(&ring, calling, &room, over, (&unread, &form)).await {
+    match before_ringing(&ring, calling, &room, over, (&unread, &form, &clock)).await {
         Before::Ring => {}
         Before::Missed => return said_missed(&ring, &missed, &lately, room.room_id()),
         Before::Nothing => return,
@@ -1279,11 +1265,11 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         membership,
         caller: Some(caller_id.clone()),
         sent: Some(sent),
-        video: Some(ring.video),
+        video: ring.video,
         until: ring.until,
     };
     put_on(&rings, &lately, (room.room_id(), &ring), kept);
-    let mut began = now_ms();
+    let mut began = clock.here();
     let unanswered = loop {
         tokio::select! {
             () = sleep(LOOK_EVERY) => {}
@@ -1300,7 +1286,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         if given_up() {
             break true;
         }
-        let now = now_ms();
+        let now = clock.here();
         // Who is in the call cannot be read while the app is paused: then only its time
         // can be over, and the one who called may lag as at the start once it can be read
         // again. Read as nobody, the one who called was taken for gone: an iPhone woken out
@@ -1322,7 +1308,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
             .iter()
             .any(|person| person.user_id == ring.caller.user_id)
             && (left_since(&room, &caller_id, sent).await
-                || (!maybe_there(&unread, room.room_id(), &caller_id)
+                || (!maybe_there(&unread, room.room_id(), &caller_id, now)
                     && now.saturating_sub(began) > CALLER_MAY_LAG_MS));
         // Or its slot closed: the invitation is no longer active (MSC4075).
         if given_up || now >= ring.until || !form.slot_open(&room).await {
@@ -1368,10 +1354,10 @@ async fn before_ringing(
     (caller, sent): (&UserId, u64),
     room: &Room,
     (taken, given_up): (&Taken, &impl Fn() -> bool),
-    (unread, form): (&UnreadSticky, &Form),
+    (unread, form, clock): (&UnreadSticky, &Form, &Clock),
 ) -> Before {
     let own = room.own_user_id();
-    let mut began = now_ms();
+    let mut began = clock.here();
     loop {
         // Or the ring it goes on from was, before the one who called heard of it.
         if taken
@@ -1382,7 +1368,7 @@ async fn before_ringing(
         {
             return Before::Nothing;
         }
-        let now = now_ms();
+        let now = clock.here();
         if now >= ring.until || given_up() {
             // One whose slot is not open was never active: no missed call either.
             if !form.slot_open(room).await {
@@ -1422,7 +1408,7 @@ async fn before_ringing(
                 );
                 return Before::Missed;
             }
-            if maybe_there(unread, room.room_id(), caller)
+            if maybe_there(unread, room.room_id(), caller, now)
                 || now.saturating_sub(began) >= FIRST_LOOKS_FOR_MS
             {
                 return Before::Ring;
@@ -1441,9 +1427,10 @@ async fn left_since(room: &Room, caller: &UserId, since: u64) -> bool {
     membership_since(room, caller, since).await == Some(true)
 }
 
-/// Whether `caller` may be in the call of `room_id` by a membership this device cannot read.
-fn maybe_there(unread: &UnreadSticky, room_id: &RoomId, caller: &UserId) -> bool {
-    unread.sticky_from(room_id, caller)
+/// Whether `caller` may be in the call of `room_id` at `now` by a membership this device
+/// cannot read.
+fn maybe_there(unread: &UnreadSticky, room_id: &RoomId, caller: &UserId, now: u64) -> bool {
+    unread.sticky_from(room_id, caller, now)
 }
 
 /// Forgets the ring `event_id` of `room_id` among those a call joined there answers.
@@ -1601,7 +1588,7 @@ impl App {
                 video: before
                     .as_ref()
                     .and_then(|rung| rung.video)
-                    .or_else(|| known.as_ref().map(|ring| ring.video)),
+                    .or_else(|| known.as_ref().and_then(|ring| ring.video)),
                 caller: before
                     .as_ref()
                     .and_then(|rung| rung.caller.clone())
@@ -1610,7 +1597,7 @@ impl App {
                     }),
                 sent: before.and_then(|rung| rung.sent),
                 event_id: event,
-                until: now_ms() + ANSWER_JOINS_WITHIN_MS,
+                until: self.ringer.clock.here() + ANSWER_JOINS_WITHIN_MS,
             },
         );
         Ok(())
@@ -1644,7 +1631,7 @@ impl App {
     /// or that was answered here a moment ago (see [`Lately`]). Such a call rings nobody. It
     /// answers it once: a call begun there after that rings.
     pub(crate) fn answered_ring(&self, room_id: &RoomId) -> Option<Rung> {
-        let now = now_ms();
+        let now = self.ringer.clock.here();
         let mut lately = self
             .ringer
             .lately
@@ -1667,7 +1654,7 @@ impl App {
             membership: None,
             caller: OwnedUserId::try_from(on.caller.user_id).ok(),
             sent: None,
-            video: Some(on.video),
+            video: on.video,
             until: on.until,
         })
     }
@@ -1772,8 +1759,10 @@ impl App {
                     membership,
                     caller: OwnedUserId::try_from(on.caller.user_id).ok(),
                     sent,
-                    video: Some(on.video),
-                    until: on.until.max(now_ms() + ANSWER_JOINS_WITHIN_MS),
+                    video: on.video,
+                    until: on
+                        .until
+                        .max(self.ringer.clock.here() + ANSWER_JOINS_WITHIN_MS),
                 },
             );
         }
@@ -1795,9 +1784,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::clock::now_ms;
 
     const ME: &str = "@me:x";
     const THEM: &str = "@them:x";
+
+    /// [`super::heard_of`], of an event as it comes to a device that has learned nothing of
+    /// the homeserver's clock.
+    fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool) -> Option<Heard> {
+        super::heard_of(raw, own, two, Clock::default().by(raw))
+    }
 
     fn raw(event: &serde_json::Value) -> Raw<AnySyncTimelineEvent> {
         Raw::new(event).unwrap().cast_unchecked()
@@ -1996,6 +1992,39 @@ mod tests {
     }
 
     #[test]
+    fn a_ring_holds_as_long_on_a_device_whose_clock_is_wrong() {
+        let me = UserId::parse(ME).unwrap();
+        for (wrong_by, older) in [
+            (60_000, false),
+            (60_000, true),
+            (-60_000, false),
+            (0, false),
+        ] {
+            let mut said = invite(now_ms() - 1_000, &json!({}));
+            said["unsigned"] = json!({ "age": 1_000 });
+            if older {
+                said = under_the_older_name(said);
+            }
+            let clock = Clock::wrong_by(wrong_by);
+            let left = |event: &Raw<AnySyncTimelineEvent>, dated: Dated| {
+                let heard = super::heard_of(event, &me, true, dated).unwrap();
+                i64::try_from(heard.until).unwrap() - i64::try_from(clock.here()).unwrap()
+            };
+            let event = raw(&said);
+            let lasts = left(&event, clock.by(&event));
+            assert!(
+                (88_000..=89_100).contains(&lasts),
+                "{lasts} ms left, {wrong_by} ms off"
+            );
+            // By this device's clock alone, as one that comes with no word of its age.
+            if wrong_by > 0 {
+                let alone = left(&event, clock.by_late(&event));
+                assert!((28_000..=29_100).contains(&alone), "{alone} ms left");
+            }
+        }
+    }
+
+    #[test]
     fn a_withdrawal_is_no_word_of_a_call() {
         let me = UserId::parse(ME).unwrap();
         for (kind, key) in [
@@ -2087,6 +2116,51 @@ mod tests {
             heard_of(&word("shout"), &me, true).unwrap().kind,
             Kind::Notification
         );
+    }
+
+    /// The apps say "Incoming call" of one that does not say whether to talk or by video.
+    #[test]
+    fn a_ring_says_whether_it_is_by_video_only_where_its_caller_did() {
+        let me = UserId::parse(ME).unwrap();
+        let room = RoomId::parse("!r:x").unwrap();
+        let sent = now_ms() - 1_000;
+        let rung = |event: &serde_json::Value, two: bool| {
+            let caller = Person {
+                user_id: THEM.to_owned(),
+                display_name: None,
+                avatar_url: None,
+            };
+            let heard = heard_of(&raw(event), &me, two).unwrap();
+            let ring = heard.ring(&room, String::new(), None, caller);
+            (ring.rings, ring.video)
+        };
+        for (intent, video) in [
+            (json!("video"), Some(true)),
+            (json!("audio"), Some(false)),
+            (json!("screen"), None),
+            (json!(null), None),
+        ] {
+            let word = |kind: &str| {
+                let mut event = json!({
+                    "type": notification::EVENT_TYPE, "event_id": "$ring", "sender": THEM,
+                    "origin_server_ts": sent, "content": {
+                        "m.mentions": { "room": true }, "notification_type": kind,
+                        "sender_ts": sent, "lifetime": 30_000,
+                    },
+                });
+                if !intent.is_null() {
+                    event["content"]["m.call.intent"] = intent.clone();
+                }
+                event
+            };
+            assert_eq!(rung(&word("ring"), false), (true, video), "{intent}");
+            // One that is only told of is not said to be either.
+            assert_eq!(rung(&word("notification"), true), (false, None), "{intent}");
+        }
+        // The newer shape, which says it in the same place.
+        assert_eq!(rung(&invite(sent, &json!({})), true), (true, None));
+        let by_video = invite(sent, &json!({ "m.call.intent": "video" }));
+        assert_eq!(rung(&by_video, true), (true, Some(true)));
     }
 
     #[test]

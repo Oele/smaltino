@@ -7,6 +7,7 @@ import { Dialog } from "./Dialog";
 import { ErrorText } from "./ErrorText";
 import { localpart } from "./format";
 import { LoadingInline } from "./Loading";
+import { PersonShared, usePersonShare } from "./personShare";
 
 /**
  * Someone a link leads to (`matrix:u/…`, `https://matrix.to/#/@…`), from outside a
@@ -45,11 +46,18 @@ export function LinkedPerson({
   const name = person?.display_name || localpart(userId);
   // (Writing to oneself is not a conversation of two.)
   const writable = person !== undefined && userId !== client.userId;
+  const sharing = usePersonShare(client, userId);
   return (
     <Dialog title={name} onClose={onClose}>
       <div className="room-seen linked-person" role="group" aria-label={name}>
         <Avatar client={client} id={userId} url={person?.avatar_url} name={name} />
         <p className="muted small">{userId}</p>
+        {sharing && person && (
+          <Button kind="text" icon={sharing.icon} disabled={sharing.status === "busy"} onClick={sharing.share}>
+            {sharing.label}
+          </Button>
+        )}
+        <PersonShared status={sharing?.status} />
       </div>
       {found === undefined && <LoadingInline />}
       {found === "nobody" && <ErrorText text={t("Nobody has that address.")} />}

@@ -78,7 +78,7 @@ struct NotificationFaces {
 
     /// The faces of a call: that of who calls and, where the room is not named after them,
     /// the room's (as `ringWording` says where). `worded` is what the notification says: who
-    /// is calling (the room being said by iOS), or that the call was missed.
+    /// is calling (the room being said by iOS), and by voice or by video, or that the call was missed.
     init(_ ring: Ring, worded: UNNotificationContent) {
         roomId = ring.roomId
         who = ring.caller
@@ -91,7 +91,7 @@ struct NotificationFaces {
         } else {
             var bare = ring
             bare.roomName = ""
-            saying = ringWording(bare)
+            saying = worded.body.isEmpty ? ringWording(bare) : "\(ringWording(bare))\n\(worded.body)"
         }
     }
 

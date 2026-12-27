@@ -22,9 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,7 +31,6 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,7 +52,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import kotlin.coroutines.resume
@@ -405,108 +401,102 @@ fun LocationSheet(client: Client, roomId: String, timeline: Timeline, replyTo: S
         }
     }
 
-    Dialog(onDismissRequest = onDone, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            // The bar of a dialog that fills the screen, shared with the others; under it the page.
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                FullScreenDialogHeader(t("Location"), t("Cancel"), onDone)
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).padding(start = Space.l, end = Space.l, bottom = Space.l).testTag("location"),
-                    verticalArrangement = Arrangement.spacedBy(Space.s),
-                ) {
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        MapView(sight, t("Map: the pin in its middle is the place that is sent"), Modifier.fillMaxSize()) { sight = it }
-                        here?.let { found ->
-                            // (Around the button, 4 dp out, a touch is the button's, not the map's.)
-                            Box(Modifier.align(Alignment.BottomEnd).padding(end = Space.xxs, bottom = Space.xl).keepsTouches().padding(Space.xs)) {
-                                FilledTonalIconButton(
-                                    onClick = { sight = Sight(found.latitude, found.longitude, maxOf(sight.zoom, PLACE_ZOOM)) },
-                                    modifier = Modifier.size(40.dp),
-                                ) { Icon(Drawing.Locate.image, contentDescription = t("Back to where you are")) }
+    FullScreenDialog(t("Location"), t("Cancel"), onDone) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f).padding(start = Space.l, end = Space.l, bottom = Space.l).testTag("location"),
+            verticalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                MapView(sight, t("Map: the pin in its middle is the place that is sent"), Modifier.fillMaxSize()) { sight = it }
+                here?.let { found ->
+                    // (Around the button, 4 dp out, a touch is the button's, not the map's.)
+                    Box(Modifier.align(Alignment.BottomEnd).padding(end = Space.xxs, bottom = Space.xl).keepsTouches().padding(Space.xs)) {
+                        FilledTonalIconButton(
+                            onClick = { sight = Sight(found.latitude, found.longitude, maxOf(sight.zoom, PLACE_ZOOM)) },
+                            modifier = Modifier.size(40.dp),
+                        ) { Icon(Drawing.Locate.image, contentDescription = t("Back to where you are")) }
+                    }
+                }
+            }
+            Text(
+                t("The map comes from OpenStreetMap, which sees the part of it you look at."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { runCatching { opener.openUri(MapTiles.source.fix) } }) { Text(t("Report a mistake in the map")) }
+            val said = if (finding) t("Finding where you are…") else unknown
+            said?.let {
+                Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            TextInput(words, { words = it }, Modifier.fillMaxWidth().testTag("location-words"), label = t("What it is (optional)"), limit = 200)
+            // Live sharing sets room state. A reply can share a single place.
+            if (replyTo == null) {
+                Text(t("Share my location as it changes"), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    t("Everyone in the room sees where you are until the time is up or you stop it."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // One of three short ones, seen at once: segmented, as on iOS and the web.
+                Segmented(
+                    lasting,
+                    LocationSharing.shareFor.map { minutes ->
+                        minutes to if (minutes < 60) t("{n} minutes", "n" to minutes) else if (minutes == 60) t("1 hour") else t("{n} hours", "n" to minutes / 60)
+                    },
+                    { lasting = it },
+                    label = t("For how long"),
+                    tag = { "share-for-$it" },
+                )
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    // (Not allowed yet where the location button is: Android is asked now.)
+                    val waiting = button != null && !permitted && here == null
+                    OutlinedButton(
+                        enabled = !busy && !finding && (here != null || waiting),
+                        onClick = {
+                            val at = here
+                            if (at != null) {
+                                share(at)
+                            } else {
+                                whenFound = ::share
+                                ask()
                             }
-                        }
-                    }
-                    Text(
-                        t("The map comes from OpenStreetMap, which sees the part of it you look at."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        },
+                        modifier = Modifier.testTag("share-live"),
+                    ) { Text(t("Share live location")) }
+                }
+            }
+            problem?.let { ErrorText(it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { send(sight.latitude, sight.longitude, null, false) },
+                    modifier = Modifier.testTag("send-place"),
+                ) { Text(t("Send this place")) }
+                if (button != null && !permitted && here == null && !finding) {
+                    // Pressed, the place is found and sent: what "Send my location" does.
+                    val sendWhenFound = { at: Here -> send(at.latitude, at.longitude, at.accuracy, true) }
+                    button.Show(
+                        Modifier.testTag("location-button"),
+                        ask = {
+                            whenFound = sendWhenFound
+                            ask()
+                        },
+                        allowed = { granted ->
+                            permitted = Whereabouts.allowed(context)
+                            if (granted) {
+                                whenFound = sendWhenFound
+                                locate()
+                            } else {
+                                refused()
+                            }
+                        },
                     )
-                    TextButton(onClick = { runCatching { opener.openUri(MapTiles.source.fix) } }) { Text(t("Report a mistake in the map")) }
-                    val said = if (finding) t("Finding where you are…") else unknown
-                    said?.let {
-                        Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    }
-                    TextInput(words, { words = it }, Modifier.fillMaxWidth().testTag("location-words"), label = t("What it is (optional)"), limit = 200)
-                    // Live sharing sets room state. A reply can share a single place.
-                    if (replyTo == null) {
-                        Text(t("Share my location as it changes"), style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            t("Everyone in the room sees where you are until the time is up or you stop it."),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        // One of three short ones, seen at once: segmented, as on iOS and the web.
-                        Segmented(
-                            lasting,
-                            LocationSharing.shareFor.map { minutes ->
-                                minutes to if (minutes < 60) t("{n} minutes", "n" to minutes) else if (minutes == 60) t("1 hour") else t("{n} hours", "n" to minutes / 60)
-                            },
-                            { lasting = it },
-                            label = t("For how long"),
-                            tag = { "share-for-$it" },
-                        )
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            // (Not allowed yet where the location button is: Android is asked now.)
-                            val waiting = button != null && !permitted && here == null
-                            OutlinedButton(
-                                enabled = !busy && !finding && (here != null || waiting),
-                                onClick = {
-                                    val at = here
-                                    if (at != null) {
-                                        share(at)
-                                    } else {
-                                        whenFound = ::share
-                                        ask()
-                                    }
-                                },
-                                modifier = Modifier.testTag("share-live"),
-                            ) { Text(t("Share live location")) }
-                        }
-                    }
-                    problem?.let { ErrorText(it) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = { send(sight.latitude, sight.longitude, null, false) },
-                            modifier = Modifier.testTag("send-place"),
-                        ) { Text(t("Send this place")) }
-                        if (button != null && !permitted && here == null && !finding) {
-                            // Pressed, the place is found and sent: what "Send my location" does.
-                            val sendWhenFound = { at: Here -> send(at.latitude, at.longitude, at.accuracy, true) }
-                            button.Show(
-                                Modifier.testTag("location-button"),
-                                ask = {
-                                    whenFound = sendWhenFound
-                                    ask()
-                                },
-                                allowed = { granted ->
-                                    permitted = Whereabouts.allowed(context)
-                                    if (granted) {
-                                        whenFound = sendWhenFound
-                                        locate()
-                                    } else {
-                                        refused()
-                                    }
-                                },
-                            )
-                        } else {
-                            Button(
-                                enabled = !busy && here != null,
-                                onClick = { here?.let { send(it.latitude, it.longitude, it.accuracy, true) } },
-                                modifier = Modifier.testTag("send-my-location"),
-                            ) { Text(t("Send my location")) }
-                        }
-                    }
+                } else {
+                    Button(
+                        enabled = !busy && here != null,
+                        onClick = { here?.let { send(it.latitude, it.longitude, it.accuracy, true) } },
+                        modifier = Modifier.testTag("send-my-location"),
+                    ) { Text(t("Send my location")) }
                 }
             }
         }

@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "The row of quick reactions under a message closes with Escape or a click beside it."
+nl = "Het rijtje snelle reacties onder een bericht sluit met Escape of met een klik ernaast."
+es = "La fila de reacciones rápidas bajo un mensaje se cierra con Escape o con un clic al lado."

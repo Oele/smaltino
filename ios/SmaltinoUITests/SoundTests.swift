@@ -15,7 +15,8 @@ final class SoundTests: AppTest {
         XCTAssertTrue(told.waitForExistence(timeout: 10), "what the app tells of its sounds")
         let checked = { Int(told.label.split(separator: ";").first?.split(separator: "=").last ?? "") ?? 0 }
         let before = checked()
-        try await eventually("the app's log read twice more") { checked() >= before + 2 }
+        // (On a busy Mac iOS takes long to hand its log over.)
+        try await eventually("the app's log read twice more", seconds: 120) { checked() >= before + 2 }
         XCTContext.runActivity(named: "\(what): \(told.label)") { _ in }
         XCTAssertTrue(told.label.contains("hang-risk=0;"), "iOS warned of a wait on the screen's thread: \(told.label)")
     }

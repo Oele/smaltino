@@ -199,7 +199,7 @@ final class LooseEndsTests: FurnitureTest {
         touch(element("files-row"), until: files.firstMatch, "the room's files")
         try await eventually("both files") { files.count == 2 }
         let shown = app.buttons.matching(identifier: "file-in-conversation")
-        XCTAssertEqual(shown.count, 2, "a way to the conversation under each")
+        XCTAssertEqual(shown.count, 2, "a way to the conversation at the end of each")
         XCTAssertTrue(shown.element(boundBy: 1).label.contains("ash-glaze.txt"), shown.element(boundBy: 1).label)
         shot("files-to-conversation")
         // The older one: the info is left, and the conversation goes up to it.
@@ -406,8 +406,9 @@ final class LooseEndsTests: FurnitureTest {
         try await eventually("her status under the conversation's name") { title.label.contains("🌴 On holiday") }
         shot("status-in-title")
 
-        // Her page, from her picture beside what she wrote.
-        touchSender(of: "back on the 23rd")
+        // Her page, from the conversation's info: no picture stands beside what she wrote.
+        touch(title, until: element("direct-person"), "the conversation's info")
+        touch(element("direct-person"), until: element("person-name"), "her page")
         let status = element("person-status")
         XCTAssertTrue(status.waitForExistence(timeout: 30), "her status on her page")
         XCTAssertEqual(status.label, "🌴 On holiday")
@@ -417,17 +418,23 @@ final class LooseEndsTests: FurnitureTest {
         try await eventually("her new status on her page", seconds: 100) {
             status.exists && status.label == "🏠 Working from home"
         }
-        app.buttons["person-close"].tap()
+        back()
+        XCTAssertTrue(element("direct-person").waitForExistence(timeout: 30), "the info again")
+        back()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation again")
         try await eventually("and under the conversation's name", seconds: 100) { title.label.contains("🏠 Working from home") }
         // Taken away: nothing in its place.
         try await piaHere.client.setStatus(status: nil)
         try await eventually("no status under the name", seconds: 100) {
             !title.label.contains("Working from home") && !title.label.contains("🏠")
         }
-        touchSender(of: "back on the 23rd")
-        XCTAssertTrue(element("person-name").waitForExistence(timeout: 30), "her page again")
+        touch(title, until: element("direct-person"), "the info once more")
+        touch(element("direct-person"), until: element("person-name"), "her page again")
         XCTAssertFalse(status.waitForExistence(timeout: 5), "without a status")
-        app.buttons["person-close"].tap()
+        back()
+        XCTAssertTrue(element("direct-person").waitForExistence(timeout: 30), "the info after it")
+        back()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation after it")
 
         // The conversation's name leads to its info, as a room's does:
         // the two of them among its people, and no settings, which a room of more has.

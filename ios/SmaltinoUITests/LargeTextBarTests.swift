@@ -30,7 +30,7 @@ final class LargeTextBarTests: RoomTest {
         signIn(lab, me, "ivy-secret-1")
 
         // The settings: what is told to others, its two switches on, each under its words.
-        openSettings()
+        openSettings("privacy")
         let window = app.windows.firstMatch.frame
         for id in ["read-receipts", "online-status"] {
             let row = app.switches[id]

@@ -94,9 +94,14 @@ container_id() {
     if docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then echo 0; else id "$1"; fi
 }
 
+# Half a minute. With a process's ID, up to a quarter of an hour for as long as that lives: a
+# new version of a server first brings its database up to date, and answers nobody until then.
 wait_until_up() {
-    for _ in $(seq 150); do
+    local n=0
+    while [ $n -lt 150 ] || { [ -n "${1:-}" ] && [ $n -lt 4500 ] && kill -0 "$1" 2>/dev/null; }; do
         curl -fsS "$URL/_matrix/client/versions" >/dev/null 2>&1 && return 0
+        n=$((n + 1))
+        [ $n != 150 ] || [ -z "${1:-}" ] || echo "no answer yet; waiting on, as the server may be bringing its database up to date" >&2
         sleep 0.2
     done
     return 1
@@ -230,7 +235,7 @@ TOML
     LD_PRELOAD="$NOEGRESS${LD_PRELOAD:+:$LD_PRELOAD}" \
         nohup "$ASAROTON_BIN" --config "$LAB/$SERVER.toml" > "$LAB/$SERVER.log" 2>&1 &
     echo $! > "$LAB/$SERVER.pid"
-    wait_until_up || { echo "asaroton did not come up; see $LAB/$SERVER.log" >&2; tail -5 "$LAB/$SERVER.log" >&2; exit 1; }
+    wait_until_up "$(cat "$LAB/$SERVER.pid")" || { echo "asaroton did not come up; see $LAB/$SERVER.log" >&2; tail -5 "$LAB/$SERVER.log" >&2; exit 1; }
     # Something answers at its address: that has to be this one, and not another server
     # that had the port already (then this one has given up by now).
     sleep 0.5

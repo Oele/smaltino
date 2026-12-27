@@ -35,7 +35,7 @@ class RestingTest : AppTest() {
             object : SyncStateListener {
                 override fun onChange(state: SyncState) = seen.set(state)
             },
-        )
+        ).kept()
         waitUntil("syncing") { state.get() is SyncState.Running }
 
         // The app out of sight: its screen stopped, as when another app is opened.

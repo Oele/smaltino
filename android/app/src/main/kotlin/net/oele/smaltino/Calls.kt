@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.room.track.LocalVideoTrack
@@ -53,6 +54,7 @@ import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.CallUpdate
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.RoomSummary
 
 /** What a call looks like from outside, for whatever shows it. */
@@ -109,12 +111,20 @@ data class CallState(
     val heard: Set<String> = emptySet(),
     /** Why it is not going as it should, if it is not: said to the user as it is. */
     val problem: String? = null,
+    /** It was not begun at all, somebody's changed identity being in the way: [problem] is all there is to say of it. */
+    val notBegun: Boolean = false,
     /**
      * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
      * device may not use (on plain HTTP elsewhere). Each with the core's words for who and
      * why, said beside the call until they leave it or can be reached. As the web's.
      */
     val unreachable: Map<String, String> = emptyMap(),
+    /**
+     * Whoever in it hears and sees nothing of us, longest in it first: their identity changed
+     * since the user verified them, and they get no key until that is settled. Said beside the
+     * call. As the web's.
+     */
+    val unheard: List<Person> = emptyList(),
     /** The call is over; nothing more will come of it. */
     val over: Boolean = false,
 ) {
@@ -452,6 +462,8 @@ internal class CallSession(
                 // microphone allowed, one is in the call all the same, to listen.)
                 if (cameraInput.wanted) scope.launch { publishCamera(own) }
                 if (microphone.wanted) publishMicrophone(own)
+            } catch (e: ClientException.CallNotBegun) {
+                finish(e.message, notBegun = true)
             } catch (e: ClientException) {
                 finish(e.message)
             } catch (e: Exception) {
@@ -496,6 +508,7 @@ internal class CallSession(
                         members = now,
                         away = update.away,
                         left = update.left,
+                        unheard = update.unheard,
                         heard = kept + through.keys,
                         pictures = pictures,
                         unreachable = unreachable.filterKeys { id -> now.any { it.memberId == id } },
@@ -572,7 +585,7 @@ internal class CallSession(
             room.events.collect { event -> on(connection, event) }
         }
         try {
-            room.connect(sfu.url, sfu.token)
+            room.connect(sfu.url, sfu.token, CONNECTION)
         } catch (e: Exception) {
             connections.remove(connection)
             room.disconnect()
@@ -1055,14 +1068,16 @@ internal class CallSession(
         Handler(Looper.getMainLooper()).postDelayed({ for (room in rooms) room.release() }, RELEASE_AFTER_MS)
     }
 
-    private fun finish(problem: String?) {
+    private fun finish(problem: String?, notBegun: Boolean = false) {
         if (ended) return
         ended = true
         hangUp()
         told.close()
         // Asked to leave, it ends without a word, unless it was left for a reason; what broke
         // it off otherwise is said.
-        change { copy(status = CallStatus.LEFT, over = true, problem = if (leaving) reason else problem ?: reason) }
+        change {
+            copy(status = CallStatus.LEFT, over = true, problem = if (leaving) reason else problem ?: reason, notBegun = notBegun && !leaving)
+        }
         joined?.close()
         scope.cancel()
     }
@@ -1075,6 +1090,10 @@ internal class CallSession(
 
         /** How long our screen may stand still before a frame of it is asked for ([drawStill]). */
         private const val STILL_MS = 1000L
+
+        // One connection for what is sent and one for what is received, as before LiveKit 2.32,
+        // which puts both on one by default: not every SFU a homeserver names answers that alike.
+        private val CONNECTION = ConnectOptions(singlePeerConnection = false)
 
         /**
          * A screen as the web sends one (LiveKit's 1080p at 15 frames a second, 2.5 Mbit/s),

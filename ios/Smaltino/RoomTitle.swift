@@ -20,6 +20,8 @@ struct RoomTitle: View {
     var oneLine = false
     /// Shows the room's info; or a page behind it, where the lock's popover leads.
     let open: (InfoStart?) -> Void
+    /// The room's people, in a conversation of two: whether the other one is verified.
+    @State private var info = RoomInfo()
     @State private var presence: Presence?
     @State private var status: Status?
 
@@ -35,15 +37,22 @@ struct RoomTitle: View {
         HStack(spacing: Space.m) {
             if let room {
                 // An invitation's picture is someone else's choice (PictureRules.swift).
-                Avatar(session: session, id: room.id, name: room.name,
+                Avatar(session: session, id: room.pictureId, name: room.name,
                        mxc: room.membership == .invited ? Shown.shared.invitationPicture(room.avatarUrl) : room.avatarUrl, size: 32)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 0) {
-                Text(room?.name ?? "").font(.titleMedium).lineLimit(1)
-                    // (Room for the lock, laid before it below.)
-                    .padding(.leading, joined ? RoomLock.before : 0)
-                    .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(name: $0) }
+                HStack(spacing: Space.xs) {
+                    Text(room?.name ?? "").font(.titleMedium).lineLimit(1)
+                        // (Room for the lock, laid before it below.)
+                        .padding(.leading, joined ? RoomLock.before : 0)
+                        .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(name: $0) }
+                    // The other one of a conversation of two is verified: a check after their name.
+                    if joined, let other = room?.directWith, info.details?.members.first(where: { $0.userId == other })?.verified == true {
+                        Image(systemName: "checkmark.shield.fill").font(.bodySmall).foregroundStyle(Theme.primary)
+                            .accessibilityLabel(t("Verified"))
+                    }
+                }
                 if !oneLine, let line = under(room) {
                     Text(line).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant).lineLimit(1)
                         .anchorPreference(key: WordsSpot.self, value: .bounds) { WordsSpot.Spots(under: $0) }
@@ -81,6 +90,7 @@ struct RoomTitle: View {
         .task(id: room?.directWith) {
             presence = nil
             guard let other = room?.directWith else { return }
+            if joined { info.open(session, roomId: roomId) }
             while !Task.isCancelled {
                 presence = try? await session.client.presenceOf(userId: other)
                 try? await Task.sleep(for: .seconds(60))

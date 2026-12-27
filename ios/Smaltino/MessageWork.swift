@@ -17,8 +17,16 @@ final class MessageWork {
     private(set) var told: String?
     /// A refusal while the pinned list is open must appear over the sheet covering the room.
     private(set) var toldOnPins: String?
-    /// What the room keeps pinned, as last asked (PinnedPage.swift).
-    private(set) var pins: Pins?
+    /// What the room keeps pinned (PinnedPage.swift), as last asked, without what was deleted
+    /// since.
+    var pins: Pins? {
+        guard let asked = askedPins, asked.messages.contains(where: { deletedPins.contains($0.eventId) }) else { return askedPins }
+        return Pins(mayChange: asked.mayChange, messages: asked.messages.filter { !deletedPins.contains($0.eventId) })
+    }
+    private var askedPins: Pins?
+    /// The messages deleted while the conversation was open: an answer asked for before one of
+    /// them was may still name it.
+    private var deletedPins: Set<String> = []
     /// Whether the list of what is pinned is shown. A refusal said over it goes with it.
     var showingPinned = false {
         didSet { if !showingPinned { toldOnPins = nil } }
@@ -54,7 +62,7 @@ final class MessageWork {
 
     /// The account the conversation is open in; none before it came on screen.
     @ObservationIgnored private(set) var session: Session?
-    @ObservationIgnored private var roomId = ""
+    @ObservationIgnored private(set) var roomId = ""
     @ObservationIgnored private var conversation: Conversation?
     @ObservationIgnored private var tellings = 0
     /// When the conversation came on screen.
@@ -87,17 +95,14 @@ final class MessageWork {
     /// Whether the conversation came on screen only just now, and may still be opening.
     var isOpening: Bool { opened.map { Date.now.timeIntervalSince($0) < 3 } ?? true }
 
-    /// How long ago the conversation came on screen.
-    var sinceOpened: TimeInterval { opened.map { Date.now.timeIntervalSince($0) } ?? 0 }
-
-    /// Says what was done, for four seconds.
+    /// Says what was done, for four seconds, or as long as it takes to read.
     func tell(_ words: String, onPins: Bool = false) {
         told = onPins ? nil : words
         toldOnPins = onPins ? words : nil
         tellings += 1
         let mine = tellings
         Task {
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(max(4, Double(words.count) / 15)))
             if tellings == mine {
                 told = nil
                 toldOnPins = nil
@@ -148,17 +153,20 @@ final class MessageWork {
         chosen = now
     }
 
-    /// Sends messages on to other conversations, in the order they were said, to each as
-    /// one written there goes (SendTo.swift). To one, it says so: as one message that was
-    /// sent on, or (`together`) as so many that were chosen; to several, or where it did not
-    /// go, how it went in each (`sending`).
-    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false) {
+    /// Sends messages on to other conversations (or one file of a message: `filesOf`), in the
+    /// order they were said, to each as one written there goes (SendTo.swift). To one, it says
+    /// so: as one message that was sent on, or (`together`) as so many that were chosen, and
+    /// before that, where it takes a while, that it is on its way (a file is fetched first, and
+    /// goes up again); to several, or where it did not go, how it went in each (`sending`).
+    /// `summed`: so to one as well, where the words said for a moment would be out of sight
+    /// (over a picture that is looked at).
+    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false, summed: Bool = false) {
         guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
         let ordered = conversation.items.compactMap(\.message).enumerated()
-            .filter { ids.contains($0.element.id) }
             .sorted { ($0.element.timestamp, $0.offset) < ($1.element.timestamp, $1.offset) }
             .map(\.element.id)
+            .flatMap { message in ids.filter { $0 == message || $0.hasPrefix("\(message) ") } }
         guard !ordered.isEmpty else { return }
         let run = SendingTo(rooms: rooms) { [weak self] room, was in
             if !was.waiting.isEmpty, let session = self?.session {
@@ -169,17 +177,22 @@ final class MessageWork {
             }
             return again?.first ?? was
         }
-        if rooms.count > 1 { sending = run }
+        if summed || rooms.count > 1 { sending = run }
+        let name = rooms.first.map { $0.name.isEmpty ? t("Unnamed room") : $0.name } ?? ""
+        let long = summed || rooms.count > 1 ? nil : Task {
+            try await Task.sleep(for: .seconds(1))
+            tell(t("Forwarding to {room}…", ["room": name]))
+        }
         Task {
+            defer { long?.cancel() }
             let all = await conversation.asking { open in
                 try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), listener: run.listener)
             }
             all?.forEach(run.heard)
             // (Why it could not be sent at all was said in the toast.)
             run.failRest(.other, nil)
-            guard rooms.count == 1, let room = rooms.first else { return }
+            guard !summed, rooms.count == 1 else { return }
             if all?.first?.sent == true {
-                let name = room.name.isEmpty ? t("Unnamed room") : room.name
                 tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
                      : t("Forwarded to {room}.", ["room": name]))
             } else if all != nil {
@@ -215,6 +228,25 @@ final class MessageWork {
 
     /// Whether the user is in the room, not only looking at one they left.
     var inRoom: Bool { session?.watch(roomId).room?.membership == .joined }
+
+    /// Whether the user may change this poll now: their own, with the server, not ended, and
+    /// still what was pressed; and nobody voted, which `editable` counts also where the poll
+    /// keeps who chose what until its end. The core asks the same again as it is changed.
+    func mayEditPoll(_ message: Message) -> Bool {
+        guard case let .poll(_, _, _, _, ended) = message.body, !ended, let eventId = message.eventId,
+              let session, let conversation, inRoom, conversation.posting.mayPost, session.account == .usable,
+              session.watch(roomId).room?.replacedBy == nil,
+              let now = conversation.items.lazy.compactMap(\.message).first(where: { $0.eventId == eventId })
+        else { return false }
+        return now.isOwn && now.actionable && now.editable && now.body == message.body
+    }
+
+    /// Changes it; false where it may not be changed any more by then, and nothing goes.
+    func editPoll(_ message: Message, _ question: String, _ answers: [String], several: Bool, hidden: Bool) async throws -> Bool {
+        guard mayEditPoll(message), let timeline = conversation?.timeline else { return false }
+        try await timeline.editPoll(id: message.id, question: question, answers: answers, several: several, hidden: hidden)
+        return true
+    }
 
     /// Reports a message to those who run the server, with why if that was said; and, where that
     /// was chosen too, ignores who wrote it from then on. Two requests, the second only once the
@@ -261,7 +293,7 @@ final class MessageWork {
         guard pinVisibility != revision else { return }
         if pinVisibility != nil {
             pinChanges += 1
-            pins = nil
+            askedPins = nil
         }
         pinVisibility = revision
     }
@@ -272,8 +304,13 @@ final class MessageWork {
     func askPins() async -> Pins? {
         guard let session else { return pins }
         let change = pinChanges
-        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { pins = now }
+        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { askedPins = now }
         return pins
+    }
+
+    /// Messages were deleted: they are pinned no more, though the room's list may name them still.
+    func pinsDeleted(_ events: Set<String>) {
+        if deletedPins != events { deletedPins = events }
     }
 
     /// Pins a message, or takes it off the pinned ones: one change at a time.
@@ -370,9 +407,16 @@ private final class PinVisibilityHeard: PinVisibilityListener, Sendable {
     func onUpdate(revision: UInt32) { changes.yield(revision) }
 }
 
+private final class PinChangesHeard: PinChangesListener, Sendable {
+    private let changes: AsyncStream<UInt32>.Continuation
+    init(_ changes: AsyncStream<UInt32>.Continuation) { self.changes = changes }
+    func onChange(number: UInt32) { changes.yield(number) }
+}
+
 /// The pinned messages of a conversation (`MessageWork.pins`), asked for as it opens, and asked
 /// again for whatever may have changed them: something said in the room, the list of them
-/// shown, one pinned or unpinned from here, someone ignored or heard again.
+/// shown, one pinned or unpinned from here, someone ignored or heard again, and what the core
+/// tells of them (another pinned elsewhere, one deleted or corrected far back).
 /// A modifier of its own, apart from `MessageWorking`:
 /// what it waits on changes with every message in the room, and that one's evaluation again
 /// hands the messages new ways to follow a link, which has every message evaluated again too.
@@ -382,11 +426,15 @@ private struct PinsAsked: ViewModifier {
     let roomId: String
     let conversation: Conversation
 
+    /// The latest the core told of the room's pinned messages.
+    @State private var changed: UInt32 = 0
+
     private var watch: RoomWatch { session.watch(roomId) }
+    private var joined: Bool { watch.room?.membership == .joined }
 
     /// What the pinned messages are asked again for.
     private var pinsKey: [String] {
-        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(watch.room?.membership == .joined)",
+        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(joined)", "\(changed)",
          work.pinVisibility.map { String($0) } ?? ""]
     }
 
@@ -401,25 +449,26 @@ private struct PinsAsked: ViewModifier {
                     work.updatePinVisibility(revision)
                 }
             }
+            // Which messages are pinned is part of the room's state, which the room list's sync
+            // does not bring: it comes with the room's own subscription, a moment after the
+            // conversation opens, and nothing need be said in the room after it. The core tells
+            // of it then, as of a pinned message deleted or corrected far back.
+            .task(id: "\(ObjectIdentifier(session)) \(roomId) \(joined)") {
+                guard joined else { return }
+                let (updates, changes) = AsyncStream.makeStream(of: UInt32.self, bufferingPolicy: .bufferingNewest(1))
+                guard let subscription = try? await session.client.subscribePinChanges(roomId: roomId, listener: PinChangesHeard(changes))
+                else { return }
+                defer { subscription.cancel() }
+                for await number in updates {
+                    guard !Task.isCancelled else { return }
+                    changed = number
+                }
+            }
+            .onChange(of: conversation.deleted, initial: true) { _, events in work.pinsDeleted(events) }
             .task(id: pinsKey) {
                 work.open(session, roomId: roomId, conversation: conversation)
-                guard work.pinVisibility != nil, watch.room?.membership == .joined else { return }
+                guard work.pinVisibility != nil, joined else { return }
                 await work.askPins()
-                // Which messages are pinned is part of the room's state, which the room
-                // list's sync does not bring: it comes with the room's own subscription, a
-                // moment after the conversation opens, and nothing need be said in the room
-                // after it. Asked first, the room seems to keep nothing pinned, and the bar
-                // never came (MessageActionTests, the lab asaroton under load, 2026-11-24).
-                // So, while nothing is known to be pinned, asked again in the first half
-                // minute: a second after, then each time after a wait twice as long. (The
-                // core could say when the pinned ones change instead, as the SDK can.)
-                var wait = 1.0
-                while work.pins?.messages.isEmpty ?? true, work.sinceOpened + wait < 32, !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(wait))
-                    guard !Task.isCancelled else { return }
-                    await work.askPins()
-                    wait *= 2
-                }
             }
     }
 }
@@ -439,6 +488,7 @@ private struct MessageWorking: ViewModifier {
     let close: () -> Void
     @Environment(Furniture.self) private var furniture: Furniture?
     @Environment(\.showPerson) private var showPerson
+    @Environment(\.roomStay) private var stay
     /// The way into a thread: none in a thread, which leads into none.
     @Environment(\.openThread) private var openThread
 
@@ -559,13 +609,15 @@ private struct MessageWorking: ViewModifier {
             .navigationDestination(item: $work.inThread) { ThreadView(session: session, roomId: roomId, thread: $0) }
             // (As what a search found is shown, opened at the message from the start.)
             .navigationDestination(item: $work.part) { wanted in
-                FoundRoom(session: session, roomId: roomId, sought: wanted.id) {
+                FoundRoom(session: session, roomId: roomId, sought: wanted.id, pinWalk: stay?.pinWalk) {
                     work.part = nil
                     close()
                 }
             }
             .sheet(isPresented: $work.showingPinned) {
-                PinnedPage(work: work).toast(work.toldOnPins, id: "pinned-refusal")
+                PinnedPage(session: session, work: work).toast(work.toldOnPins, id: "pinned-refusal")
+                    // (Its pictures, small, are shown as those in the conversation are.)
+                    .environment(\.roomIsPublic, session.watch(roomId).room?.isPublic ?? true)
             }
             .sheet(isPresented: Binding(get: { work.readers != nil }, set: { if !$0 { work.readers = nil } }), onDismiss: {
                 // Who was touched in the list is shown once the list is gone.

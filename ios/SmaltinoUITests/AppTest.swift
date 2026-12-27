@@ -69,7 +69,7 @@ class AppTest: XCTestCase {
     /// What the step after signing in (DeviceCheckView.swift) is to do: nothing, as for the
     /// account's first device, which goes straight to its rooms; show, for the test to go on
     /// with; or be passed without confirming the device, which the rooms go on saying.
-    enum DeviceStep { case first, confirm, later }
+    enum DeviceStep { case first, confirm, later, alone }
 
     /// Starts the app and signs in on its form; the room list is then on screen (iOS's offer
     /// to keep the password, kept away, answered should it come), but for `.confirm`. A picture
@@ -92,6 +92,8 @@ class AppTest: XCTestCase {
             waitForConfirmation()
             return
         case .later: postponeConfirmation()
+        // (Nothing can confirm it: the test says what then shows.)
+        case .alone: return
         }
         if Phone.here {
             XCTAssertTrue(Phone.signedIn(app), "the room list")
@@ -103,7 +105,7 @@ class AppTest: XCTestCase {
 
     /// Waits for the step after signing in, on a device that is not the account's first.
     func waitForConfirmation() {
-        XCTAssertTrue(element("recovery-key-entry").waitForExistence(timeout: 60), "the new device is to be confirmed")
+        XCTAssertTrue(element("cannot-confirm").waitForExistence(timeout: 60), "the new device is to be confirmed")
         notNowToSavingThePassword()
         XCTAssertTrue(element("device-check-title").exists)
         XCTAssertFalse(app.buttons["account"].exists || app.buttons["start"].exists, "no room list before that")
@@ -111,12 +113,21 @@ class AppTest: XCTestCase {
     }
 
     /// Past the step after signing in, without confirming this device: it stays unverified.
+    /// (Where the account's first device is signed out, nothing is left to confirm this one with:
+    /// once that is known the step goes on at once, with no "Can't confirm?" before it. How
+    /// soon it is known differs from one time to the next.)
     func postponeConfirmation() {
-        waitForConfirmation()
-        let help = element("cannot-confirm")
-        if !help.isHittable { reach(help, "the way past the step") }
-        tap(help, until: element("continue-unconfirmed"), "what going on without means")
-        tap(element("continue-unconfirmed"), until: app.buttons["account"], "the room list, without confirming")
+        let (help, on) = (element("cannot-confirm"), element("continue-unconfirmed"))
+        let step = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in help.exists || on.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [step], timeout: 60), .completed, "the new device is to be confirmed")
+        notNowToSavingThePassword()
+        XCTAssertTrue(element("device-check-title").exists)
+        XCTAssertFalse(app.buttons["account"].exists || app.buttons["start"].exists, "no room list before that")
+        if help.exists {
+            if !help.isHittable { reach(help, "the way past the step") }
+            tap(help, until: on, "what going on without means")
+        }
+        tap(on, until: app.buttons["account"], "the room list, without confirming")
     }
 
     /// Opens a folded room-list section once its rooms arrive. Touched again while it stays
@@ -289,28 +300,10 @@ class AppTest: XCTestCase {
     }
 
     /// Opens the panel behind the plus beside the box (AttachPanel.swift) until `shown` is
-    /// there, and answers iOS's question whether the app may see the photos, which it asks as
-    /// the panel first opens, "Allow Full Access", as scripts/ios.sh allows them. That
-    /// allowance did not always reach the copies Xcode makes of a whole suite's second
-    /// simulator (the Synapse runs of two nights, 2026-12-06 and 2026-12-10): the question
-    /// stood over the screen that came next, in its picture and in front of its audit, which
-    /// could not run then (Audit.swift); or XCTest answered it "Don't Allow" at the next
-    /// touch, and the panel had no photos.
+    /// there. It has the device's photos where scripts/ios.sh allowed them, or the tile that asks
+    /// for them (AttachPanelTests); nothing is asked as it opens.
     func openAttachPanel(until shown: XCUIElement, _ what: String) {
         tap(element("attach"), until: shown, what)
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
-            .matching(identifier: "kTCCServicePhotos-allow-button").element(boundBy: 0)
-        // (Not asked where the panel shows the photos already, or the tile that asks for them.)
-        let decided = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier IN {'recent-photo', 'recent-video', 'photos-allow', 'photos-more'}")).firstMatch
-        let until = Date().addingTimeInterval(10)
-        while !allow.exists, !decided.exists, Date() < until { Thread.sleep(forTimeInterval: 0.2) }
-        guard allow.exists else { return }
-        allow.tap()
-        _ = allow.waitForNonExistence(timeout: 5)
-        // (A second question of the kind, where iOS asks one: AttachPanelTests.)
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
-        XCTAssertTrue(allow.waitForNonExistence(timeout: 10), "iOS's question for the photos, answered")
     }
 
     /// Waits until `element` stands where it stood a moment before. As the app comes back
@@ -383,6 +376,20 @@ class AppTest: XCTestCase {
             .firstMatch
     }
 
+    /// Opens the lines that stand for several changes of the room (`RoomChangesLine`), as far as
+    /// they are on screen, until the change that says `line` is there: who joined, was invited or
+    /// left, a new name, a topic.
+    func reveal(_ line: XCUIElement, _ what: String, timeout: TimeInterval = 30) {
+        let closed = app.buttons.matching(identifier: "room-changes")
+        let until = Date().addingTimeInterval(timeout)
+        while !line.exists && Date() < until {
+            notNowToSavingThePassword(seconds: 0)
+            if let one = closed.allElementsBoundByIndex.last(where: { $0.isHittable }) { one.tap() }
+            _ = line.waitForExistence(timeout: 1)
+        }
+        XCTAssertTrue(line.exists, what)
+    }
+
     /// Something on screen by the name the tests know it by.
     func element(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -419,6 +426,14 @@ class AppTest: XCTestCase {
         let row = element("pick \(name)")
         XCTAssertTrue(row.waitForExistence(timeout: 30), "\(name), found")
         return row
+    }
+
+    /// Whether the bar over the conversation shows one of `count` pinned messages (PinnedPage.swift).
+    func pinnedBarCounts(_ count: Int) -> Bool {
+        let preview = app.buttons["pinned-preview"]
+        guard preview.exists else { return false }
+        let label = preview.label
+        return count == 1 ? label.hasPrefix("1 pinned message") : label.hasPrefix("Pinned message ") && label.contains(" of \(count)")
     }
 
     /// Asks `check` again until it holds, for up to `seconds`. iOS's offer to keep the

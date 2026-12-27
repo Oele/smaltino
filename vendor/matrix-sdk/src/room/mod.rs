@@ -13,7 +13,10 @@
 // limitations under the License.
 //
 // Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-// says so. See vendor/README.md and vendor/matrix-sdk.patch.
+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, `redact_correction`, an
+// attachment is sent as the kind of file its info is of, and whose changed identity holds back
+// what is sent (`refuse_for_changed_identities`). See vendor/README.md and
+// vendor/matrix-sdk.patch.
 
 //! High-level room API
 
@@ -39,7 +42,8 @@ pub use identity_status_changes::IdentityStatusChanges;
 use matrix_sdk_base::crypto::types::events::room::encrypted::EncryptedEvent;
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::crypto::{
-    IdentityStatusChange, RoomIdentityProvider, UserIdentity, types::events::CryptoContextInfo,
+    IdentityStatusChange, OlmError, RoomIdentityProvider, SessionRecipientCollectionError,
+    UserIdentity, types::events::CryptoContextInfo,
 };
 pub use matrix_sdk_base::store::StoredThreadSubscription;
 use matrix_sdk_base::{
@@ -48,6 +52,7 @@ use matrix_sdk_base::{
     deserialized_responses::{
         RawAnySyncOrStrippedState, RawSyncOrStrippedState, SyncOrStrippedState,
     },
+    event_cache::store::extract_event_relation,
     media::{MediaThumbnailSettings, store::IgnoreMediaRetentionPolicy},
     serde_helpers::extract_relation,
     store::{StateStoreExt, ThreadSubscriptionStatus},
@@ -57,7 +62,7 @@ use matrix_sdk_base::{crypto::RoomEventDecryptionResult, deserialized_responses:
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_common::BoxFuture;
 use matrix_sdk_common::{
-    deserialized_responses::TimelineEvent,
+    deserialized_responses::{TimelineEvent, UnsignedDecryptionResult, UnsignedEventLocation},
     executor::{JoinHandle, spawn},
     timeout::timeout,
 };
@@ -172,7 +177,7 @@ pub use self::{
     },
 };
 #[cfg(feature = "e2e-encryption")]
-use crate::encryption::backups::BackupState;
+use crate::encryption::{backups::BackupState, has_changed_since_verified};
 #[cfg(doc)]
 use crate::event_cache::EventCache;
 #[cfg(feature = "experimental-encrypted-state-events")]
@@ -204,6 +209,7 @@ pub mod knock_requests;
 mod member;
 mod messages;
 pub mod power_levels;
+pub mod redact_correction;
 pub mod reply;
 
 pub mod calls;
@@ -319,7 +325,17 @@ macro_rules! make_media_type {
 
         let (thumbnail_source, thumbnail_info) = $thumbnail.unzip();
 
-        match $content_type.type_() {
+        // (smaltino) The info says what the file is sent as; the media type only
+        // where there is none.
+        let kind = match &$info {
+            Some(AttachmentInfo::Image(_)) => mime::IMAGE,
+            Some(AttachmentInfo::Video(_)) => mime::VIDEO,
+            Some(AttachmentInfo::Audio(_) | AttachmentInfo::Voice(_)) => mime::AUDIO,
+            Some(AttachmentInfo::File(_)) => mime::APPLICATION,
+            None => $content_type.type_(),
+        };
+
+        match kind {
             mime::IMAGE => {
                 let info = assign!($info.map(ImageInfo::from).unwrap_or_default(), {
                     mimetype: Some($content_type.as_ref().to_owned()),
@@ -398,6 +414,16 @@ macro_rules! make_media_type {
             }
         }
     }};
+}
+
+/// (smaltino) Whether this device cannot read an event, or the correction that
+/// the server bundled in it.
+fn unreadable(event: &TimelineEvent) -> bool {
+    let bundled = event
+        .kind
+        .unsigned_encryption_map()
+        .and_then(|map| map.get(&UnsignedEventLocation::RelationsReplace));
+    event.kind.is_utd() || matches!(bundled, Some(UnsignedDecryptionResult::UnableToDecrypt(_)))
 }
 
 impl Room {
@@ -912,6 +938,67 @@ impl Room {
         //
         // `load_or_fetch_event_with_relations` has the same problem. It has a
         // comment pointing to this comment to avoid duplicated explanations.
+    }
+
+    /// (smaltino) As [`Self::load_or_fetch_event`], for an event that is shown:
+    /// as it is now, with the corrections of it that count. Those the server
+    /// knows of are bundled in the event it gives.
+    ///
+    /// What the event cache holds of an event from before a gap in what the
+    /// sync brought is as it was then, and the event may have been deleted or
+    /// corrected in there. With `ask_after_a_gap` the server is asked for such
+    /// a one; where it does not answer soon, or with something that this device
+    /// cannot read, it is as this device knows it. The corrections that the
+    /// sync brought since the gap count with the server's answer, also those
+    /// that came while it was waited for.
+    pub async fn load_or_fetch_event_as_it_is(
+        &self,
+        event_id: &EventId,
+        ask_after_a_gap: bool,
+    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
+        const WITHIN: Duration = Duration::from_secs(3);
+
+        let mut held = None;
+        let mut cache = None;
+        if let Some(event_cache) = self.client.event_cache() {
+            match event_cache.room(self.room_id()).await {
+                Ok((room_event_cache, drop_handles)) => {
+                    if let Some((event, corrections, before_a_gap)) =
+                        room_event_cache.find_event_as_it_is(event_id).await?
+                    {
+                        if !(before_a_gap && ask_after_a_gap) {
+                            return Ok((event, corrections));
+                        }
+                        held = Some((event, corrections));
+                    }
+                    cache = Some((room_event_cache, drop_handles));
+                }
+                Err(err) => {
+                    debug!("error when getting the event cache: {err}");
+                }
+            }
+        }
+
+        let event = if let Some(held) = held {
+            let once = RequestConfig::new().timeout(WITHIN).disable_retry();
+            match timeout(Box::pin(self.event(event_id, Some(once))), WITHIN).await {
+                Ok(Ok(event)) if !unreadable(&event) || held.0.kind.is_utd() => event,
+                _ => return Ok(held),
+            }
+        } else {
+            Box::pin(self.event(event_id, None)).await?
+        };
+
+        let mut corrections = Vec::new();
+        if let Some((cache, _drop_handles)) = cache {
+            corrections = cache.events_since_a_gap().await?;
+            corrections.retain(|one| {
+                extract_event_relation(one.raw()).is_some_and(|(corrected, relation)| {
+                    corrected == event_id && relation == RelationType::Replacement.as_str()
+                })
+            });
+        }
+        Ok((event, corrections))
     }
 
     /// Try to load the event and its relations from the
@@ -2713,6 +2800,110 @@ impl Room {
         Ok(())
     }
 
+    /// (smaltino) The identities of the members of this room, as this device holds them: all but
+    /// the user's own.
+    #[cfg(feature = "e2e-encryption")]
+    async fn identities_of_others(&self) -> Result<Vec<UserIdentity>> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
+        let members =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+
+        let mut identities = Vec::new();
+        // (Some at a time: a large room has thousands of them.)
+        for some in members.chunks(32) {
+            for identity in join_all(some.iter().map(|user| olm.get_identity(user, None))).await {
+                identities.extend(identity?.filter(|i| matches!(i, UserIdentity::Other(_))));
+            }
+        }
+        Ok(identities)
+    }
+
+    /// (smaltino) The members of this room, where it is encrypted, whom the user had verified and
+    /// who have another identity since, as far as this device knows: neither verified again, nor
+    /// taken for it by the user, who withdraws the verification for that
+    /// ([`UserIdentity::withdraw_verification`]). Not where theirs is the identity that was
+    /// verified, and it is the user who has another one, which never vouched for them.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn members_with_changed_identities(&self) -> Result<Vec<OwnedUserId>> {
+        if !self.encryption_state().is_encrypted() {
+            return Ok(Vec::new());
+        }
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(Vec::new()) };
+        let members =
+            self.client.state_store().get_user_ids(self.room_id(), RoomMemberships::ACTIVE).await?;
+
+        let mut changed = Vec::new();
+        // (Some at a time: a large room has thousands of them, and this is asked for each message.
+        // So what the store has of each is read first, and the rest only of those few whom the
+        // user ever verified.)
+        for some in members.chunks(32) {
+            let kept = join_all(some.iter().map(|user| olm.store().get_user_identity(user))).await;
+            for (user, kept) in some.iter().zip(kept) {
+                let kept = kept.map_err(|e| Error::CryptoStoreError(Box::new(e)))?;
+                if !kept.is_some_and(|identity| identity.was_previously_verified()) {
+                    continue;
+                }
+                if let Some(identity) = olm.get_identity(user, None).await?
+                    && has_changed_since_verified(&identity)
+                {
+                    changed.push(user.to_owned());
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// (smaltino) Refuses to go on where there are such members
+    /// ([`Self::members_with_changed_identities`]), with the error that sharing a room key gives
+    /// for them under `CollectStrategy::ErrorOnVerifiedUserProblem`.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn refuse_for_changed_identities(&self) -> Result<()> {
+        let changed = self.members_with_changed_identities().await?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        Err(OlmError::SessionRecipientCollectionError(
+            SessionRecipientCollectionError::VerifiedUserChangedIdentity(changed),
+        )
+        .into())
+    }
+
+    /// (smaltino) Asks the server for the keys of the members whom the user has verified, where
+    /// this room is encrypted: for whatever is sent after a while in which this device heard
+    /// nothing, and may not know yet that the identity of one of them is another. For a few
+    /// seconds at most; without an answer it stays with what is known.
+    #[cfg(feature = "e2e-encryption")]
+    pub async fn ask_for_the_keys_of_verified_members(&self) -> Result<()> {
+        if !self.encryption_state().is_encrypted() {
+            return Ok(());
+        }
+        let verified: Vec<_> = self
+            .identities_of_others()
+            .await?
+            .into_iter()
+            .filter(|identity| identity.is_verified())
+            .map(|identity| identity.user_id().to_owned())
+            .collect();
+        if verified.is_empty() {
+            return Ok(());
+        }
+        let asked = {
+            let olm = self.client.olm_machine().await;
+            let Some(olm) = olm.as_ref() else { return Ok(()) };
+            olm.query_keys_for_users(verified.iter().map(Deref::deref))
+        };
+        let (request_id, request) = asked;
+        let answer = self.client.keys_query(&request_id, request.device_keys);
+        match timeout(answer, Duration::from_secs(5)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => warn!("the keys of the verified members could not be asked for: {e}"),
+            Err(_) => warn!("no answer in time about the keys of the verified members"),
+        }
+        Ok(())
+    }
+
     /// Send a message-like event with custom JSON content to this room.
     ///
     /// Returns the parsed response from the server.
@@ -3513,6 +3704,23 @@ impl Room {
         );
 
         self.client.send(request).await
+    }
+
+    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
+    /// message `corrects`, and saying so: see [`redact_correction`].
+    pub async fn redact_correction(
+        &self,
+        event_id: &EventId,
+        reason: Option<&str>,
+        txn_id: OwnedTransactionId,
+        corrects: OwnedEventId,
+    ) -> HttpResult<redact_event::v3::Response> {
+        let redact = assign!(
+            redact_event::v3::Request::new(self.room_id().to_owned(), event_id.to_owned(), txn_id),
+            { reason: reason.map(ToOwned::to_owned) }
+        );
+
+        self.client.send(redact_correction::RedactCorrection { redact, corrects }).await
     }
 
     /// Get a list of servers that should know this room.

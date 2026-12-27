@@ -22,12 +22,14 @@ caller: Person,
  */
 rings: boolean, 
 /**
- * Whether it rings for a video call, as whoever calls says (`m.call.intent`); answered,
- * our own camera stays off all the same. (Smaltino before this said so of every call.)
+ * Whether it rings for a video call, or for one to talk, as whoever calls says
+ * (`m.call.intent`); none where they do not say, as other apps may not. Answered, our own
+ * camera stays off all the same. (Smaltino before this said video of every call.)
  */
-video: boolean, 
+video: boolean | null, 
 /**
- * When it stops by itself: milliseconds since 1970.
+ * When it stops by itself, by this device's clock, also where that is wrong
+ * (`clock.rs`): milliseconds since 1970.
  */
 until: number, 
 /**

@@ -56,15 +56,19 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(start.exists, "the way to something new, without parental control")
 
         // The settings: the code in steps (two that differ lead back to the first), then on.
-        openSettings()
+        openSettings("parental")
         // Off, it says what it would do once it is on.
-        XCTAssertTrue(reached("parental-means").label.hasPrefix("When parental control is on"), "what it does, said for when it is on")
+        let means = reached("parental-means").label
+        XCTAssertTrue(means.hasPrefix("When parental control is on"), "what it does, said for when it is on")
+        // (Rooms are found by their name still: only what is said in them is not searched.)
+        XCTAssertTrue(means.contains("searching messages are switched off"), means)
         reached("parental-setup").tap()
         enter("24680", in: "parental-new-code")
         XCTAssertTrue(showing("Step 1 of 2").exists, "the first step")
         app.buttons["parental-next"].tap()
         enter("13579", in: "parental-new-code-again")
         XCTAssertTrue(showing("Step 2 of 2").exists, "the second step")
+        XCTAssertTrue(app.navigationBars["Confirm code"].exists, "the title, short enough to stand whole beside \"Back\"")
         shot("parental-code-again")
         app.buttons["parental-set-code"].tap()
         XCTAssertTrue(showing("The two codes are not the same. Choose one again.").waitForExistence(timeout: 10), "back at the first step, told why")
@@ -158,6 +162,8 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(element("person-name").waitForExistence(timeout: 30), "the sender in the allowed room")
         XCTAssertFalse(element("person-voice-call").exists)
         XCTAssertFalse(element("person-video-call").exists)
+        XCTAssertFalse(element("person-share").exists)
+        XCTAssertFalse(element("person-copy-link").exists)
         element("person-close").tap()
         XCTAssertTrue(element("person-close").waitForNonExistence(timeout: 15), "the conversation again")
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
@@ -176,18 +182,18 @@ final class ParentalTests: RoomTest {
         back()
         XCTAssertTrue(classRow.waitForExistence(timeout: 15), "the room list again")
 
-        // The account's screen asks for the code: a wrong one is refused, the right one opens it.
+        // The settings ask for the code: a wrong one is refused, the right one opens it.
         app.buttons["account"].tap()
         XCTAssertTrue(app.secureTextFields["parental-code"].waitForExistence(timeout: 15), "the code asked for")
-        XCTAssertFalse(element("sign-out").exists, "no signing out without the code")
+        XCTAssertFalse(element("settings-devices").exists || element("sign-out").exists, "no signing out without the code")
         enter("11111", in: "parental-code")
         shot("parental-code")
         app.buttons["parental-open"].tap()
         XCTAssertTrue(showing("that is not the code").waitForExistence(timeout: 10), "the wrong code refused")
-        XCTAssertFalse(element("sign-out").exists, "still shut")
+        XCTAssertFalse(element("settings-devices").exists || element("sign-out").exists, "still shut")
         enter("24680", in: "parental-code")
         app.buttons["parental-open"].tap()
-        XCTAssertTrue(element("sign-out").waitForExistence(timeout: 15), "the account's screen, opened by the code")
+        XCTAssertTrue(element("settings-devices").waitForExistence(timeout: 15), "the settings, opened by the code")
         // Left without switching it off, it holds again.
         closeAccount()
         Thread.sleep(forTimeInterval: 2)
@@ -197,8 +203,8 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(app.secureTextFields["parental-code"].waitForExistence(timeout: 15), "the code asked for again")
         enter("24680", in: "parental-code")
         app.buttons["parental-open"].tap()
-        let first = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
-        touch(element("settings"), until: first, "the settings")
+        XCTAssertTrue(element("settings-devices").waitForExistence(timeout: 15), "the settings, opened by the code")
+        openSettings("parental")
         // Off again: everything is back, the invitation too.
         XCTAssertTrue(isOn(toggle("parental")), "on, as it was left")
         flipParental()
@@ -220,7 +226,7 @@ final class ParentalTests: RoomTest {
         let run = Lab.run
         try await lab.register("kim\(run)", "kim-secret-1")
         signIn(lab, "kim\(run)", "kim-secret-1")
-        openSettings()
+        openSettings("parental")
         reached("parental-setup").tap()
         enter("24680", in: "parental-new-code")
         app.buttons["parental-next"].tap()
@@ -240,10 +246,11 @@ final class ParentalTests: RoomTest {
         ]
         for language in languages {
             let what = language.code
-            openSettings()
+            openSettings("language")
             let chip = element("language-\(what)")
             reach(chip, "\(what): the languages")
             chip.tap()
+            openSettings("parental")
             let parental = toggle("parental")
             clearOfTheFoot(parental)
             try await eventually("\(what): the switch in its language") { parental.label.hasSuffix(language.off) }
@@ -288,7 +295,7 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(talkRow.waitForExistence(timeout: 60), "the conversation with gran")
         XCTAssertTrue(elsewhereRow.waitForExistence(timeout: 60), "the room")
 
-        openSettings()
+        openSettings("parental")
         reached("parental-setup").tap()
         enter("97531", in: "parental-new-code")
         app.buttons["parental-next"].tap()

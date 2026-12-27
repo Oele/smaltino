@@ -102,9 +102,10 @@ impl App {
         // (`timeline::build`).
         let builder = room.timeline_builder().event_filter(move |event, rules| {
             (default_event_filter(event, rules)
-                || timeline::effect_message(event)
+                || timeline::left_out_message(event)
                 || (invitations && timeline::call_invitation(event)))
                 && ignored.shows(event)
+                && !crate::deleted_whole::went_along(event)
         });
         // Focused on the stretch's last event, the timeline has a store of its own, which it
         // fills from the server going forwards and back: the room's own (the live timeline's)
@@ -153,8 +154,10 @@ impl App {
                     .event_filter({
                         let ignored = self.ignored.clone();
                         move |event, rules| {
-                            (default_event_filter(event, rules) || timeline::effect_message(event))
+                            (default_event_filter(event, rules)
+                                || timeline::left_out_message(event))
                                 && ignored.shows(event)
+                                && !crate::deleted_whole::went_along(event)
                         }
                     })
                     .build()
@@ -322,6 +325,8 @@ fn exported<'a>(
                     sender_name,
                     timestamp,
                     body,
+                    links,
+                    typed,
                     edited,
                     send_state: None,
                     ..
@@ -330,7 +335,12 @@ fn exported<'a>(
                     sender,
                     sender_name,
                     timestamp,
-                    body,
+                    // (What a message hides is not in every one's plain text, and what is kept
+                    // elsewhere is to say all: with the marks that say what is hidden.)
+                    body: match links.and(typed) {
+                        Some(typed) => body.saying(typed),
+                        None => body,
+                    },
                     edited,
                     in_thread,
                 }),

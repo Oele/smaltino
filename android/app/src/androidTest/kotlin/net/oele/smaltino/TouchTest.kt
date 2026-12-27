@@ -48,7 +48,7 @@ class TouchTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         val asked = "Is the glaze test at four?"
         runBlocking { sems.sendText(asked) }
         waitUntil("the message, sent") {
@@ -63,7 +63,7 @@ class TouchTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         // (A short answer: the thread under the message is then short enough to have the
         // message's time beside it, and so is the last thing in the message.)
         runBlocking { thread.sendText("At five.") }

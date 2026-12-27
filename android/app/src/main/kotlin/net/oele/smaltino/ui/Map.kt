@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
@@ -260,6 +262,8 @@ fun MapView(sight: Sight, label: String, modifier: Modifier = Modifier, onSight:
     val opener = LocalUriHandler.current
     LaunchedEffect(Unit) { MapTiles.ask(context) }
     val source = MapTiles.source
+    // (In the dark the map is drawn dark too: [DARK_MAP].)
+    val dark = isDark()
     val told by rememberUpdatedState(onSight)
     // The sight as last told, for the moves that come before the next drawing.
     val latest = remember { mutableStateOf(sight) }
@@ -364,6 +368,7 @@ fun MapView(sight: Sight, label: String, modifier: Modifier = Modifier, onSight:
                     image,
                     dstOffset = IntOffset(x0, y0),
                     dstSize = IntSize(((column + 1) * side + left).roundToInt() - x0, ((row + 1) * side + top).roundToInt() - y0),
+                    colorFilter = if (dark) DARK_MAP else null,
                 )
             }
         }
@@ -406,16 +411,32 @@ fun MapView(sight: Sight, label: String, modifier: Modifier = Modifier, onSight:
         Text(
             source.attribution,
             fontSize = 11.sp,
-            color = Color(0xFF222222),
+            color = if (dark) Color(0xFFDDDDDD) else Color(0xFF222222),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .clip(RoundedCornerShape(topStart = Radius.xs))
-                .background(Color.White.copy(alpha = 0.85f))
+                .background((if (dark) Color(0xFF1E1E1E) else Color.White).copy(alpha = 0.85f))
                 .clickable { runCatching { opener.openUri(source.copyright) } }
                 .padding(horizontal = Space.xs),
         )
     }
 }
+
+/**
+ * How a map is drawn in the dark: the same tiles, their light and dark turned about and their
+ * colours turned back, so that water stays blue and parks green; a little softer. As the web's
+ * filter does it (styles.css, `--map-dark`).
+ */
+private val DARK_MAP = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            0.464f, -1.155f, -0.116f, 0f, 225f,
+            -0.344f, -0.347f, -0.116f, 0f, 225f,
+            -0.344f, -1.155f, 0.691f, 0f, 225f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
 
 /** Dragging and pinching, and a double tap to zoom in there, told as one kind of move. */
 private fun Modifier.pointerInputFor(

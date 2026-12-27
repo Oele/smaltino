@@ -61,6 +61,31 @@ export function shownType(mime?: string | null): string {
   return SHOWN_AS_IS.test(said) ? said : "application/octet-stream";
 }
 
+/**
+ * Whether media may be opened in a tab of its own, which goes to the blob itself, as an `img` or
+ * a `video` in the viewer does not: only the very URL held for this client, of a kind that is
+ * shown as it is (`shownType`), whose bytes begin as that kind does. What its sender calls it is
+ * not enough.
+ */
+export async function opensInTab(client: Client, source: string, url: string, mime?: string | null): Promise<boolean> {
+  const held = media.get(client)?.all.get(source)?.done;
+  if (!held || held.url !== url || held.blob.type !== shownType(mime)) return false;
+  const head = String.fromCharCode(...new Uint8Array(await held.blob.slice(0, 16).arrayBuffer()));
+  switch (held.blob.type) {
+    case "image/png":
+    case "image/apng": return head.startsWith("\x89PNG\r\n\x1a\n");
+    case "image/jpeg":
+    case "image/pjpeg": return head.startsWith("\xff\xd8\xff");
+    case "image/gif": return head.startsWith("GIF87a") || head.startsWith("GIF89a");
+    case "image/webp": return head.startsWith("RIFF") && head.startsWith("WEBP", 8);
+    case "image/avif": return head.startsWith("ftypavif", 4) || head.startsWith("ftypavis", 4);
+    case "video/webm": return head.startsWith("\x1a\x45\xdf\xa3");
+    case "video/mp4": return head.startsWith("ftyp", 4);
+    case "video/ogg": return head.startsWith("OggS");
+    default: return false;
+  }
+}
+
 function make(of: Media, key: string, load: () => Promise<Uint8Array>, mime?: string): Kept {
   const known = of.all.get(key);
   if (known) return known;
@@ -445,17 +470,19 @@ async function asFullJpeg(bitmap: ImageBitmap): Promise<{ bytes: Uint8Array; mim
   return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: "image/jpeg", width: bitmap.width, height: bitmap.height };
 }
 
-/** A file's name with the ending that says it is a JPEG now. */
-function asJpeg(name: string): string {
-  return /\.(jpe?g)$/i.test(name) ? name : `${name.replace(/\.[^./]+$/, "")}.jpg`;
+/** A file's name with the ending that says what kind of picture was made of it: a JPEG, or a PNG. */
+function endingAs(mime: string, name: string): string {
+  const [ending, has] = mime === "image/png" ? [".png", /\.png$/i] : [".jpg", /\.jpe?g$/i];
+  return has.test(name) ? name : name.replace(/\.[^./]+$/, "") + ending;
 }
 
 /**
  * A file picked or pasted by the user, read into what the core wants; a picture made smaller
  * where pictures go smaller, and a video larger than 720p made 720p then; a picture, a sound
- * or a video without its private metadata either way.
+ * or a video without its private metadata either way. Fails, in words for the user, for a
+ * picture whose file is so damaged that those cannot be taken out: it is not to be sent.
  */
-export async function readFile(file: File): Promise<{
+export async function readFile(client: Client, file: File): Promise<{
   name: string;
   mime: string;
   bytes: Uint8Array;
@@ -498,7 +525,7 @@ export async function readFile(file: File): Promise<{
           ? await asFullJpeg(bitmap)
           : undefined;
       if (smaller) {
-        if (smaller.mime === "image/jpeg" && mime !== "image/jpeg") name = asJpeg(name);
+        if (smaller.mime !== mime) name = endingAs(smaller.mime, name);
         ({ bytes, mime } = smaller);
         known = { width: smaller.width, height: smaller.height };
       }
@@ -517,11 +544,40 @@ export async function readFile(file: File): Promise<{
     known = await probe(file, "audio");
   }
   // Whatever goes as it is, or was made here, goes without what it says of where, when and by
-  // whom it was made (metadata.ts): a picture's EXIF, XMP and comments, a sound's tags, a
-  // video's place and dates and its timed metadata (where it was, moment by moment). Without
-  // anything of the picture or the sound being coded again.
-  if (/^(image|audio|video)\//.test(mime)) bytes = withoutMetadata(bytes);
+  // whom it was made: a picture's EXIF, XMP and comments, which the core takes out of the kinds
+  // that every app can show; a sound's tags, a video's place and dates and its timed metadata
+  // (where it was, moment by moment), and what a HEIC photo says (metadata.ts). Without anything
+  // of the picture or the sound being coded again, but for a picture whose file is damaged.
+  const left = mime.startsWith("image/") ? await client.pictureForMessage(bytes, name) : undefined;
+  if (left && left.type !== "other") {
+    ({ bytes } = left);
+    if (left.type === "anew") {
+      if (left.mime !== mime) name = endingAs(left.mime, name);
+      ({ mime } = left);
+      known = { ...known, width: left.width, height: left.height };
+    }
+  } else if (/^(image|audio|video)\//.test(mime)) {
+    bytes = withoutMetadata(bytes);
+  }
   return { name, mime, bytes, ...known };
+}
+
+/**
+ * A picture chosen for a pack, for the core, which takes out its private metadata, makes a large
+ * one smaller and refuses what not every app can show (`stickers/by_hand.rs`): as it is. Only a
+ * photo larger than one goes in a message, and a HEIC one, which the core cannot read, is
+ * made a JPEG of that size first, where the browser can (for HEIC only Safari).
+ */
+export async function readForPack(file: File): Promise<Uint8Array> {
+  let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
+  if (/^image\/(jpeg|heic|heif)$/.test(file.type)) {
+    const bitmap = await createImageBitmap(file).catch(() => undefined);
+    if (bitmap && (file.type !== "image/jpeg" || Math.max(bitmap.width, bitmap.height) > SENT_SIDE)) {
+      bytes = (await madeSmaller(bitmap, bytes, file.type))?.bytes ?? bytes;
+    }
+    bitmap?.close();
+  }
+  return bytes;
 }
 
 /** "0:07", "12:40", "1:02:05" */
@@ -530,6 +586,11 @@ export function playTime(milliseconds: number): string {
   const [h, m, s] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60];
   const two = (n: number) => String(n).padStart(2, "0");
   return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+}
+
+/** The kind of a file, by the end of its name ("PDF"); none where it has no such end. */
+export function fileKind(name: string): string | undefined {
+  return /[^.]\.([a-z0-9]{1,5})$/i.exec(name)?.[1]?.toUpperCase();
 }
 
 /** "1.4 MB" */

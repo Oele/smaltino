@@ -123,17 +123,6 @@ abstract class PanelTest : AppTest() {
     protected fun requested(): Set<String> =
         context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().toSet()
 
-    /**
-     * The panel opened without Android's question about the photos in front of it, for the
-     * tests of what is not the photos: as if the website build had asked once already, and
-     * been refused (its first opening asks, RecentPhotosTest). Not allowed for real, as that
-     * cannot be taken back within a run, and RecentPhotosTest begins with nothing allowed.
-     * Google Play's build asks no such thing.
-     */
-    protected fun noPhotoQuestion() {
-        context.getSharedPreferences("photos", Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
-    }
-
     /** All photos and videos allowed, where the build asks for them at all (the website build). */
     protected fun allPhotos() = grant(
         *(

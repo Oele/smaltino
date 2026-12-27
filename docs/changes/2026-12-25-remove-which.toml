@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "A sticker picked twice can be taken out once, and each cross above the box says to a screen reader which file it removes."
+nl = "Een sticker die je twee keer koos haal je er één keer uit, en elk kruisje zegt voor een schermlezer welk bestand het weghaalt."
+es = "Un sticker elegido dos veces se quita de uno en uno, y cada cruz dice al lector de pantalla qué archivo quita."

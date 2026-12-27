@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "Parental control says that searching messages is switched off: rooms are still found by their name."
+nl = "Ouderlijk toezicht zegt nu dat berichten doorzoeken uit staat: kamers vind je nog op hun naam."
+es = "El control parental dice ahora que buscar mensajes está desactivado: las salas se encuentran por su nombre."

@@ -5,13 +5,21 @@ import SwiftUI
 struct DeclineAndReport: View {
     let session: Session
     let room: RoomSummary
-    let inList: Bool
+    /// Set where a menu asks for it (the row in the list); else a button of its own does.
+    var asked: Binding<Bool>?
     @Environment(Account.self) private var account
-    @State private var asking = false
+    @State private var own = false
     @State private var reason = ""
     @State private var problem: String?
 
     private var name: String { room.name.isEmpty ? t("Unnamed room") : room.name }
+    private var asking: Binding<Bool> { asked ?? $own }
+
+    /// Whether the row's menu has it: not once the room was reported, nor while locked.
+    static func offered(_ room: RoomSummary, in session: Session) -> Bool {
+        if case .locked = session.account { return false }
+        return !ParentalControl.shared.locked && session.watch(room.id).invitationReport == nil
+    }
 
     private func allowed(_ watch: RoomWatch) -> Bool {
         guard case let .signedIn(current) = account.stage, current === session,
@@ -28,18 +36,23 @@ struct DeclineAndReport: View {
         if watch.invitationReport == .unconfirmed {
             ErrorText(t("The room was reported. The invitation may still be open."), id: "invitation-report-unconfirmed")
         } else {
-            Button(role: .destructive) {
-                problem = nil
-                reason = ""
-                asking = true
-            } label: {
-                DangerWords(t("Decline and report")).frame(minHeight: Touch.least)
+            Group {
+                if asked == nil {
+                    Button(role: .destructive) { own = true } label: {
+                        DangerWords(t("Decline and report")).frame(minHeight: Touch.least)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("invitation-decline-report")
+                    .disabled(!ready)
+                } else {
+                    // (What the question hangs on: a view of its own, though nothing is drawn.)
+                    Color.clear.frame(height: 0).padding(.top, -Space.s).accessibilityHidden(true)
+                }
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(inList ? t("Decline and report: {name}", ["name": name]) : t("Decline and report"))
-            .accessibilityIdentifier(inList ? "decline-report \(room.name)" : "invitation-decline-report")
-            .disabled(!ready)
-            .alert(t("Decline and report {name}?", ["name": name]), isPresented: $asking) {
+            .onChange(of: asking.wrappedValue) { _, now in
+                if now { problem = nil; reason = "" }
+            }
+            .alert(t("Decline and report {name}?", ["name": name]), isPresented: asking) {
                 TextField(t("Reason (optional)"), text: $reason)
                 Button(t("Decline and report"), role: .destructive) {
                     submit(watch)
@@ -49,7 +62,7 @@ struct DeclineAndReport: View {
                 Text(t("It is reported to those who run your server. Nobody in it is told."))
             }
             .onChange(of: ready) { _, now in
-                if !now { asking = false; reason = ""; problem = nil }
+                if !now { asking.wrappedValue = false; reason = ""; problem = nil }
             }
             if let problem { ErrorText(problem, id: "invitation-report-problem") }
         }
@@ -121,7 +134,7 @@ struct InvitationView: View {
         ScrollView {
             VStack(spacing: Space.m) {
                 // (Its picture only where the account lets invitations show one: PictureRules.swift.)
-                Avatar(session: session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl), size: 72)
+                Avatar(session: session, id: room.pictureId, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl), size: 72)
                     .accessibilityHidden(true)
                 Text(name)
                     .font(.titleLarge)
@@ -234,7 +247,7 @@ struct InvitationView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("invitation-decline-ignore")
             }
-            DeclineAndReport(session: session, room: room, inList: false)
+            DeclineAndReport(session: session, room: room)
                 .id([room.id, room.inviter?.userId ?? ""])
         }
         .disabled(busy != nil || session.watch(room.id).decliningWithReport)

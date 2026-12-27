@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -93,7 +94,7 @@ class DirectShareTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun messages() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { (it.body as? EventBody.Text)?.text }
         try {
             val secret = "Only the potters know"
@@ -172,8 +173,7 @@ class DirectShareTest : AppTest() {
             old = shortcuts.single().id
         }
 
-        app.onNodeWithTag("me").performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.NOTIFICATIONS)
         waitFor("what notifications show", hasTestTag("notification-shows"))
         app.onNodeWithTag("notification-shows-names").performScrollTo().performClick()
         waitUntil("only names") { notifier.shows() == NotificationShows.NAMES }
@@ -184,8 +184,7 @@ class DirectShareTest : AppTest() {
         AppLock.set(context, "1234")
         gone("with an app lock") { AppLock.clear(context) }
 
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signInAnotherDevice("ben$run", "ben-secret-1")
@@ -229,7 +228,7 @@ class DirectShareTest : AppTest() {
         app.onNodeWithTag("parental-code").performTextReplacement("24680")
         closeSoftKeyboard()
         app.onNodeWithTag("parental-open").performClick()
-        accountTab("settings")
+        openSettings()
         waitUntil("open for the parent") { !client.parental().locked }
         assertTrue("none then either", shortcuts.isEmpty())
 

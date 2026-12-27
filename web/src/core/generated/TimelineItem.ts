@@ -53,7 +53,7 @@ forwarded_from: ForwardedFrom | null,
  */
 thread: ThreadSummary | null, 
 /**
- * Whether the user may change the text (or caption) of this message.
+ * Whether the user may change the text, caption or poll.
  */
 editable: boolean, 
 /**
@@ -73,10 +73,20 @@ read_by: Array<Reader>,
  */
 highlighted: boolean, 
 /**
+ * Whether the message is for everyone in the room (`room` in its `m.mentions`): then
+ * the "@room" in it is a mention, as a person's name is, and else only words.
+ */
+names_room: boolean, 
+/**
  * The animation the message asks for, if any: played over the conversation when
  * it arrives while that is open, or is sent from there.
  */
 effect: Effect | null, 
+/**
+ * Until when that animation may begin, by this device's clock (`clock.rs`): a message
+ * that is seen later than this is not new, and plays none.
+ */
+effect_until: number | null, 
 /**
  * Whether the message is nothing but emoji, one or many: shown larger than words
  * are, as Element shows such a message.
@@ -112,4 +122,17 @@ words: string | null,
  * then, not from its `text`, which says what is hidden too. `None` for a message that
  * hides nothing.
  */
-links: Array<MessageLink> | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+links: Array<MessageLink> | null, 
+/**
+ * What goes into the box to correct it, where that is not its `text`: with the marks
+ * for what is underlined, which the plain text goes without (`underline.rs`). And of
+ * any message that hides something (`links` is there), by whomever, what makes the same
+ * message, `||` around what is hidden: that is what is copied of it, as its plain text
+ * lacks what it hides, or has it with nothing that says so (`spoilers.rs`).
+ */
+typed: string | null, 
+/**
+ * A change of the room that says little by itself (`folds`): where three or more of
+ * them follow each other, an app shows them as one line that opens.
+ */
+folds: boolean, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

@@ -10,7 +10,10 @@ import androidx.compose.ui.test.hasTestTag
 import android.os.ParcelFileDescriptor
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -46,6 +49,7 @@ import java.net.URL
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -73,6 +77,16 @@ abstract class AppTest {
     protected open val lab = InstrumentationRegistry.getArguments().getString("smaltinoLab") ?: "http://localhost:38008"
     protected val account get() = (instrumentation.targetContext.applicationContext as SmaltinoApplication).account
 
+    /** Opens the lines that stand for several changes of the room, until [line], one of those, is there. */
+    protected fun revealRoomChange(line: SemanticsMatcher) {
+        val folded = hasTestTag("room-changes") and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+        waitUntil("the change, or the line it is in") {
+            if (app.onAllNodes(line).fetchSemanticsNodes().isNotEmpty()) return@waitUntil true
+            if (app.onAllNodes(folded).fetchSemanticsNodes().isNotEmpty()) app.onAllNodes(folded).onFirst().performClick()
+            false
+        }
+    }
+
     protected fun toggleConversationFilter(label: String) {
         val filter = hasText(t(label)) and hasAnyAncestor(hasTestTag("conversation-filter"))
         val chip = app.onNode(filter).performScrollTo()
@@ -94,6 +108,7 @@ abstract class AppTest {
     /** With `-e smaltinoShots 1`, pictures of the screen are kept along the way: see [shot]. */
     private val shots = InstrumentationRegistry.getArguments().getString("smaltinoShots") != null
     private val peers = mutableListOf<Client>()
+    private val held = mutableListOf<Any>()
     private var again: ActivityScenario<MainActivity>? = null
 
     /**
@@ -150,9 +165,9 @@ abstract class AppTest {
     /** Whether a finding is one of those left out of account: see [looking]. */
     private fun passedOver(check: String, item: ViewHierarchyElement): Boolean = passedOverHere(check, item) || when (check) {
         "TouchTargetSizeCheck" -> generateSequence(item) { it.parentView }.any { it.testTag?.toString() == "messages" } ||
-            // The account's tabs are Material's, 48dp high and never scrolled; content scrolled
-            // under them keeps its full bounds to the checks, which then count a tab as covered
-            // where it lies over that content (seen 19 November: a chip under "Security").
+            // Tabs are Material's, 48dp high and never scrolled; content scrolled under them keeps
+            // its full bounds to the checks, which then count a tab as covered where it lies over
+            // that content (seen 19 November: a chip under a tab).
             item.testTag?.toString().orEmpty().startsWith("tab-") ||
             // The handle of a sheet is Material's own, 32dp wide; the whole sheet takes the swipe.
             item.contentDescription?.toString() == "Drag handle" || words(item) == "Drag handle"
@@ -205,22 +220,11 @@ abstract class AppTest {
         instrumentation.targetContext.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE).edit().remove("tab").remove("size").commit()
     }
 
-    /**
-     * The attach panel asks Android for the device's photos the first time it opens
-     * (AttachPanel.kt): Android's question over the app, which only AttachPanelTest answers.
-     * Said to be asked already, the panel offers the tile that asks instead, and the tests
-     * that go through it to its buttons meet no question.
-     */
+    /** The sections of the list folded as they come (the invitations open, by the core's word), whatever a test before left. */
     @Before
-    fun photosAskedBefore() {
-        instrumentation.targetContext.getSharedPreferences("photos", android.content.Context.MODE_PRIVATE).edit().putBoolean("asked", true).commit()
-    }
-
-    /** Most scenarios open invitations as setup. They start with that section explicitly unfolded. */
-    @Before
-    fun unfoldedInvites() {
+    fun sectionsAsTheyCome() {
         instrumentation.targetContext.getSharedPreferences("smaltino", android.content.Context.MODE_PRIVATE)
-            .edit().putStringSet("rooms-folded", setOf("Low priority")).commit()
+            .edit().remove("rooms-folded").commit()
     }
 
     /** How the sign-in form is known to be there; by its words in the app's language, unless a test says otherwise. */
@@ -229,7 +233,16 @@ abstract class AppTest {
     @After
     fun peersGone() {
         for (peer in peers) runBlocking { runCatching { peer.logout() } }
+        held.clear()
     }
+
+    /**
+     * Holds on to a timeline or whatever else tells a listener something, until the test is over.
+     * On the build that is not for debugging, an object whose name is not used again may go at
+     * once, though the test still waits for what it tells: nothing more came then
+     * (PersonMenuTest, on the small build, 2026-12-26).
+     */
+    protected fun <T : Any> T.kept(): T = also { held += it }
 
     @After
     fun windowGone() {
@@ -242,12 +255,22 @@ abstract class AppTest {
      * with it the account; what the app shows it has to know from what it kept on disk.
      */
     protected fun startAgain() {
+        closeScreen()
+        again = ActivityScenario.launch(MainActivity::class.java)
+        closed = false
+    }
+
+    /** Whether the app's window was closed, for [startAgain] to open a new one. */
+    private var closed = false
+
+    private fun closeScreen() {
+        if (closed) return
         // What the last touch or word set going goes on first, as it does within a frame outside
         // the tests: the rule's second version does it only when it is waited for, and what was
         // typed right before was lost with the screen, not kept as a draft.
         app.waitForIdle()
         (again ?: app.activityRule.scenario).close()
-        again = ActivityScenario.launch(MainActivity::class.java)
+        closed = true
     }
 
     /** A device of `name`, signed in and syncing, that is the core alone: no screen. */
@@ -301,8 +324,30 @@ abstract class AppTest {
      */
     protected fun back() {
         app.waitForIdle()
+        topWindowHasFocus()
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         app.waitForIdle()
+    }
+
+    /**
+     * Waits until the topmost of the app's windows that takes keys has them, [most]
+     * milliseconds at most (none of them has where the system stands over the app). A sheet or
+     * a dialog is a window of its own, made anew with other colours: it is there for Compose
+     * before it is drawn, and a key pressed then goes to no window at all.
+     */
+    private fun topWindowHasFocus(most: Long = 5_000) {
+        val until = SystemClock.uptimeMillis() + most
+        while (SystemClock.uptimeMillis() < until) {
+            var has = false
+            instrumentation.runOnMainSync {
+                val top = WindowInspector.getGlobalWindowViews().lastOrNull {
+                    ((it.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0) and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0
+                }
+                has = top == null || top.hasWindowFocus()
+            }
+            if (has) return
+            Thread.sleep(50)
+        }
     }
 
     /**
@@ -315,6 +360,14 @@ abstract class AppTest {
         val bounds = app.onAllNodes(matcher).onFirst().fetchSemanticsNode().boundsInWindow
         val wide = instrumentation.targetContext.resources.displayMetrics.widthPixels
         assertTrue("$what from ${bounds.left} to ${bounds.right} of $wide: not in a sheet", bounds.left < 2f && bounds.right > wide - 2f)
+    }
+
+    /** That what [matcher] finds (a page in a window of its own) lies over the whole screen, the system's bars too. */
+    protected fun overTheWholeScreen(what: String, matcher: SemanticsMatcher) {
+        app.waitForIdle()
+        val at = app.onNode(matcher).fetchSemanticsNode()
+        val screen = instrumentation.targetContext.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        assertTrue("$what is ${at.size}, on a screen of $screen", at.size.width == screen.width() && at.size.height == screen.height())
     }
 
     /** Waits for something that is not on the screen, such as what the second party sees. */
@@ -387,24 +440,17 @@ abstract class AppTest {
     }
 
     /**
-     * Touches "Sign out" on the account's profile, which is open. Where signing out would cost
-     * encrypted messages that is asked first, and answered with signing out all the same.
+     * Touches "Sign out" at the foot of the settings' list, which it opens. It is always asked
+     * first, and answered with signing out, also where that costs encrypted messages.
      */
     protected fun signOutHere() {
+        openSettings()
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
         val answer = hasTestTag("sign-out-anyway") or hasTestTag("sign-out-confirm")
-        // The question comes, or signing out goes ahead without it (the button says so, or
-        // the account's screen is gone already).
-        waitUntil("the question, or signing out") {
-            app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out") and hasText(t("Signing out…")))
-                    .fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out")).fetchSemanticsNodes().isEmpty()
-        }
-        if (app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty()) app.onNode(answer).performClick()
+        waitFor("the question", answer)
+        app.onNode(answer).performClick()
     }
 
-    /** Goes to one of the tabs of the account's screen: profile, settings, security or devices. */
     /**
      * To the emoji of a verification that both sides have agreed to: on a device with a camera
      * (the emulator has one) they are a step away from the code that the other one shows.
@@ -419,9 +465,43 @@ abstract class AppTest {
         waitFor("the emoji", hasTestTag("emoji"))
     }
 
-    protected fun accountTab(name: String) {
-        waitFor("the tab $name of the account", hasTestTag("tab-$name"))
-        app.onNodeWithTag("tab-$name").performClick()
+    /** Whether something is there that `matcher` finds. */
+    private fun there(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
+
+    /**
+     * Opens the settings (SettingsList.kt), at the subject `page` where one is given, else at their
+     * list: from the rooms by one's own picture over them, from another page of the settings by
+     * the list again, as a finger would.
+     */
+    protected fun openSettings(page: SettingsPage? = null) {
+        val list = hasTestTag("settings-list")
+        val title = hasTestTag("settings-title")
+        // (From a page they were opened at straight away, back is out of the settings: in again.)
+        repeat(3) {
+            app.waitForIdle()
+            waitUntil("the rooms, or the settings") { there(title) || there(hasTestTag("me")) }
+            when {
+                there(list) -> return@repeat
+                there(title) -> app.onNodeWithTag("settings-back").performClick()
+                else -> app.onNodeWithTag("me").performClick()
+            }
+        }
+        waitFor("the settings' list", list)
+        if (page == null) return
+        app.onNodeWithTag("settings-${page.key}").performScrollTo().performClick()
+        waitFor("the settings' page ${page.key}", hasTestTag("settings-page-${page.key}"))
+        // (The list has slid away: what is found next is on the page.)
+        app.waitForIdle()
+    }
+
+    /** Out of the settings, from whichever page of them: back, and back again from their list. */
+    protected fun leaveSettings() {
+        repeat(3) {
+            app.waitForIdle()
+            if (!there(hasTestTag("settings-title"))) return
+            app.onNodeWithTag("settings-back").performClick()
+        }
+        waitUntil("the settings left") { !there(hasTestTag("settings-title")) }
     }
 
     /**
@@ -451,38 +531,62 @@ abstract class AppTest {
      * out counts as one.
      */
     protected fun send() {
-        repeat(3) {
-            app.onNodeWithContentDescription(t("Send")).performClick()
+        fun sent() = app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isEmpty()
+        repeat(3) { times ->
+            try {
+                app.onNodeWithContentDescription(t("Send")).performClick()
+            } catch (e: AssertionError) {
+                // (Pressed again just as the first press had it sent after all, on a slow device.)
+                if (times > 0 && sent()) return
+                throw e
+            }
             app.waitForIdle()
             Thread.sleep(1500)
-            if (app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isEmpty()) return
+            if (sent()) return
         }
     }
 
     protected fun shot(name: String) {
         if (!shots) return
         app.waitForIdle()
+        topWindowHasFocus(2_000)
         shotNow(name)
     }
 
     /** As [shot], in light, dark and black (NAME-light and so on); then as the device has it again. */
     protected fun themedShots(name: String) {
         if (!shots) return
+        // (The app's own context: after [startAgain] the rule's activity is gone.)
+        val context = instrumentation.targetContext
         try {
             for (brightness in listOf(Brightness.LIGHT, Brightness.DARK, Brightness.BLACK)) {
-                app.runOnUiThread { Appearance.choose(app.activity, brightness) }
+                app.runOnUiThread { Appearance.choose(context, brightness) }
                 shot("$name-${brightness.id}")
             }
         } finally {
-            app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
+            app.runOnUiThread { Appearance.choose(context, Brightness.SYSTEM) }
         }
     }
 
     /**
      * Sets the device's font scale (2 is Android 14's largest): for the app as it starts again
-     * ([startAgain]). A test that sets it puts it back to 1 after itself.
+     * ([startAgain]). A test that sets it puts it back after itself ([usualFontScale]).
+     *
+     * The app's window is closed before it: Android makes an open one anew for another size of
+     * text, and the rule, waiting for the app in the middle of that, now and then waited for good
+     * (nothing went on in the app: twice on 26 December 2026).
      */
     protected fun fontScale(scale: Float) {
+        closeScreen()
+        setFontScale(scale)
+        val until = SystemClock.uptimeMillis() + 5_000
+        while (instrumentation.targetContext.resources.configuration.fontScale != scale && SystemClock.uptimeMillis() < until) Thread.sleep(50)
+    }
+
+    /** The size of text the device came with, at the end of a test that set another. */
+    protected fun usualFontScale() = setFontScale(1f)
+
+    private fun setFontScale(scale: Float) {
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("settings put system font_scale $scale"))
             .use { it.readBytes() }
     }
@@ -558,7 +662,7 @@ abstract class AppTest {
                 }
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 
@@ -676,6 +780,12 @@ abstract class AppTest {
         }
         return userId
     }
+
+    /** A 32 × 24 GIF alternating solid red and blue every 200 ms, forever. */
+    protected fun turningGif() = Base64.decode(
+        "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAIAAYAAAILwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJjQEBACH5BAEUAAEALAAAAAAgABgAgR48yAAAAAAAAAAAAAgvAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmNAQEAOw==",
+        Base64.DEFAULT,
+    )
 
     /** Sends `body` to `path` on the lab server, over a plain socket, and returns the answer's body. */
     protected fun post(path: String, body: Any): String = send("POST", path, body, null)

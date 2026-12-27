@@ -54,12 +54,17 @@ final class Push {
     private static func toldKey(_ userId: String) -> String { "pushToken:\(userId)" }
     /// The token the homeserver of `userId` was told of.
     private static func told(_ userId: String) -> String? { UserDefaults.standard.string(forKey: toldKey(userId)) }
-    /// Where the tag the pusher of each account was made with is kept.
+    /// Where it is kept what the pusher of each account was made with (`mark`).
     private static func taggedKey(_ userId: String) -> String { "pushTagged:\(userId)" }
-    /// Whether the pusher at the homeserver of `userId` carries the account's tag: not
-    /// one made by a build from before there were tags.
+    /// What the pusher of `userId` is to say beside the token: the account's tag, and whether
+    /// it is one of several here.
+    private static func mark(_ userId: String, several: Bool) -> String {
+        AccountsHere.tag(of: userId) + (several ? "+" : "")
+    }
+    /// Whether the pusher at the homeserver of `userId` says that as it is now: not one made
+    /// by a build from before there were tags, nor before an account came or went.
     private static func tagged(_ userId: String) -> Bool {
-        UserDefaults.standard.string(forKey: taggedKey(userId)) == AccountsHere.tag(of: userId)
+        UserDefaults.standard.string(forKey: taggedKey(userId)) == mark(userId, several: AccountsHere.several)
     }
 
     /// What the user decided about notifications; nil until they did.
@@ -250,8 +255,8 @@ final class Push {
 
     /// Apple gave the device's token: the homeserver of the account on screen is told how to
     /// wake it (at every start: it may have forgotten), and that of every other account
-    /// whose homeserver was told of no token yet, or of another, or of none with the
-    /// account's tag.
+    /// whose homeserver was told of no token yet, or of another, or not yet of the account's
+    /// tag or of whether it is alone here.
     func registered(_ token: String) {
         self.token = token
         guard let session else { return }
@@ -267,16 +272,18 @@ final class Push {
 
     /// Tells the homeserver of `userId` how to wake this device: with `token`, in place of
     /// the one it was told of before, and with the account's tag, for the extension to know
-    /// whose a push is.
+    /// whose a push is; and with whether other accounts are here, whose notifications iOS
+    /// would else take away with this one's (crates/smaltino-push).
     private func tell(_ client: Client, of userId: String, _ token: String) async {
         let before = Self.told(userId)
-        let tag = AccountsHere.tag(of: userId)
+        let several = AccountsHere.several
         do {
             if let before, before != token { try? await client.removePusher(appId: Self.appId, pushkey: before) }
             try await client.setPusher(gateway: Self.gateway, appId: Self.appId, pushkey: token,
-                                       deviceName: Account.deviceName, language: Language.current, account: tag)
+                                       deviceName: Account.deviceName, language: Language.current,
+                                       account: AccountsHere.tag(of: userId), amongSeveral: several)
             UserDefaults.standard.set(token, forKey: Self.toldKey(userId))
-            UserDefaults.standard.set(tag, forKey: Self.taggedKey(userId))
+            UserDefaults.standard.set(Self.mark(userId, several: several), forKey: Self.taggedKey(userId))
             if session?.userId == userId { told = token }
         } catch {
             // Tried again at the next start.
@@ -328,13 +335,21 @@ final class Push {
         CallNotifications.seen(roomId)
     }
 
+    /// The app is back on screen, with the conversations that were there when it left: what was
+    /// announced of them meanwhile is seen, as when they are opened (on Android and the web too).
+    func seenAgain() {
+        for conversation in shown.values { seen(conversation.roomId) }
+    }
+
     /// Nothing waits in these rooms of `userId` any more: what was announced of messages and
     /// invitations there, by `then` at the latest, goes. Not a call, which says itself what
-    /// becomes of it (CallNotifications.swift), nor that an answer was not sent.
-    func done(with rooms: Set<String>, of userId: String, before then: Date? = nil) {
-        guard !rooms.isEmpty else { return }
+    /// becomes of it (CallNotifications.swift), nor that an answer was not sent. (The task it
+    /// goes in, for who has to wait for that.)
+    @discardableResult
+    func done(with rooms: Set<String>, of userId: String, before then: Date? = nil) -> Task<Void, Never>? {
+        guard !rooms.isEmpty else { return nil }
         let center = UNUserNotificationCenter.current()
-        Task {
+        return Task {
             let done = await center.deliveredNotifications().filter { shown in
                 let content = shown.request.content
                 let told = content.userInfo
@@ -346,6 +361,21 @@ final class Push {
             }.map(\.request.identifier)
             if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
         }
+    }
+
+    /// Something was read on another device, by the account whose tag here is `tag` (else the
+    /// one awake): its homeserver said so with a push that names no event, only how much is
+    /// still unread (`news`), of that account alone; what was said of the messages read goes,
+    /// as at once on Android. Says whether the account could be woken for it.
+    func readElsewhere(tag: String?, news: Int?) async -> Bool {
+        let userId = tag.flatMap(AccountsHere.account(tagged:))
+        // (Of an account that has left this device.)
+        if tag != nil, userId == nil { return false }
+        if let userId, let news { count(news, of: userId) }
+        return await Background.shared.awake("read elsewhere", in: nil, as: userId) { session in
+            await session.readElsewhere()
+            return true
+        } ?? false
     }
 
     /// The conversation `roomId` of `userId` is on screen, in the view that `view` marks.
@@ -365,10 +395,20 @@ final class Push {
         shown.values.contains { $0.roomId == roomId && (userId == nil || $0.userId == userId) }
     }
 
-    /// How many conversations have something new, for the number on the app's icon.
-    func count(_ unread: Int) {
+    /// How many conversations of `userId` have something new: for the number on the app's icon,
+    /// with those of the other accounts here.
+    func count(_ news: Int, of userId: String) {
+        let everyones = AccountsHere.onIcon(news, of: userId)
         guard wanted == true else { return }
-        UNUserNotificationCenter.current().setBadgeCount(unread)
+        UNUserNotificationCenter.current().setBadgeCount(everyones)
+    }
+
+    /// An account has left this device: what is new there no longer counts on the icon, and
+    /// one that stays behind alone says so to its homeserver.
+    func countWithout() {
+        if let token { registered(token) }
+        guard wanted == true else { return }
+        UNUserNotificationCenter.current().setBadgeCount(AccountsHere.onIcon())
     }
 
     #if DEBUG
@@ -558,6 +598,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         // Tried again at the next start.
         NSLog("smaltino: Apple gave no token: \(error.localizedDescription)")
+    }
+
+    /// iOS woke or started the app out of sight for a push that names no event: something was
+    /// read on another device (`Push.readElsewhere`). On screen the app hears of that itself.
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard userInfo["event_id"] == nil, application.applicationState == .background else { return .noData }
+        // (Beside `aps` where there are several accounts here: iOS is not to go by it then.)
+        let news = userInfo["unread"] as? Int ?? (userInfo["aps"] as? [String: Any])?["badge"] as? Int
+        return await Push.shared.readElsewhere(tag: userInfo["account"] as? String, news: news) ? .newData : .failed
     }
 
     /// While the app is on screen, a message or an invitation for another room than the

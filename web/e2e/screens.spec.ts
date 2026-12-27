@@ -7,7 +7,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { THEMES } from "../src/themes";
-import { apiToken, createEncryptedRoom, LAB, register, roomInfo, runId, setAccountData, setRoomAddress, startNew } from "./lab";
+import { SETTINGS_PAGES } from "../src/settingsPlace";
+import { apiToken, createEncryptedRoom, LAB, openSettings, register, roomInfo, runId, setAccountData, setRoomAddress, startNew } from "./lab";
 
 test.skip(!process.env.SHOTS && !process.env.A11Y, "set SHOTS=1 to render screenshots, A11Y=1 to look the screens over");
 
@@ -83,13 +84,10 @@ function watched(page: Page, walk: Walk): Page {
  */
 async function twiceTheText(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const put = () => {
-      const twice = document.createElement("style");
-      twice.textContent = ":root { font-size: 200% !important; }";
-      document.head.append(twice);
-    };
-    if (document.head) put();
-    else document.addEventListener("DOMContentLoaded", put, { once: true });
+    // (Not an element: a published page's policy lets none in that it did not come with.)
+    const twice = new CSSStyleSheet();
+    twice.replaceSync(":root { font-size: 200% !important; }");
+    document.adoptedStyleSheets.push(twice);
   });
 }
 
@@ -100,23 +98,25 @@ async function twiceTheText(page: Page): Promise<void> {
 const CUT_ON_PURPOSE = [
   // A preview of what was said keeps three lines: a room's last message, a thread in the room's
   // threads and under its message, the message a reply quotes (in the message, and over the box
-  // while the answer is written), a pinned message.
+  // while the answer is written), a pinned message, in the list and in the bar over the conversation.
   ".list-row.preview .list-row-supporting",
   ".thread-under .muted",
   ".quote-text",
-  ".pinned-message > span",
+  ".pinned-words",
+  ".pin-preview-text",
   ".drafting-words span",
   // Link previews and a room's topic in its preview keep the limits they have.
   ".link-card-words strong",
   ".link-card-about",
   ".room-seen-topic",
   // The titles of the bars keep their line: a side panel's, the account's name in the list's, the
-  // room's name over a picture looked at, and the room's name in the bar over its conversation,
+  // name over a picture looked at of who sent it, and the room's name in the bar over its conversation,
   // which is one row there (the owner's choice, 2026-12-11).
   ".side-head h3",
   "button.me",
   ".me-name",
   ".viewer-back span",
+  ".viewer-from strong",
   ".room > header h2",
   ".room > header .title-button",
 ].join(", ");
@@ -157,6 +157,7 @@ const WAITING: string[] = [];
  *   ellipsis (told of as words cut short).
  * - Words cut short, with an ellipsis or without, or lines held to a number of them (a clamp),
  *   where wrapped they would be whole: but for what is cut short on purpose (`onPurpose`).
+ * - A row's words that lie under what stands at the row's end, or right up against it.
  *
  * What is in `waiting` is passed over.
  */
@@ -302,12 +303,47 @@ function largeTextFaults({ onPurpose, waiting }: { onPurpose: string; waiting: s
       }
     }
   }
+
+  // Pictures of people and rooms are round, however little room the words beside them leave.
+  for (const picture of document.body.querySelectorAll<HTMLElement>(".avatar")) {
+    if (!looked(picture) || !shown(picture)) continue;
+    if (Math.abs(picture.offsetWidth - picture.offsetHeight) > 1) faults.push(`${named(picture)} ${picture.offsetWidth} by ${picture.offsetHeight}, not round`);
+  }
+
+  // Words on more than one line stand clear of each other.
+  for (const words of document.body.querySelectorAll<HTMLElement>("h1, h2, h3, h4, p, label, button")) {
+    if (!looked(words) || !shown(words) || !words.textContent?.trim()) continue;
+    const { fontSize, lineHeight } = getComputedStyle(words);
+    const line = parseFloat(lineHeight), letters = parseFloat(fontSize);
+    if (line < letters * 1.1 && words.clientHeight > line * 1.8 && words.children.length === 0) faults.push(`${named(words)} "${said(words)}": lines of ${line} px for letters of ${letters}`);
+  }
+
+  // A row's words beside what stands at its end, not under it.
+  for (const row of document.body.querySelectorAll(".list-row")) {
+    const at = row.querySelector(":scope > :is(.list-row-chevron, .list-row-control, .list-row-switch, .list-row-meta)");
+    if (!at || !looked(row) || !shown(at)) continue;
+    const end = at.getBoundingClientRect();
+    if (end.width < 2) continue;
+    for (const words of row.querySelectorAll(":is(.list-row-headline, .list-row-supporting)")) {
+      if (at.contains(words) || !shown(words)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const under = [...range.getClientRects()].find(
+        (line) => line.width > 0 && line.bottom > end.top + 1 && line.top < end.bottom - 1 && line.right > end.left + 1 && line.left < end.right - 1,
+      );
+      // (Touching it is one with it to the eye: 4 px at least.)
+      const near = [...range.getClientRects()].find(
+        (line) => line.width > 0 && line.bottom > end.top + 1 && line.top < end.bottom - 1 && line.left < end.left && line.right > end.left - 4,
+      );
+      if (under ?? near) faults.push(`${named(words)} "${said(words)}" ${under ? "under" : "against"} the ${named(at)} at its row's end`);
+    }
+  }
   return faults;
 }
 
 test("screenshots", async ({ browser }) => {
-  // Looking each screen over takes its time.
-  if (process.env.A11Y) test.setTimeout(300_000);
+  // Looking each screen over takes its time, a page for each subject of the settings among them.
+  if (process.env.A11Y) test.setTimeout(480_000);
   await screens(browser, false);
 });
 
@@ -316,7 +352,7 @@ test("screenshots", async ({ browser }) => {
 // (styles.css, `container: window`), so that at twice the text a window of 1200 is laid out as
 // one of 600 is at the usual size, one pane at a time, as a device's is.)
 test("screenshots at 200 % text", async ({ browser }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(480_000);
   await screens(browser, true);
 });
 
@@ -388,10 +424,10 @@ async function screens(browser: Browser, large: boolean) {
   await a.screenshot({ path: `${SHOTS}/login.png` });
   await signIn(a, ada.name, ada.password);
   await signIn(g, grace.name, grace.password);
+  if (large) await expect(g.locator("html")).toHaveAttribute("data-large-text", "");
 
   // Ada gives herself a name and a picture.
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Profile" }).click();
+  await openSettings(a, "account");
   await a.getByRole("button", { name: "Change name" }).click();
   await a.getByRole("dialog", { name: "Your name" }).getByLabel("Name", { exact: true }).fill("Ada Mosaic");
   await a.getByRole("dialog", { name: "Your name" }).getByRole("button", { name: "Save" }).click();
@@ -399,12 +435,11 @@ async function screens(browser: Browser, large: boolean) {
   await a.locator(".profile img.avatar").waitFor();
   await a.screenshot({ path: `${SHOTS}/account.png` });
   // The settings: this browser's, and what is heard of across the account.
-  await a.getByRole("tab", { name: "Settings" }).click();
+  await openSettings(a, "notifications");
   await a.getByRole("radiogroup", { name: "Groups" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/settings.png`, fullPage: true });
   await a.getByRole("button", { name: "Close" }).click();
 
-  await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.screenshot({ path: `${SHOTS}/invite-phone-dark.png` });
   await g.getByRole("button", { name: "Accept", exact: true }).click();
@@ -659,28 +694,30 @@ async function screens(browser: Browser, large: boolean) {
     expect(box.room, `room for "Message…" (${box.asked} px) on one line`).toBeGreaterThanOrEqual(box.asked);
     await g.screenshot({ path: `${SHOTS}/large-text-room-phone-dark.png` });
     await g.getByRole("button", { name: "Back to rooms" }).click();
-    // The account's settings: their segmented choices are chips there, one for each, the chosen
+    // The settings: their segmented choices are chips there, one for each, the chosen
     // one ticked, going whole to the next line; a switch or a button at a row's end that would
     // break the longest of its words stands under them (the switch of "Effects" left them a
     // letter or two to a line, and the appearance's four reached past the dialog's edge). Nothing
-    // reaches past the dialog's edge but in what scrolls sideways (its tabs), no word is broken
+    // reaches past the dialog's edge, no word is broken
     // that would fit between where its words begin and the dialog's edge, nothing is cut short
     // (`largeTextFaults`), and a chip is chosen as a segment was.
-    await g.getByTitle("Account", { exact: true }).click();
-    await g.getByRole("tab", { name: "Settings" }).click();
-    const account = g.getByRole("dialog");
-    await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
-    const appearance = account.getByRole("radiogroup", { name: "Appearance" });
-    await appearance.waitFor();
     // (As each screen of the walk at that size is measured; the dialog's title too.)
-    const laidOut = await g.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: ":not(*)" });
-    expect(laidOut, "no word broken that fits, nothing past the dialog's edge, nothing cut short").toEqual([]);
+    const account = await openSettings(g);
+    const laidOut = async (what: string) => {
+      await expect(account.locator(".loading, .loading-rows")).toHaveCount(0);
+      const faults = await g.evaluate(largeTextFaults, { onPurpose: CUT_ON_PURPOSE, waiting: ":not(*)" });
+      expect(faults, `${what}: no word broken that fits, nothing past the dialog's edge, nothing cut short`).toEqual([]);
+    };
+    await laidOut("the list of the settings");
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-list-phone-dark.png` });
+    for (const subject of SETTINGS_PAGES) {
+      await openSettings(g, subject);
+      await laidOut(`the settings, ${subject}`);
+    }
+    await openSettings(g, "appearance");
+    const appearance = account.getByRole("radiogroup", { name: "Appearance" });
     const chips = await appearance.getByRole("radio").all();
     expect(new Set(await Promise.all(chips.map(async (one) => Math.round((await one.boundingBox())!.y)))).size, "the appearance's chips on more lines than one").toBeGreaterThan(1);
-    const effects = account.getByRole("switch", { name: "Effects", exact: true });
-    const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
-    expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
-    expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
     await g.screenshot({ path: `${SHOTS}/large-text-settings-phone-dark.png` });
     // A chip chosen, ticked, alone; and the one before chosen again.
     const dark = appearance.getByRole("radio", { name: "Dark" });
@@ -691,10 +728,15 @@ async function screens(browser: Browser, large: boolean) {
     await expect(system).toHaveAttribute("aria-checked", "false");
     await expect(dark.locator("svg.icon")).toBeVisible();
     await expect(appearance.locator("svg.icon")).toHaveCount(1);
-    await effects.scrollIntoViewIfNeeded();
-    await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
     await system.click();
     await expect(system).toHaveAttribute("aria-checked", "true");
+    await openSettings(g, "conversations");
+    const effects = account.getByRole("switch", { name: "Effects", exact: true });
+    const [words, turned] = await Promise.all([effects.locator(".list-row-text").boundingBox(), effects.locator(".list-row-switch").boundingBox()]);
+    expect(turned!.y, "the switch of Effects under its words").toBeGreaterThanOrEqual(words!.y + words!.height);
+    expect(Math.abs(turned!.x - words!.x), "the switch of Effects where its words begin").toBeLessThan(1);
+    await effects.scrollIntoViewIfNeeded();
+    await g.screenshot({ path: `${SHOTS}/large-text-settings-effects-phone-dark.png` });
     await account.getByRole("button", { name: "Close" }).click();
     await g.evaluate(() => document.documentElement.style.removeProperty("font-size"));
     await expect(html).not.toHaveAttribute("data-large-text");
@@ -851,7 +893,7 @@ async function screens(browser: Browser, large: boolean) {
     await about.getByRole("button", { name: "Close" }).click();
   });
 
-  // The keys there are, and a new space, on the desktop; the account's tabs on the phone.
+  // The keys there are, and a new space, on the desktop; the settings' pages on the phone.
   await Promise.all([
     (async () => {
       await a.keyboard.press("ControlOrMeta+/");
@@ -866,13 +908,13 @@ async function screens(browser: Browser, large: boolean) {
     })(),
     (async () => {
       await g.getByRole("button", { name: "Back to rooms" }).click();
-      await g.getByTitle("Account", { exact: true }).click();
-      for (const tab of ["Profile", "Settings", "Security", "Devices"]) {
-        await g.getByRole("tab", { name: tab }).click();
-        await expect(g.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-        // (Once what the tab fetches is there.)
+      await openSettings(g);
+      await g.screenshot({ path: `${SHOTS}/settings-phone-dark.png` });
+      for (const subject of SETTINGS_PAGES) {
+        await openSettings(g, subject);
+        // (Once what the page fetches is there.)
         await expect(g.getByRole("dialog").locator(".loading, .loading-rows")).toHaveCount(0);
-        await g.screenshot({ path: `${SHOTS}/account-${tab.toLowerCase()}-phone-dark.png` });
+        await g.screenshot({ path: `${SHOTS}/settings-${subject}-phone-dark.png` });
       }
       await g.getByRole("button", { name: "Close" }).click();
     })(),
@@ -886,8 +928,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByLabel("Recovery key").waitFor();
   await a.screenshot({ path: `${SHOTS}/security-key.png` });
   await a.getByRole("button", { name: "I have saved it" }).click();
-  await a.getByTitle("Account", { exact: true }).click();
-  await a.getByRole("tab", { name: "Security" }).click();
+  await openSettings(a, "security");
   // (Not while the device is still being checked, which is a status too.)
   await a.getByRole("dialog").getByRole("status").filter({ hasText: "This device is verified" }).waitFor();
   await a.screenshot({ path: `${SHOTS}/security-ok.png` });
@@ -926,8 +967,10 @@ async function screens(browser: Browser, large: boolean) {
   await a.getByText("verified each other").waitFor();
   await a.screenshot({ path: `${SHOTS}/verify-done.png` });
   await a.getByRole("button", { name: "Continue" }).click();
-  // The account's devices, both vouched for now, and the question before signing one out.
-  await a.getByRole("tab", { name: "Devices" }).click({ timeout: 15_000 });
+  // The account's devices, both vouched for now, and the question before signing one out. (The
+  // dialog, opened to answer the request, went with it.)
+  await a.getByRole("dialog").waitFor({ state: "detached" });
+  await openSettings(a, "devices");
   const vouched = a.getByRole("list", { name: "Verified devices" });
   await vouched.getByRole("listitem").first().waitFor({ timeout: 15_000 });
   await vouched.getByRole("checkbox", { name: "Select: Smaltino web" }).check();
@@ -999,7 +1042,6 @@ test("themes", async ({ browser }) => {
   const g = await (await browser.newContext({ reducedMotion: "reduce", viewport: { width: 390, height: 780 } })).newPage();
   await signIn(a, ada.name, ada.password);
   await signIn(g, grace.name, grace.password);
-  await g.getByTitle("Show Invites").click();
   await g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ }).click();
   await g.getByRole("button", { name: "Accept", exact: true }).click();
   await g.getByRole("textbox", { name: "Message" }).waitFor();

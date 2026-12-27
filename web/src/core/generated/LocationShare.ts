@@ -5,6 +5,7 @@
  */
 export type LocationShare = { room_id: string, 
 /**
- * When the share ends by itself, in milliseconds since the Unix epoch.
+ * When the share ends by itself, by this device's clock, also where that is wrong
+ * (`clock.rs`): milliseconds since the Unix epoch.
  */
 until: number, };

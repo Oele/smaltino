@@ -62,7 +62,7 @@ final class MediaOfferTests: RoomTest {
         inSight(more, "more choices")
         tap(more, until: choice, "the settings, at the choice")
         try await eventually("the choice in sight") { choice.isHittable }
-        XCTAssertTrue(app.navigationBars["Settings"].exists, "the settings")
+        XCTAssertTrue(app.navigationBars["Conversations"].exists, "the settings, at the page of conversations")
         XCTAssertTrue(choice.buttons["In private rooms"].isSelected, "as an account comes")
         closeAccount()
         XCTAssertTrue(offer.waitForExistence(timeout: 30), "still offered: nothing was chosen")
@@ -159,7 +159,7 @@ final class MediaOfferTests: RoomTest {
         _ = try await fay.lab.call("PUT", accountData(fay, Self.stable), ["media_previews": "private", "net.oele.test": "kept"],
                                    token: fay.token)
         back()
-        openSettings()
+        openSettings("conversations")
         reach(choice, "when pictures show")
         privateRooms.tap()
         try await Task.sleep(for: .seconds(2))

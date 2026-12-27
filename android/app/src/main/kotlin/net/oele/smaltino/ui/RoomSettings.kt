@@ -15,6 +15,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,11 +30,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.RoomSettingsListener
 import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.Levels
 import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.RoomSettings
+import net.oele.smaltino.onMain
 
 // The choices, in the order they are offered, each with the name the tests know it by (as
 // iOS's RoomSettingsPage.swift has them).
@@ -98,16 +101,20 @@ private fun <T> Rows(options: List<Triple<T, String, String>>, value: T, enabled
     }
 }
 
-/** A select of who may do a thing: everyone, moderators and admins, or admins only. */
+/**
+ * A select of who may do a thing: everyone, moderators and admins, or admins only. Without a
+ * [value] it stands for things whose roles differ: those are chosen one by one, as one for all
+ * of them would undo what was chosen there.
+ */
 @Composable
-private fun Level(label: String, value: Role, enabled: Boolean, tag: String, onChoose: (Role) -> Unit) = Select(
+private fun Level(label: String, value: Role?, enabled: Boolean, tag: String, onChoose: (Role) -> Unit) = Select<Role?>(
     label,
     value,
-    ROLES.map { (role, name) -> SelectOption(role, name, tag = "$tag-${role.name.lowercase()}") },
-    onChoose,
+    ROLES.map { (role, name) -> SelectOption<Role?>(role, name, tag = "$tag-${role.name.lowercase()}") },
+    { it?.let(onChoose) },
     Modifier.fillMaxWidth().testTag(tag),
-    enabled = enabled,
-    otherwise = t("A rule of another kind, set elsewhere"),
+    enabled = enabled && value != null,
+    otherwise = if (value == null) t("Different roles") else t("A rule of another kind, set elsewhere"),
 )
 
 /**
@@ -149,12 +156,32 @@ fun RoomSettingsPage(
         settings = now
         address = now.address.orEmpty()
     }
+    fun follow(now: RoomSettings) {
+        if (address == settings?.address.orEmpty()) address = now.address.orEmpty()
+        settings = now
+    }
     LaunchedEffect(client, roomId) {
         try {
             load()
         } catch (e: ClientException) {
             problem = e.message
         }
+    }
+    // And whatever the room says of them later: changed by someone else, or first known where the
+    // room was only just made. (An address being typed stays.)
+    DisposableEffect(client, roomId) {
+        val listening = try {
+            client.subscribeRoomSettings(
+                roomId,
+                object : RoomSettingsListener {
+                    override fun onUpdate(settings: RoomSettings) = onMain { follow(settings) }
+                },
+            )
+        } catch (_: ClientException) {
+            // (Said by the first look.)
+            null
+        }
+        onDispose { listening?.cancel() }
     }
     // One change at a time, and the settings are read again after each.
     fun change(chosen: RoomSettings? = null, what: suspend () -> Unit) {
@@ -178,7 +205,7 @@ fun RoomSettingsPage(
     }
     val now = asked ?: settings
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Space.l, vertical = Space.m),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).pageWide().padding(horizontal = Space.l, vertical = Space.m),
         verticalArrangement = Arrangement.spacedBy(Space.m),
     ) {
         problem?.let { ErrorText(it) }
@@ -332,6 +359,56 @@ private fun Levels(client: Client, roomId: String, now: RoomSettings, busy: Bool
     Level(t("Remove people"), levels.remove, may, "level-remove") { set(levels.copy(remove = it)) }
     Level(t("Ban people"), levels.ban, may, "level-ban") { set(levels.copy(ban = it)) }
     if (!isSpace) Level(t("Delete what others wrote"), levels.delete, may, "level-delete") { set(levels.copy(delete = it)) }
-    Level(t("Change name, topic and picture"), levels.describe, may, "level-describe") { set(levels.copy(describe = it)) }
+    Level(t("Change name, topic and picture"), levels.name.takeIf { it == levels.topic && it == levels.avatar }, may, "level-describe") {
+        set(levels.copy(name = it, topic = it, avatar = it))
+    }
     Level(t("Change these settings"), levels.settings, may, "level-settings") { set(levels.copy(settings = it)) }
+    // (Opened also by who may change nothing, to look.)
+    var advanced by remember { mutableStateOf(false) }
+    SectionHeader(
+        t("Advanced"),
+        Modifier.outset().testTag("levels-advanced"),
+        tone = HeaderTone.Primary,
+        expanded = advanced,
+        onFold = { advanced = !advanced },
+    )
+    if (advanced) {
+        Level(t("Change name"), levels.name, may, "level-name") { set(levels.copy(name = it)) }
+        Level(t("Change topic"), levels.topic, may, "level-topic") { set(levels.copy(topic = it)) }
+        Level(t("Change picture"), levels.avatar, may, "level-avatar") { set(levels.copy(avatar = it)) }
+    }
+    if (isSpace || !now.maySetLevels || LocalSuspended.current) return
+    var resetting by remember { mutableStateOf(false) }
+    ListRow(
+        t("Reset permissions"),
+        Modifier.outset().testTag("reset-levels"),
+        leading = Leading.Icon(Drawing.Again),
+        enabled = !busy,
+        wrap = true,
+        onClick = { resetting = true },
+    )
+    if (resetting) {
+        AlertDialog(
+            onDismissRequest = { resetting = false },
+            title = { Text(t("Reset permissions?")) },
+            // (At a large text size the words take more than the window has: they scroll.)
+            text = {
+                Text(
+                    t("Everyone will be able to write and invite people. The other actions shown here will require a moderator or admin. People keep their roles."),
+                    Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        resetting = false
+                        change(now) { client.resetLevels(roomId) }
+                    },
+                    modifier = Modifier.testTag("reset-levels-confirm"),
+                ) { Text(t("Reset permissions")) }
+            },
+            dismissButton = { TextButton(onClick = { resetting = false }) { Text(t("Cancel")) } },
+        )
+    }
 }

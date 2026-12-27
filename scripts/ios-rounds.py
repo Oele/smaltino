@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Shares the iOS test classes out over rounds, for scripts/ios.sh's whole suite.
 
-    scripts/ios-rounds.py TESTS
+    scripts/ios-rounds.py TESTS [CLASS...]
 
 One line per round: what xcodebuild is to be told of it. Each round has some TESTS tests, its
 classes whole. The last one names no classes of its own but leaves out those of the others, so
 that a class this script does not see (it reads the sources, it does not compile them) is run
-all the same.
+all the same. Of the classes named, where any are, every round names its own, and nothing else
+runs.
 """
 
 import pathlib
@@ -46,7 +47,12 @@ def rounds(found, most):
 def main():
     most = int(sys.argv[1])
     folder = pathlib.Path(__file__).resolve().parent.parent / "ios" / TARGET
-    *before, _ = rounds(classes(folder), most)
+    found = classes(folder)
+    if wanted := sys.argv[2:]:
+        for names in rounds({name: found.get(name, 1) for name in wanted}, most):
+            print(*(f"-only-testing:{TARGET}/{name}" for name in names))
+        return
+    *before, _ = rounds(found, most)
     for names in before:
         print(*(f"-only-testing:{TARGET}/{name}" for name in names))
     print(*(f"-skip-testing:{TARGET}/{name}" for names in before for name in names))

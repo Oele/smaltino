@@ -13,16 +13,19 @@ import SwiftUI
 extension TimelineItem {
     /// The animation the message asks for, if any.
     var effect: Effect? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, effect, _, _, _, _, _, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, effect, _, _, _, _, _, _, _, _, _) = self else { return nil }
         return effect
+    }
+
+    /// Until when it may begin, in milliseconds by this device's clock: what comes in later,
+    /// with a lot of others, is not new.
+    var effectUntil: UInt64? {
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, until, _, _, _, _, _, _, _, _) = self else { return nil }
+        return until
     }
 }
 
 enum Effects {
-    /// How long ago a message may have been sent to play its effect still, in milliseconds:
-    /// what comes in late, with a lot of others, is not new.
-    static let fresh: Double = 60_000
-
     /// Whether one is played now: switched on, and the device has not asked for less motion.
     @MainActor static var wanted: Bool {
         ConversationChoices.shared.effects && !UIAccessibility.isReduceMotionEnabled

@@ -14,6 +14,7 @@ import net.oele.smaltino.core.Effect
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Effects
 import net.oele.smaltino.TimelineListener
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -55,7 +56,7 @@ class EffectsTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) {}
                 },
             )
-        }
+        }.kept()
         runBlocking { jons.sendText("an old 🎉 from before") }
         waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "jon$run")))
         app.onNodeWithText("Party").performClick()
@@ -82,12 +83,11 @@ class EffectsTest : AppTest() {
 
         // Switched off in the settings: nothing plays.
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.CONVERSATIONS)
         waitFor("the switch for effects", hasTestTag("effects-off"))
         app.onNodeWithTag("effects-off").performScrollTo().performClick()
         waitFor("effects, off", hasTestTag("effects-on"))
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
         app.onNodeWithText("Party").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         runBlocking { jons.sendText("more 🫧") }

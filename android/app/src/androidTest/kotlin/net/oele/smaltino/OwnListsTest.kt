@@ -26,6 +26,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.OwnList
+import net.oele.smaltino.ui.OwnLists
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -196,6 +198,7 @@ class OwnListsTest : AppTest() {
         themedShots("own-list-empty")
         app.onNode(hasText(t("Choose conversations")) and hasClickAction()).performClick()
         waitFor("its page", hasTestTag("own-list-edit"))
+        overTheWholeScreen("its page", hasTestTag("own-list-edit"))
         app.onNode(hasContentDescription(t("Cancel")) and hasClickAction()).performClick()
         waitUntil("the page gone") { gone(hasTestTag("own-list-edit")) }
 
@@ -249,6 +252,8 @@ class OwnListsTest : AppTest() {
                 assertEquals("the lists to tick", 3, names.fetchSemanticsNodes().size)
                 themedShots("own-lists-room-$scale")
                 back()
+                // (Taller than half the screen, and drawn up, it goes down to halfway first.)
+                if (!gone(hasTestTag("room-lists"))) back()
                 waitUntil("the sheet gone") { gone(hasTestTag("room-lists")) }
                 // (What a screen reader has for the long press.)
                 app.onNodeWithTag("own-list $long").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick)
@@ -262,7 +267,29 @@ class OwnListsTest : AppTest() {
                 clearConversationFilters()
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
+        }
+    }
+
+    /** The core can tell of the new name before the renaming is said to be done: the list stays the one that is shown. */
+    @Test
+    fun aRenamedListStaysShownWhicheverIsSaidFirst() = app.runOnUiThread {
+        fun called(vararg names: String) = names.map { OwnList(it, emptyList(), 0u, 0u) }
+        for (toldFirst in listOf(true, false)) {
+            val own = OwnLists()
+            own.take(called("Kilns", "Work"))
+            own.choose("Work")
+            val key = own.key
+            own.renaming("Work", " Work  & play")
+            assertEquals("still by its old name", "Work", own.shown?.name)
+            if (toldFirst) own.take(called("Kilns", "Work & play"))
+            own.renamed("Work", "Work & play")
+            if (!toldFirst) own.take(called("Kilns", "Work & play"))
+            assertEquals("told first: $toldFirst", "Work & play", own.shown?.name)
+            assertEquals("the same choice", key, own.key)
+            // Gone at the server: no longer.
+            own.take(called("Kilns"))
+            assertEquals(null, own.shown)
         }
     }
 }

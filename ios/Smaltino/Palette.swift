@@ -147,6 +147,13 @@ struct Hue {
     }
 }
 
+extension RoomSummary {
+    /// Whose colour the letter of the room's picture has (`Hue`): the other person's in a
+    /// conversation of two (or who invites to one), so that they have one colour in the list,
+    /// over the conversation, by their messages and on the page about them; else the room's own.
+    var pictureId: String { directWith ?? (isDirect ? inviter?.userId : nil) ?? id }
+}
+
 extension Color {
     /// A colour that is `light` by day and `dark` by night (black too), each as 0xRRGGBB.
     init(light: UInt32, dark: UInt32) {

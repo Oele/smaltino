@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "The sheet with what can be done with a message says at its top which message it is about."
+nl = "Het blad met wat je met een bericht kunt doen, zegt bovenaan om welk bericht het gaat."
+es = "La hoja con lo que se puede hacer con un mensaje dice arriba de qué mensaje se trata."

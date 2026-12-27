@@ -40,10 +40,10 @@ final class PushTests: AppTest {
         }
     }
 
-    /// Switches notifications in the settings, from the account's screen, and comes back to
+    /// Switches notifications in the settings, and comes back to
     /// the rooms.
     private func switchNotifications() {
-        openSettings()
+        openSettings("notifications")
         flip("notify")
         closeAccount()
     }
@@ -118,7 +118,7 @@ final class PushTests: AppTest {
         // On again there; and signing out takes it away.
         switchNotifications()
         try await eventually("the pusher again, switched on") { try await self.woken(sal) == [second] }
-        app.buttons["account"].tap()
+        openSettings()
         signOutHere()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form after signing out")
         try await eventually("no pusher after signing out") { try await self.woken(sal).isEmpty }
@@ -230,10 +230,10 @@ final class PushTests: AppTest {
         // its extension reads it too: Dutch, chosen now, for an invitation. (The extension's
         // process may well be the one that worded the notifications above, in English.)
         app.navigationBars.buttons.firstMatch.tap()
-        openSettings()
+        openSettings("language")
         reach(element("language-nl"), "the languages")
         element("language-nl").tap()
-        XCTAssertTrue(app.navigationBars["Instellingen"].waitForExistence(timeout: 10), "the settings, in Dutch")
+        XCTAssertTrue(app.navigationBars["Taal"].waitForExistence(timeout: 10), "the settings, in Dutch")
         closeAccount()
         try await leaveTheScreen()
         let invitedTo = "Raku day \(run)"
@@ -488,7 +488,7 @@ final class PushTests: AppTest {
         // As it comes, until chosen otherwise. Names only.
         let choice = app.segmentedControls["notification-shows"]
         let means = element("notification-shows-means")
-        openSettings()
+        openSettings("notifications")
         reach(choice, "what a notification shows")
         XCTAssertTrue(choice.buttons["Everything"].isSelected, "as it comes")
         XCTAssertEqual(means.label, "Notifications on this device say who wrote, where, and what.")
@@ -513,7 +513,7 @@ final class PushTests: AppTest {
         // from a touch there, 2026-12-04.)
         for _ in 0..<20 where Phone.here && Phone.somethingOver { Thread.sleep(forTimeInterval: 0.5) }
         app.navigationBars.buttons.firstMatch.tap()
-        openSettings()
+        openSettings("notifications")
         reach(choice, "what a notification shows")
         XCTAssertTrue(choice.buttons["Name only"].isSelected, "kept")
         choice.buttons["Nothing"].tap()
@@ -618,7 +618,7 @@ final class PushTests: AppTest {
     /// Whether the switch for notifications in the app's settings is on: looked at, and the
     /// rooms shown again.
     private func switchedOn() -> Bool {
-        openSettings()
+        openSettings("notifications")
         let on = isOn(toggle("notify"))
         closeAccount()
         return on
@@ -702,7 +702,7 @@ final class PushTests: AppTest {
 
         let messages = app.segmentedControls["message-sound"]
         let calls = app.segmentedControls["call-ringtone"]
-        openSettings()
+        openSettings("notifications")
         reach(calls, "the two sound choices")
         XCTAssertTrue(messages.buttons["Default"].isSelected)
         XCTAssertTrue(calls.buttons["Default"].isSelected)
@@ -721,7 +721,7 @@ final class PushTests: AppTest {
         app.launchArguments.removeAll { $0 == "--forget-everything" }
         app.launch()
         XCTAssertTrue(row.waitForExistence(timeout: 60))
-        openSettings()
+        openSettings("notifications")
         reach(calls, "the sound choices after a restart")
         XCTAssertTrue(messages.buttons["Silent"].isSelected)
         XCTAssertTrue(calls.buttons["Silent"].isSelected)

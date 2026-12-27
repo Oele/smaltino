@@ -17,7 +17,9 @@
 // limited timeline that went on from what the room's cache holds is not limited for its threads
 // either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
 // it had every answer of the room since its own last one, so that it puts no gap before an
-// answer that goes on from it. See vendor/README.md and vendor/matrix-sdk.patch in the
+// answer that goes on from it. And on 2026-12-26: an event-focused cache that was made before is
+// asked for anew as it is opened again; and how many replies a thread has is kept as the server said
+// it (thread_count.rs). See vendor/README.md and vendor/matrix-sdk.patch in the
 // smaltino repository.
 
 use std::{
@@ -60,6 +62,7 @@ mod read_receipts;
 pub mod room;
 pub mod subscriber;
 pub mod thread;
+mod thread_count;
 
 /// A type to hold all the caches for a given room.
 #[derive(Debug)]
@@ -320,7 +323,11 @@ impl Caches {
                 |event_focused_caches| event_focused_caches.get(&key),
             ) {
                 // Event-focused cache exists.
-                Ok(locked_cache) => locked_cache,
+                Ok(locked_cache) => {
+                    // (smaltino) As it was when it was opened before: asked for anew.
+                    Box::pin(locked_cache.refresh()).await?;
+                    locked_cache
+                }
                 // Event-focused cache does not exist, let's create it.
                 Err(mut event_focused_caches) => {
                     let cache = event_focused::EventFocusedCache::new(

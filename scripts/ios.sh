@@ -36,6 +36,9 @@
 #                                     (scripts/ios-rounds.py), whose results are put together
 #                                     at the end. SMALTINO_IOS_ROUND=N says otherwise (0: all
 #                                     in one).
+#                                     SMALTINO_IOS_SYNAPSE_HALF=0 or 1 has Synapse take every
+#                                     other class of the whole suite, by their names: 0 and 1
+#                                     are each other's rest (scripts/ios-nightly.sh).
 #                                     SMALTINO_IOS_ITERATIONS=N runs what was chosen N times
 #                                     over, for a test that fails now and then; a test that
 #                                     failed is not run again.
@@ -129,13 +132,20 @@ sync() {
     # The app's sources as they are here, removals too: Xcode builds whatever is in the
     # folders, and a file left behind there would still be compiled.
     rsync -ac --no-times --delete --exclude generated/ --exclude build/ --exclude xcuserdata/ ios/ "$mac:$copy/ios/"
-    # Reuse a local Cargo checkout of vermiculatum on the remote builder when available.
-    local mirror
+    # Reuse a local Cargo checkout of vermiculatum on the remote builder when one has the
+    # revision that is asked for: there can be several, one of them left from an older address,
+    # and a copy without the revision stood between the builder and GitHub, which has it.
+    local mirror revision had=
+    revision=$(sed -n 's/^source = "git+.*vermiculatum\.git?rev=[0-9a-f]*#\([0-9a-f]*\)"$/\1/p' Cargo.lock | head -1)
     for mirror in "$HOME"/.cargo/git/db/vermiculatum-*/; do
-        if [ -d "$mirror" ]; then
-            rsync -a --delete "$mirror" "$mac:src/mirrors/vermiculatum.git/"
+        if [ -d "$mirror" ] && git -C "$mirror" cat-file -e "$revision^{commit}" 2>/dev/null; then
+            # (All the trees share this one, and two that wrote it at once ended each other's copy.)
+            flock "$HOME/.cargo/.smaltino-mirror.lock" rsync -a --delete "$mirror" "$mac:src/mirrors/vermiculatum.git/"
+            had=1
+            break
         fi
     done
+    [ -n "$had" ] || ssh -o BatchMode=yes "$mac" "rm -rf src/mirrors/vermiculatum.git"
 }
 
 build() {
@@ -289,10 +299,11 @@ run_tests() {
     # one in ~/Library/Developer/Xcode/DerivedData.
     # The whole suite goes in rounds, an xcodebuild each. One over all of it grows by some 60 MB
     # a test: 13 GB after 220 of them, when the Mac swapped and every test took twice as long
-    # (2026-12-25), and in the night before it ended by itself with 230 still to go.
+    # (2026-12-25), and in the night before it ended by itself with 230 still to go. (`only`:
+    # half of the classes, SMALTINO_IOS_SYNAPSE_HALF.)
     local rounds=("${only[*]}") round=0 words told parts=()
     if [ -z "${SMALTINO_IOS_TEST:-}" ] && [ "${SMALTINO_IOS_ROUND:-60}" != 0 ]; then
-        mapfile -t rounds < <(python3 scripts/ios-rounds.py "${SMALTINO_IOS_ROUND:-60}")
+        mapfile -t rounds < <(python3 scripts/ios-rounds.py "${SMALTINO_IOS_ROUND:-60}" "${only[@]##*/}")
         [ ${#rounds[@]} -gt 0 ] || { echo "ios-$server: no rounds" >&2; return 1; }
     fi
     : | tee "${nightly_log[@]}" > "$log"
@@ -443,6 +454,14 @@ case "$command" in
         status=0
         if [ -z "${SMALTINO_IOS_TEST:-}" ]; then
             for i in "${!servers[@]}"; do
+                only=()
+                if [ "${servers[$i]}" = synapse ] && [ -n "${SMALTINO_IOS_SYNAPSE_HALF:-}" ]; then
+                    mapfile -t wanted < <(grep -hoE '^(final )?class [A-Za-z0-9]+Tests:' ios/SmaltinoUITests/*.swift \
+                        | sed -E 's/.*class //; s/:$//' | LC_ALL=C sort -u | awk -v half="$SMALTINO_IOS_SYNAPSE_HALF" 'NR % 2 == half')
+                    [ "${#wanted[@]}" -gt 0 ] || { echo "no half $SMALTINO_IOS_SYNAPSE_HALF of the classes" >&2; exit 2; }
+                    for test in "${wanted[@]}"; do only+=(-only-testing:"SmaltinoUITests/$test"); done
+                    echo "ios-synapse takes ${#wanted[@]} classes, half $SMALTINO_IOS_SYNAPSE_HALF"
+                fi
                 # (In the background and waited for at once: as part of `||` the function
                 # would run without `set -e`, and go on past a step that failed.)
                 run_tests "${servers[$i]}" "${simulators[$i]}" &

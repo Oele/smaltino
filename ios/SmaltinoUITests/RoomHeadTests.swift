@@ -325,7 +325,97 @@ final class RoomHeadTests: RoomTest {
         XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Verified, in the row about him: \(about.label)")
         XCTAssertFalse(verify.exists, "nothing left to ask")
         shot("direct-verified")
+
+        // A check beside his name in the bar.
+        back()
+        let title = app.buttons["room-title"]
+        let checked = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: title)
+        XCTAssertEqual(XCTWaiter().wait(for: [checked], timeout: 30), .completed, "a check in the bar: \(title.label)")
+        shot("verified-in-the-bar")
+
+        // He starts over with a new identity: what is said of that in the box's place offers to
+        // verify him again, and goes with it.
+        if case .password = try await jan.client.resetIdentity() {
+            try await jan.client.confirmIdentityReset(password: "jan-secret-1")
+        }
+        XCTAssertTrue(element("identity-notice").waitForExistence(timeout: 60), "the notice in the box's place")
+        XCTAssertTrue(element("composer").waitForNonExistence(timeout: 30), "no box to write in until then")
+        // Said in the info too, whose row asks to verify him again, and on the page about him.
+        touch(title, until: element("people-row"), "the info")
+        XCTAssertTrue(element("mark-lost").waitForExistence(timeout: 30), "the changed identity, under the name")
+        XCTAssertEqual(element("mark-lost").label, "Identity changed")
+        XCTAssertFalse(element("mark-verified").exists, "verified no more")
+        XCTAssertTrue(verify.waitForExistence(timeout: 30), "the row to verify him again")
+        XCTAssertTrue(verify.label.contains("Verify again"), verify.label)
+        shot("identity-changed-info")
+        touch(element("direct-person"), until: element("person-name"), "the page about him")
+        XCTAssertTrue(element("person-lost").waitForExistence(timeout: 30), "the changed identity, on the page about him")
+        shot("identity-changed-person")
+        back()
+        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        back()
+        XCTAssertTrue(app.buttons["identity-verify"].waitForExistence(timeout: 30), "the notice again")
+        app.buttons["identity-verify"].tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to accept").waitForExistence(timeout: 60), "word that jan is asked again")
+        try await eventually("the second request at jan", seconds: 60) {
+            if case .requested = jan.verification { return true }
+            return false
+        }
+        try await jan.client.acceptVerification()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji, again")
+        try await eventually("the emoji at jan, again") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome, again")
+        element("verification-continue").tap()
+        XCTAssertTrue(element("identity-notice").waitForNonExistence(timeout: 60), "the notice gone")
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the box again")
         _ = looking
+    }
+
+    /// Who asks to verify is answered from the conversation that is open, where the list, and what
+    /// it says over itself, is out of sight; afterwards that conversation shows again, with a line
+    /// that says who asked.
+    func testWhoAsksToVerifyIsAnsweredFromTheConversation() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1")
+        try await lab.register("jan\(run)", "jan-secret-1")
+        let jan = try await Peer.signIn(lab, "jan\(run)", "jan-secret-1")
+        try await eventually("Jan's device to vouch for itself", seconds: 60) { jan.security?.device == .verified }
+        _ = try await jan.client.startDirectChat(userId: mine.userId)
+
+        signIn(lab, me, "ida-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device vouching for itself")
+        acceptTheInvitation()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation")
+
+        try await jan.client.requestVerificationOfPerson(userId: mine.userId)
+        let respond = element("notice Respond")
+        XCTAssertTrue(respond.waitForExistence(timeout: 60), "word over the conversation that jan asks")
+        XCTAssertTrue(showing("jan\(run) asks to verify with you.").exists, "naming jan")
+        XCTAssertTrue(element("composer").exists, "the conversation, not the list")
+        shot("verify-asked-in-conversation")
+        tap(respond, until: element("verification-accept"), "the request")
+        element("verification-accept").tap()
+        XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 60), "the emoji")
+        try await eventually("the emoji at jan") {
+            if case .comparing = jan.verification { return true }
+            return false
+        }
+        element("verification-match").tap()
+        try await jan.client.confirmVerification()
+        XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
+        element("verification-continue").tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 30), "the security screen, gone by itself")
+        XCTAssertTrue(element("composer").exists, "the conversation again")
+        XCTAssertTrue(showing("jan\(run) asked to verify").waitForExistence(timeout: 30), "the line that says who asked")
+        XCTAssertFalse(showing("Unsupported message").exists, "no unsupported message")
+        shot("verify-line-in-conversation")
     }
 
     /// The room's own emoji and stickers (MSC2545), from its info: a row with how many packs,

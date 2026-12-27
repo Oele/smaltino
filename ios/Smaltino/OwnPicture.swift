@@ -52,6 +52,34 @@ struct OwnPicture: View {
     }
 }
 
+/// The device's clock and battery in white over a screen that is black whatever the app is: the
+/// screen that this stands on, put over the app's own, is told that it is dark, and goes with
+/// that. (Not SwiftUI's `preferredColorScheme`, which may tell the app's window as well:
+/// Looks.swift says how that one is told.)
+private struct DarkScreen: UIViewControllerRepresentable {
+    final class Telling: UIViewController {
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            tell()
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            tell()
+        }
+
+        private func tell() {
+            var screen: UIViewController = self
+            while let parent = screen.parent { screen = parent }
+            // (Never the app's own screen: that one lies over nothing.)
+            if screen !== self, screen.presentingViewController != nil { screen.overrideUserInterfaceStyle = .dark }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Telling { Telling() }
+    func updateUIViewController(_ telling: Telling, context: Context) {}
+}
+
 /// What a picture by itself shows: someone's or a room's own picture, by its address at the
 /// server; or a message's, by its body as the timeline gave it, with who sent it and when (for
 /// its details).
@@ -70,19 +98,43 @@ enum Alone {
 /// until it is actually opened.
 struct RoomMedia: Identifiable {
     let id: String
+    /// Its message's, once that is at the server: by it the message is found and gone to.
+    let eventId: String?
     let shown: Alone
     let name: String
+    /// What was said under it, or else under all that were sent with it (`together`).
+    let caption: String?
 
     @MainActor
-    init?(id: String, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
+    init?(id: String, eventId: String? = nil, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool,
+          requested: Bool = false, together: String? = nil) {
         // (Not an SVG drawing that could not be drawn: a file here, Svg.swift.)
         guard case let .media(kind, caption, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
               kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
               requested || MediaWaiting(body, own: own, roomIsPublic: roomIsPublic) == nil else { return nil }
         self.id = id
+        self.eventId = eventId
         shown = .media(body, sender: sender, sent: sent)
         name = words.map(oneLine) ?? (caption.isEmpty ? filename : caption)
+        self.caption = caption.isEmpty ? together : name
     }
+
+    /// What it goes by in `conversation` (`filesOf`), for as long as its message there holds the
+    /// very file that is looked at: a room's files are a list from before a message was deleted,
+    /// or its words corrected.
+    @MainActor
+    func file(in conversation: Conversation) -> String? {
+        guard let eventId, case let .media(body, _, _) = shown,
+              let message = conversation.items.lazy.compactMap(\.message).first(where: { $0.eventId == eventId && forwardable($0) }) else { return nil }
+        return filesOf(message).first { holds($0.body, theFileOf: body) }?.id
+    }
+}
+
+/// Whether `body` holds the very file that `seen` does, whatever its words are by now.
+private func holds(_ body: EventBody, theFileOf seen: EventBody) -> Bool {
+    guard case let .media(kind, _, _, filename, source, _, mime, _, _, _, _, _, _) = body,
+          case let .media(seenKind, _, _, seenFilename, seenSource, _, seenMime, _, _, _, _, _, _) = seen else { return false }
+    return kind == seenKind && source == seenSource && filename == seenFilename && mime == seenMime
 }
 
 /// In chronological order, including when opened from Files. Only the current page is
@@ -94,16 +146,37 @@ struct RoomMediaViewer: View {
     let items: [RoomMedia]
     let initial: String
     let backTo: String?
+    /// The room they are of; and the conversation, where they are looked at from there.
+    let roomId: String?
+    var conversation: Conversation?
+    /// The message to go to once this is put away: the page it lies over has the way there.
+    @Binding var goingTo: String?
     @State private var selected: String?
+    /// The one being forwarded, while it is asked where to.
+    @State private var forwarding: RoomMedia?
+    @Environment(\.showInConversation) private var showInConversation
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         if let index = items.firstIndex(where: { $0.id == (selected ?? initial) }) {
             let item = items[index]
             let previous = move(to: index - 1), next = move(to: index + 1)
-            PictureAlone(session: session, shown: item.shown, name: item.name, backTo: backTo,
-                         previous: previous, next: next)
+            PictureAlone(session: session, shown: item.shown, name: item.name, caption: item.caption, backTo: backTo,
+                         previous: previous, next: next, opens: inRoom && item.eventId != nil,
+                         forward: mayForward(item) ? { forwarding = item } : nil,
+                         showMessage: inRoom && showInConversation != nil && item.eventId != nil ? {
+                             goingTo = item.eventId
+                             dismiss()
+                         } : nil)
                 .id(item.id)
+                .sheet(item: $forwarding) { item in
+                    if let roomId {
+                        ForwardMedia(session: session, roomId: roomId, item: item, conversation: conversation, may: { mayForward(item) }) {
+                            dismiss()
+                            openRoom($0)
+                        }
+                    }
+                }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if items.count > 1 { pager(previous: previous, next: next) }
                 }
@@ -111,6 +184,13 @@ struct RoomMediaViewer: View {
             // The message was removed or its picture is now hidden.
             Color.black.ignoresSafeArea().onAppear { dismiss() }
         }
+    }
+
+    /// Whether the user is in the room, not only looking at one they left.
+    private var inRoom: Bool { roomId.map { session.watch($0).room?.membership == .joined } ?? false }
+
+    private func mayForward(_ item: RoomMedia) -> Bool {
+        inRoom && item.eventId != nil && session.account != .suspended && !destinations(session.rooms, here: roomId).isEmpty
     }
 
     /// (At either end the way on is dimmed, not gone: VoiceOver keeps its place on it.)
@@ -142,6 +222,72 @@ struct RoomMediaViewer: View {
     }
 }
 
+/// Where a picture or video that is looked at is forwarded to: the same choice, and the same word
+/// of how it went in each, as from its message's own actions. A room's files may be of messages
+/// far from the conversation that is open, if one is: a part of the room around the message is
+/// then opened for as long as it is asked where to.
+private struct ForwardMedia: View {
+    let session: Session
+    let roomId: String
+    let item: RoomMedia
+    let conversation: Conversation?
+    /// Whether it may be forwarded still.
+    let may: () -> Bool
+    let open: (String) -> Void
+    @State private var around = Conversation()
+    @State private var work = MessageWork()
+    @Environment(\.dismiss) private var dismiss
+
+    private var source: Conversation { conversation ?? around }
+
+    /// What is forwarded: nothing any more once it was changed or deleted, or the room left.
+    private var file: String? {
+        guard may(), source.isOpen(session, in: roomId) else { return nil }
+        return item.file(in: source)
+    }
+
+    var body: some View {
+        if let sending = work.sending {
+            SentSummary(session: session, sending: sending) { room in
+                dismiss()
+                open(room)
+            }
+        } else {
+            NavigationStack {
+                Group {
+                    if file != nil {
+                        ChooseRooms(session: session, rooms: destinations(session.rooms, here: roomId), way: .forward) { chosen in
+                            guard let file else { return }
+                            work.open(session, roomId: roomId, conversation: source)
+                            work.forward([file], to: chosen, summed: true)
+                        }
+                    } else if may(), conversation == nil, around.failed == nil, !around.isOpen(session, in: roomId) || around.opening {
+                        LoadingView(words: t("Loading…"))
+                    } else {
+                        ErrorText(t("That message cannot be shown."), id: "media-forward-problem").stateInset()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("forward-cancel")
+                    }
+                }
+            }
+            .task {
+                if conversation == nil, let eventId = item.eventId { await around.open(session, roomId: roomId, at: eventId) }
+            }
+        }
+    }
+}
+
+/// Where iOS's own list of apps that open a file comes from: a place in the bar, which an iPad
+/// has it point at.
+private struct OpensFrom: UIViewRepresentable {
+    let view: UIView
+    func makeUIView(context: Context) -> UIView { view }
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+
 /// Each fetched attachment has its own temporary directory. Clear the decrypted copy
 /// when its page goes away, including a download that finished after changing pages.
 private final class ViewerFile {
@@ -169,10 +315,12 @@ extension EnvironmentValues {
 /// The small version that was at hand stands in until the whole picture is there; a picture
 /// that moves plays (Moving.swift).
 ///
-/// Over it a bar, as Android's and the web's viewer have it (as in Element X): back, named after where it leads (`backTo`: the conversation, or whose picture
-/// it is); and what can be done with it: turn it a quarter left or right, and a message's
-/// picture also share it (iOS's sheet, which also keeps it among the photos or the files) and
-/// look at its details. Turned, it turns in sight (`Motion.standard`), and on its side it is
+/// Over it a bar, as Android's and the web's viewer have it (as in Element X): back, named after
+/// where it leads (`backTo`: the conversation, or whose picture it is), a message's by who sent
+/// it and when; and what can be done with it: turn it a quarter left or right, and a message's
+/// picture also share it (iOS's sheet, which also keeps it among the photos or the files),
+/// look at its details, and, under "More", forward it, open it with another app and show its
+/// message in the conversation. Turned, it turns in sight (`Motion.standard`), and on its side it is
 /// as large as fits that way, as on the web; only as it is shown here, so that it is upright
 /// again when it is looked at anew.
 struct PictureAlone: View {
@@ -180,12 +328,18 @@ struct PictureAlone: View {
     let shown: Alone
     /// What it is called: its words or file name, or whose picture it is.
     let name: String
+    /// What was said under it, which stands at its foot.
+    var caption: String?
     /// Where back leads, by name; without it, back to `name`.
     var backTo: String?
     /// Among a room's pictures and videos (`RoomMediaViewer`), the ways to the one before and
     /// after, by a swipe across at the size that fits: newer to the left, older to the right.
     var previous: (() -> Void)?
     var next: (() -> Void)?
+    /// Whether its file may be opened with another app; and what else can be done with its message.
+    var opens = false
+    var forward: (() -> Void)?
+    var showMessage: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     /// Whether the system is asked for less motion: zoomed by a double touch, and put back in
     /// the middle, the picture then is there at once.
@@ -210,10 +364,15 @@ struct PictureAlone: View {
     @State private var file: ViewerFile?
     @State private var player: AVPlayer?
     @State private var detailing = false
+    /// iOS's list of apps that open the file, while it is shown, and where it comes from.
+    @State private var apps: UIDocumentInteractionController?
+    @State private var opensFrom = UIView()
+    @State private var noApp = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            DarkScreen().frame(width: 0, height: 0).accessibilityHidden(true)
             if shown.video {
                 video
             } else if let image {
@@ -236,6 +395,7 @@ struct PictureAlone: View {
             }
         }
         .overlay(alignment: .top) { bar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if let caption { PictureCaption(words: caption) } }
         .task(id: attempt) { await load() }
         .onDisappear { player?.pause() }
         .sheet(isPresented: $detailing) {
@@ -291,7 +451,7 @@ struct PictureAlone: View {
             Button { dismiss() } label: {
                 HStack(spacing: Space.s) {
                     Image(systemName: "chevron.backward").font(.titleLarge.weight(.semibold))
-                    Text(backTo ?? name).font(.titleMedium).lineLimit(1)
+                    if case .own = shown { Text(name).font(.titleMedium).lineLimit(1) }
                 }
                 .frame(minHeight: Touch.least)
                 .padding(.horizontal, Space.s)
@@ -299,6 +459,15 @@ struct PictureAlone: View {
             }
             .accessibilityLabel(t("Back to {name}", ["name": backTo ?? name]))
             .accessibilityIdentifier("picture-close")
+            if case let .media(_, sender, sent) = shown {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(sender).font(.titleMedium)
+                    Text(readAt(sent)).font(.bodySmall)
+                }
+                .lineLimit(1)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("picture-from")
+            }
             Spacer(minLength: Space.s)
             if !shown.video {
                 tool(t("Turn left"), "rotate.left", id: "picture-turn-left") { turns -= 1 }
@@ -317,6 +486,7 @@ struct PictureAlone: View {
                         .accessibilityIdentifier("picture-share")
                 }
                 tool(t("Details"), "info.circle", id: "picture-details") { detailing = true }
+                if opens || forward != nil || showMessage != nil { more }
             }
         }
         .foregroundStyle(.white)
@@ -325,6 +495,41 @@ struct PictureAlone: View {
         .background(.black.opacity(0.5))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("picture-bar")
+    }
+
+    private var more: some View {
+        Menu {
+            if let forward {
+                Button {
+                    player?.pause()
+                    forward()
+                } label: { Label(t("Forward"), systemImage: "arrowshape.turn.up.right") }
+                    .accessibilityIdentifier("picture-forward")
+            }
+            if let showMessage {
+                Button(action: showMessage) { Label(t("Show in conversation"), systemImage: "text.bubble") }
+                    .accessibilityIdentifier("picture-in-conversation")
+            }
+            if opens {
+                // (Once its file is here, as Share.)
+                Button(action: openWith) { Label(t("Open with another app"), systemImage: "arrow.up.forward.app") }
+                    .disabled(file == nil)
+                    .accessibilityIdentifier("picture-open-with")
+            }
+        } label: { Image(systemName: "ellipsis.circle").toolSized() }
+            .background { OpensFrom(view: opensFrom).allowsHitTesting(false) }
+            .accessibilityLabel(t("More"))
+            .accessibilityIdentifier("picture-more")
+            .alert(t("No app on this device opens this file."), isPresented: $noApp) { Button(t("OK")) {} }
+    }
+
+    /// Hands the file to an app the reader chooses from iOS's own list of those that open it.
+    private func openWith() {
+        guard let file, opensFrom.window != nil else { return }
+        player?.pause()
+        let list = UIDocumentInteractionController(url: file.url)
+        apps = list
+        if !list.presentOpenInMenu(from: opensFrom.bounds, in: opensFrom, animated: true) { noApp = true }
     }
 
     private func tool(_ label: String, _ symbol: String, id: String, _ action: @escaping () -> Void) -> some View {
@@ -501,6 +706,28 @@ struct PictureAlone: View {
                     withAnimation(reduced ? nil : .snappy) { moved = .zero }
                 }
             }
+    }
+}
+
+/// What was said under a picture or a video, at its foot; all of a long one by scrolling.
+private struct PictureCaption: View {
+    let words: String
+    @State private var high: CGFloat = 0
+
+    var body: some View {
+        ScrollView {
+            Text(words)
+                .font(.bodyMedium)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.l)
+                .padding(.vertical, Space.s)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { high = $0 }
+                .accessibilityIdentifier("picture-caption")
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(high, 140))
+        .background(.black)
     }
 }
 

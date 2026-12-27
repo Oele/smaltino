@@ -19,11 +19,11 @@ use matrix_sdk::{
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
     ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
-    Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
-    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSummary, SearchFilter,
-    SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status, StoreConfig, SyncState,
-    Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle, TimelineItem, Verification,
-    Woken, announcement_for, pictures_for,
+    Member, Membership, Mention, NotTaken, Notifying, PackUse, Person, Presence, Privacy,
+    RecoveryStatus, Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings,
+    RoomSummary, SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing,
+    Status, StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange,
+    TimelineHandle, TimelineItem, Verification, Woken, announcement_for, pictures_for,
 };
 use tokio::sync::watch;
 
@@ -31,7 +31,7 @@ mod common;
 mod other_app;
 use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room,
-    api_create_public_room, api_create_space, api_login, ask_until_seen, channel, collecting,
+    api_create_public_room, api_create_space, api_login, ask_and_see, channel, collecting,
     emoji_shown, find, has_text, is_sent, is_trusted, lab_admin, lab_url, register, security,
     sign_in, syncing, text_of, token, verification, wait_for, wait_until_client_knows,
     wait_until_known, wait_until_reachable, wait_while_sending, wait_within,
@@ -1572,7 +1572,7 @@ async fn emoji_verification_between_devices() {
     })
     .await;
     let (_phone_stage_sub, mut phone_stage) = verification(&phone);
-    ask_until_seen(&phone, &mut laptop_stage).await;
+    ask_and_see(&phone, &mut laptop_stage).await;
     wait_for(
         &mut phone_stage,
         "the phone waiting for an answer",
@@ -1756,7 +1756,7 @@ async fn a_backup_replaced_by_another_client() {
     // Comparing emoji with the browser, which holds everything.
     let (_phone_stage_sub, mut phone_stage) = verification(&phone);
     let (_web_stage_sub, mut web_stage) = verification(&web);
-    ask_until_seen(&phone, &mut web_stage).await;
+    ask_and_see(&phone, &mut web_stage).await;
     let (on_phone, on_web) = accept_until_comparing(&web, &mut web_stage, &mut phone_stage).await;
     assert_eq!(on_phone, on_web);
     phone.confirm_verification().await.unwrap();
@@ -2011,6 +2011,134 @@ async fn verifying_another_person() {
             .map(|_| ())
     })
     .await;
+}
+
+/// Two people ask Nora to verify at once: whoever came second is asked about as soon as the
+/// first is off the screen, and not at all once they called it off. (Until December 2026 the
+/// second request was left out for good, and whoever made it waited for nothing.)
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn who_asks_to_verify_during_another_verification_has_a_turn() {
+    fn asked_by(stage: &Verification) -> Option<String> {
+        match stage {
+            Verification::Requested { user_id, .. } => Some(user_id.clone()),
+            _ => None,
+        }
+    }
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let thyra_id = register(&lab, &format!("thyra{run}"), "turn-secret-1").await;
+    let (thyra, _thyra_sub, mut thyra_rooms) =
+        syncing(&store, &lab, &format!("thyra{run}"), "turn-secret-1").await;
+    let (_thyra_security_sub, mut thyra_security) = security(&thyra);
+    wait_for(&mut thyra_security, "thyra's device trusted", is_trusted).await;
+    let (_thyra_stage_sub, mut thyra_stage) = verification(&thyra);
+
+    // Abe first, then Bea; Thyra joins the conversation that each request begins.
+    let mut askers = Vec::new();
+    for name in ["abigail", "beatrijs"] {
+        let name = format!("{name}{run}");
+        let id = register(&lab, &name, "turn-secret-1").await;
+        let (app, sub, rooms) = syncing(&store, &lab, &name, "turn-secret-1").await;
+        let (security_sub, mut trust) = security(&app);
+        wait_for(&mut trust, "the asker's device trusted", is_trusted).await;
+        app.request_verification_of_person(thyra_id.as_str())
+            .await
+            .unwrap();
+        let dm = wait_for(&mut thyra_rooms, "the invitation to thyra", |rooms| {
+            rooms
+                .iter()
+                .find(|r| r.membership == Membership::Invited)
+                .map(|r| r.id.clone())
+        })
+        .await;
+        thyra.join_room(&dm).await.unwrap();
+        wait_for(&mut thyra_rooms, "thyra in the conversation", |rooms| {
+            let here = rooms.iter().find(|r| r.id == dm)?;
+            (here.membership == Membership::Joined).then_some(())
+        })
+        .await;
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = thyra.open_timeline(&dm, on_items).await.unwrap();
+        wait_for(&mut items, "the request in the conversation", |items| {
+            items
+                .iter()
+                .any(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            body: EventBody::VerificationRequest,
+                            ..
+                        }
+                    )
+                })
+                .then_some(())
+        })
+        .await;
+        askers.push((app, id, (sub, rooms, security_sub, timeline)));
+    }
+    let [(abe, abe_id, _abe_kept), (bea, bea_id, _bea_kept)] = &askers[..] else {
+        unreachable!("two of them")
+    };
+    let first = wait_for(&mut thyra_stage, "the first request at thyra's", asked_by).await;
+    assert_eq!(first, abe_id.as_str());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        asked_by(&thyra_stage.borrow()).as_deref(),
+        Some(abe_id.as_str()),
+        "abe's request stays on screen"
+    );
+
+    // No to Abe: then Bea's is there, and goes on as any other.
+    let (_bea_stage_sub, mut bea_stage) = verification(bea);
+    thyra.end_verification().await;
+    wait_for(&mut thyra_stage, "bea's request at thyra's", |stage| {
+        (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(())
+    })
+    .await;
+    let (on_thyra, on_bea) = accept_until_comparing(&thyra, &mut thyra_stage, &mut bea_stage).await;
+    assert_eq!(on_thyra, on_bea);
+    thyra.confirm_verification().await.unwrap();
+    bea.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut thyra_stage, "done at thyra's"),
+        (&mut bea_stage, "done at bea's"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+    thyra.end_verification().await;
+    bea.end_verification().await;
+    abe.end_verification().await;
+
+    // The other way about, and Abe thinks better of it while he waits: nobody is asked about.
+    bea.request_verification_of_person(thyra_id.as_str())
+        .await
+        .unwrap();
+    wait_for(
+        &mut thyra_stage,
+        "bea's second request at thyra's",
+        |stage| (asked_by(stage).as_deref() == Some(bea_id.as_str())).then_some(()),
+    )
+    .await;
+    abe.request_verification_of_person(thyra_id.as_str())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    abe.end_verification().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    thyra.end_verification().await;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*thyra_stage.borrow(), Verification::Idle);
+    }
 }
 
 /// Asked to verify, someone gets the request in the direct chat with them, and the SDK asks
@@ -2671,6 +2799,210 @@ async fn replies_edits_reactions_and_deletion() {
         matches!(unknown, Err(smaltino_core::Error::UnknownMessage)),
         "{unknown:?}"
     );
+}
+
+/// The events of `room`'s history that `token`'s user can load, the latest first.
+async fn history(lab: &str, token: &str, room: &str) -> Vec<serde_json::Value> {
+    let answer: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=100"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    answer["chunk"].as_array().unwrap().clone()
+}
+
+/// Whoever deletes a message deletes what it was corrected to with it: its sender, and one who
+/// keeps order in the room. One line is left of each, also for a device that signs in later.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_deleted_message_takes_its_corrections_along() {
+    const CORRECTION_OF: &str = "net.oele.smaltino.correction_of";
+    let Some(lab) = lab_url() else { return };
+    let (dir, later_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let kept_in = |dir: &tempfile::TempDir| StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let store = kept_in(&dir);
+    let run = common::run();
+    let (ada_name, ben_name) = (format!("adacorr{run}"), format!("bencorr{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    let ben_id = register(&lab, &ben_name, "ben-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) = syncing(&store, &lab, &ada_name, "ada-secret-1").await;
+    let (ben, _ben_sub, mut ben_rooms) = syncing(&store, &lab, &ben_name, "ben-secret-1").await;
+    for encrypted in [false, true] {
+        let room = ada
+            .create_room(Some("Weir"), &[ben_id.to_string()], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut ben_rooms, "ben's invitation", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        ben.join_room(&room).await.unwrap();
+        wait_for(&mut ada_rooms, "ben in the room", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.member_count == 2)
+                .map(|_| ())
+        })
+        .await;
+        let (on_items, mut ada_items) = channel::<Vec<TimelineItem>>();
+        let ada_timeline = ada.open_timeline(&room, on_items).await.unwrap();
+        let (on_items, mut ben_items) = channel::<Vec<TimelineItem>>();
+        let ben_timeline = ben.open_timeline(&room, on_items).await.unwrap();
+
+        // Each corrects a message of their own twice.
+        let mut said = Vec::new();
+        for (timeline, items, who) in [
+            (&ada_timeline, &mut ada_items, "ada"),
+            (&ben_timeline, &mut ben_items, "ben"),
+        ] {
+            let first = format!("{who}: the first words");
+            timeline.send_text(&first).await.unwrap();
+            let (item, id) = wait_for(items, "it is sent", |items| sent_ids(items, &first)).await;
+            let mut last = String::new();
+            for nth in ["second", "third"] {
+                last = format!("{who}: the {nth} words");
+                timeline.edit(&item, &last).await.unwrap();
+                wait_for(items, "it is corrected", |items| {
+                    items
+                        .iter()
+                        .any(|item| {
+                            matches!(item, TimelineItem::Event { edited: true, .. })
+                                && text_of(item) == Some(last.as_str())
+                        })
+                        .then_some(())
+                })
+                .await;
+            }
+            said.push((id, last));
+        }
+        wait_for(&mut ada_items, "what ben says at ada's", |items| {
+            sent_ids(items, &said[1].1)
+        })
+        .await;
+        let corrections = async |of: &str| {
+            for _ in 0..100 {
+                let found: Vec<String> = history(&lab, &token(&ada), &room)
+                    .await
+                    .iter()
+                    .filter(|e| {
+                        e["content"]["m.relates_to"]["rel_type"] == "m.replace"
+                            && e["content"]["m.relates_to"]["event_id"] == of
+                    })
+                    .map(|e| e["event_id"].as_str().unwrap().to_owned())
+                    .collect();
+                if found.len() == 2 {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("no two corrections of {of}");
+        };
+        let mut gone = Vec::new();
+        for (id, _) in &said {
+            gone.push(corrections(id).await);
+        }
+
+        // Ada deletes both, her own and ben's.
+        for (_, last) in &said {
+            let (item, _) = wait_for(&mut ada_items, "it is at ada's", |items| {
+                sent_ids(items, last)
+            })
+            .await;
+            ada_timeline
+                .delete_with_reason(&item, Some("old plans"))
+                .await
+                .unwrap();
+        }
+        let of = |event: &serde_json::Value| {
+            let content = &event["content"];
+            (content["redacts"].as_str())
+                .or(event["redacts"].as_str())
+                .map(ToOwned::to_owned)
+        };
+        let mut kept = true;
+        for ((id, _), corrections) in said.iter().zip(&gone) {
+            for correction in corrections {
+                let mut deleted = None;
+                for _ in 0..100 {
+                    let events = history(&lab, &token(&ada), &room).await;
+                    let because = events
+                        .iter()
+                        .find(|e| {
+                            e["type"] == "m.room.redaction" && of(e).as_ref() == Some(correction)
+                        })
+                        .cloned();
+                    let left = events.iter().find(|e| e["event_id"] == correction.as_str());
+                    if let (Some(because), Some(left)) = (because, left) {
+                        deleted = Some((because, left["content"].clone()));
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                let (because, left) = deleted.expect("the correction is deleted");
+                assert_eq!(left, serde_json::json!({}), "nothing is left of its words");
+                assert_eq!(because["content"]["reason"], "old plans");
+                match because["content"].get(CORRECTION_OF) {
+                    Some(corrected) => assert_eq!(corrected, id.as_str()),
+                    // (Not every server keeps a field that the specification does not name.)
+                    None => kept = false,
+                }
+            }
+        }
+
+        // One line is left of each message: for both of them, and on a device that signs in
+        // after it all, which has the history from the server.
+        let lines = |items: &[TimelineItem]| {
+            items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::Event {
+                            body: EventBody::Redacted,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        for items in [&mut ada_items, &mut ben_items] {
+            wait_for(items, "a line is left of each", |items| {
+                (lines(items) == 2).then_some(())
+            })
+            .await;
+        }
+        let (later, _later_sub, mut later_rooms) =
+            syncing(&kept_in(&later_dir), &lab, &ben_name, "ben-secret-1").await;
+        wait_for(&mut later_rooms, "the room on the new device", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        let (on_items, mut later_items) = channel::<Vec<TimelineItem>>();
+        let later_timeline = later.open_timeline(&room, on_items).await.unwrap();
+        while !later_timeline.paginate_backwards(50).await.unwrap() {}
+        let shown = wait_for(&mut later_items, "the history on the new device", |items| {
+            items
+                .iter()
+                .any(|item| matches!(item, TimelineItem::TimelineStart { .. }))
+                .then(|| lines(items))
+        })
+        .await;
+        println!("{lab}: encrypted {encrypted}, the server keeps the field: {kept}");
+        assert_eq!(shown, if kept { 2 } else { 6 });
+        later.logout().await.unwrap();
+    }
 }
 
 /// The formatting of the message with this text, if it has any.
@@ -6271,6 +6603,99 @@ async fn until_kept(
     }
 }
 
+/// A room marked as unread while its conversation is open stays so, whatever that conversation
+/// still says is read: what the app has under way as it leaves for the list, or, with the
+/// conversation open beside it, what comes in and is seen, and where the reading stops. The mark
+/// goes when the conversation is opened again, and where the room is marked as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_set_while_the_conversation_is_open_stays() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (mia_name, moe_name) = (format!("markmia{run}"), format!("markmoe{run}"));
+    register(&lab, &mia_name, "mia-secret-1").await;
+    let moe_id = register(&lab, &moe_name, "moe-secret-1").await;
+    let (mia, _mia_sub, _mia_rooms) = syncing(&store, &lab, &mia_name, "mia-secret-1").await;
+    let (moe, _moe_sub, mut rooms) = syncing(&store, &lab, &moe_name, "moe-secret-1").await;
+    let room = mia
+        .create_room(Some("Kiln"), &[moe_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "moe's invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    moe.join_room(&room).await.unwrap();
+    let (on_mia, _mia_items) = channel::<Vec<TimelineItem>>();
+    let hers = mia.open_timeline(&room, on_mia).await.unwrap();
+    let (on_moe, mut items) = channel::<Vec<TimelineItem>>();
+    let open = moe.open_timeline(&room, on_moe).await.unwrap();
+    hers.send_text("the kiln is on").await.unwrap();
+    let first = wait_for(&mut items, "the first message at moe", |items| {
+        sent_as(items, "the kiln is on")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+
+    let is = |wanted: bool| {
+        let room = room.clone();
+        move |list: &Vec<RoomSummary>| (find(list, &room)?.marked_unread == wanted).then_some(())
+    };
+    moe.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread", is(true)).await;
+    // The app leaves for the list, and says how far the room was read; twice, as a page that
+    // goes out of sight and is closed then does.
+    for _ in 0..2 {
+        open.mark_left_at(&first).await.unwrap();
+        assert!(marked_at_server(&lab, &moe, &room).await, "left");
+    }
+    // Or it stays, and what comes in is seen, and read.
+    open.watching(true);
+    hers.send_text("it is at 600").await.unwrap();
+    let second = wait_for(&mut items, "the second message at moe", |items| {
+        sent_as(items, "it is at 600")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "read");
+    wait_for_fully_read(&lab, &moe, &room, &second).await;
+    open.watching(false);
+    hers.send_text("it is at 900").await.unwrap();
+    let third = wait_for(&mut items, "the third message at moe", |items| {
+        sent_as(items, "it is at 900")
+    })
+    .await;
+    open.mark_as_read().await.unwrap();
+    open.mark_left_at(&third).await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "read once more");
+    assert!(moe.tending(&room).await.unwrap().marked_unread);
+
+    // Opened again, the room is read, and the mark goes.
+    let (on_again, _again_items) = channel::<Vec<TimelineItem>>();
+    let again = moe.open_timeline(&room, on_again).await.unwrap();
+    again.mark_as_read().await.unwrap();
+    wait_for(&mut rooms, "the mark gone with the opening", is(false)).await;
+    assert!(!marked_at_server(&lab, &moe, &room).await);
+
+    // Marked beside it once more, it goes as the room is marked as read.
+    moe.mark_room_unread(&room, true).await.unwrap();
+    wait_for(&mut rooms, "the room marked as unread again", is(true)).await;
+    again.mark_as_read().await.unwrap();
+    assert!(marked_at_server(&lab, &moe, &room).await, "beside it");
+    moe.mark_room_unread(&room, false).await.unwrap();
+    wait_for(&mut rooms, "the room marked as read", is(false)).await;
+}
+
+/// Whether the server has `room` marked as unread by `app`'s account (`m.marked_unread`).
+async fn marked_at_server(lab: &str, app: &App, room: &str) -> bool {
+    let kept = room_data_at(lab, app, room, "m.marked_unread").await;
+    kept.is_some_and(|kept| kept["unread"] == true)
+}
+
 /// How one keeps a room for oneself: among the favourites, marked as unread, heard of in
 /// full, in part or not at all. The server keeps each, and the list follows.
 #[tokio::test(flavor = "multi_thread")]
@@ -7629,6 +8054,373 @@ async fn a_poll_is_ended_only_by_who_may_end_it() {
     .await;
     let listed = asker.room_polls(&room, None).await.unwrap().polls;
     assert!(listed[0].ended, "in the list too");
+}
+
+/// An edit replaces the same encrypted poll for both people. Once a response is
+/// known even a hidden poll cannot be edited, including after withdrawing the vote.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // follow the same poll from both accounts
+async fn only_the_author_can_edit_a_poll_before_the_first_vote() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, bert) = (format!("pollauthor{run}"), format!("pollvoter{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let voter = register(&lab, &bert, "bert-secret-1").await;
+    let (author, _author_sub, _author_rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (other, _other_sub, mut rooms) = syncing(&store, &lab, &bert, "bert-secret-1").await;
+    let room = author
+        .create_room(Some("Glazes"), &[voter.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    other.join_room(&room).await.unwrap();
+    wait_until_known(&author, &other).await;
+    let (on_author, mut mine) = channel::<Vec<TimelineItem>>();
+    let (on_other, mut theirs) = channel::<Vec<TimelineItem>>();
+    let asking = author.open_timeline(&room, on_author).await.unwrap();
+    let choosing = other.open_timeline(&room, on_other).await.unwrap();
+    let options = ["Blue", "Green", "Red"].map(str::to_owned);
+    asking
+        .send_poll("Which one?", &options[..2], false, false)
+        .await
+        .unwrap();
+    let (id, original) = wait_for(&mut mine, "my sent poll", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                body: EventBody::Poll { .. },
+                editable: true,
+                ..
+            } => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    let (there, ..) = wait_for(&mut theirs, "the poll before editing", |items| {
+        poll_in(items)
+    })
+    .await;
+    assert!(matches!(
+        asking.edit(&id, "Not a text message").await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        choosing
+            .edit_poll(&there, "Not mine", &options, false, false)
+            .await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        asking
+            .edit_poll(&id, "Which?", &options[..1], false, false)
+            .await,
+        Err(Error::PollShape)
+    ));
+    asking
+        .edit_poll(&id, "  Which colours?  ", &options, true, true)
+        .await
+        .unwrap();
+    for (items, own) in [(&mut mine, true), (&mut theirs, false)] {
+        wait_for(items, "the same poll with the new options", |list| {
+            list.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(event),
+                    editable,
+                    body:
+                        EventBody::Poll {
+                            question,
+                            answers,
+                            max_selections: 3,
+                            shows_votes: false,
+                            ended: false,
+                        },
+                    ..
+                } if event == &original
+                    && *editable == own
+                    && question == "Which colours?"
+                    && answers.iter().map(|a| &a.text).eq(&options) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+        })
+        .await;
+    }
+    let listed = polls_once_there(&other, &room, 1).await;
+    assert_eq!(listed.polls.len(), 1);
+    assert_eq!(listed.polls[0].event_id, original);
+    assert_eq!(listed.polls[0].question, "Which colours?");
+    let (_, answers, ..) = poll_in(&theirs.borrow()).unwrap();
+    for selection in [vec![answers[2].id.clone()], vec![]] {
+        let withdrawn = selection.is_empty();
+        choosing.vote(&there, selection).await.unwrap();
+        wait_for(&mut mine, "the response in the hidden poll", |items| {
+            let (_, answers, shows, _) = poll_in(items)?;
+            (!shows && answers.len() == 3 && answers[2].voters.is_empty() == withdrawn)
+                .then_some(())
+        })
+        .await;
+        assert!(matches!(
+            asking
+                .edit_poll(&id, "Too late", &options, false, false)
+                .await,
+            Err(Error::PollNotEditable)
+        ));
+    }
+}
+
+/// Two people in a room of their own, for a poll of the first's: the room's ID, and the poll's
+/// answers and event ID as it was asked.
+struct PollOfTwo {
+    author: App,
+    other: App,
+    room: String,
+    poll: String,
+    /// The room as it goes on, at the author and at the other.
+    asking: TimelineHandle,
+    mine: watch::Receiver<Vec<TimelineItem>>,
+    choosing: TimelineHandle,
+    theirs: watch::Receiver<Vec<TimelineItem>>,
+    /// What keeps their syncing going.
+    _syncing: [(RoomListHandle, watch::Receiver<Vec<RoomSummary>>); 2],
+}
+
+async fn poll_of_two(
+    lab: &str,
+    store: &StoreConfig,
+    names: (&str, &str),
+    encrypted: bool,
+    answers: &[String],
+) -> PollOfTwo {
+    let run = common::run();
+    let (anna, bert) = (format!("{}{run}", names.0), format!("{}{run}", names.1));
+    register(lab, &anna, "anna-secret-1").await;
+    let voter = register(lab, &bert, "bert-secret-1").await;
+    let (author, author_sub, author_rooms) = syncing(store, lab, &anna, "anna-secret-1").await;
+    let (other, other_sub, mut rooms) = syncing(store, lab, &bert, "bert-secret-1").await;
+    let room = author
+        .create_room(Some("Glazes"), &[voter.to_string()], encrypted, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    other.join_room(&room).await.unwrap();
+    if encrypted {
+        wait_until_known(&author, &other).await;
+    }
+    let (on_author, mut mine) = channel::<Vec<TimelineItem>>();
+    let (on_other, mut theirs) = channel::<Vec<TimelineItem>>();
+    let asking = author.open_timeline(&room, on_author).await.unwrap();
+    let choosing = other.open_timeline(&room, on_other).await.unwrap();
+    asking
+        .send_poll("Which one?", answers, false, false)
+        .await
+        .unwrap();
+    let sent = |items: &[TimelineItem]| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(event),
+                body: EventBody::Poll { .. },
+                ..
+            } => Some(event.clone()),
+            _ => None,
+        })
+    };
+    let poll = wait_for(&mut mine, "the poll on the server", |items| sent(items)).await;
+    wait_for(&mut theirs, "the poll at the other", |items| sent(items)).await;
+    PollOfTwo {
+        author,
+        other,
+        room,
+        poll,
+        asking,
+        mine,
+        choosing,
+        theirs,
+        _syncing: [(author_sub, author_rooms), (other_sub, rooms)],
+    }
+}
+
+/// How many chose each answer of the poll among these items.
+fn votes_in(items: &[TimelineItem]) -> Option<Vec<(String, usize)>> {
+    let (_, answers, ..) = poll_in(items)?;
+    Some(
+        answers
+            .into_iter()
+            .map(|answer| (answer.text, answer.voters.len()))
+            .collect(),
+    )
+}
+
+/// A conversation opened at a poll far back (from the list of polls, a search, a link) has
+/// only the few events after it, so it does not know of a vote that came later: the server is
+/// asked before the poll is changed. Before that vote the poll can be changed from there. In an
+/// encrypted room too, where the server cannot tell a vote from what else refers to the poll.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_opened_at_its_place_is_not_changed_after_a_vote_not_seen_there() {
+    let Some(lab) = lab_url() else { return };
+    for encrypted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let options = ["Blue", "Green"].map(str::to_owned);
+        let names = if encrypted {
+            ("pollfara", "pollfarb")
+        } else {
+            ("pollopena", "pollopenb")
+        };
+        let mut it = Box::pin(poll_of_two(&lab, &store, names, encrypted, &options)).await;
+        // More than such a conversation has after its message.
+        for n in 1..=25 {
+            it.choosing.send_text(&format!("line {n}")).await.unwrap();
+        }
+        wait_for(&mut it.mine, "the last line", |items| {
+            has_text(items, "line 25")
+        })
+        .await;
+        let changeable = |items: &[TimelineItem]| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    id,
+                    body: EventBody::Poll { .. },
+                    editable: true,
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+        };
+        // The conversation opened at the poll, which can be changed as far as that knows.
+        let there = async || {
+            let (on_at, mut there) = channel::<Vec<TimelineItem>>();
+            let at = it
+                .author
+                .open_timeline_at(&it.room, &it.poll, on_at)
+                .await
+                .unwrap();
+            let id = wait_for(&mut there, "the poll where it stands", |items| {
+                changeable(items)
+            })
+            .await;
+            assert_eq!(has_text(&there.borrow(), "line 25"), None);
+            (at, id)
+        };
+        let (at, id) = there().await;
+        at.edit_poll(&id, "Which glaze?", &options, false, false)
+            .await
+            .unwrap();
+        let asks = async |app: &App| {
+            let listed = app.room_polls(&it.room, None).await.unwrap().polls;
+            assert_eq!(listed.len(), 1);
+            listed[0].question.clone()
+        };
+        let question = |items: &[TimelineItem]| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    body: EventBody::Poll { question, .. },
+                    ..
+                } => Some(question.clone()),
+                _ => None,
+            })
+        };
+        wait_for(&mut it.theirs, "the change made from there", |items| {
+            (question(items)? == "Which glaze?").then_some(())
+        })
+        .await;
+
+        let (vote, answers, ..) = poll_in(&it.theirs.borrow()).unwrap();
+        it.choosing
+            .vote(&vote, vec![answers[0].id.clone()])
+            .await
+            .unwrap();
+        wait_for(&mut it.mine, "the vote, at the room's latest", |items| {
+            (votes_in(items)?[0].1 == 1).then_some(())
+        })
+        .await;
+        // (Open while the vote came, it was told of it. Opened after, it is not.)
+        drop(at);
+        let (at, id) = there().await;
+        let refused = at.edit_poll(&id, "Too late", &options, false, false).await;
+        assert!(
+            matches!(refused, Err(Error::PollNotEditable)),
+            "encrypted {encrypted}: {refused:?}"
+        );
+        assert_eq!(asks(&it.other).await, "Which glaze?");
+    }
+}
+
+/// A vote sent before its voter had the change to the poll counts for the answer that was
+/// chosen, wherever that stands now, and for nothing where it is gone: never for the one that
+/// came in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vote_that_crosses_a_change_counts_for_what_was_chosen_or_for_nothing() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let options = ["Blue", "Green", "Red"].map(str::to_owned);
+    let names = ("pollcrossa", "pollcrossb");
+    let mut it = Box::pin(poll_of_two(&lab, &store, names, true, &options)).await;
+    let (mine, ..) = poll_in(&it.mine.borrow()).unwrap();
+    let (theirs, before, ..) = poll_in(&it.theirs.borrow()).unwrap();
+    // One in front, and the last one gone.
+    let changed = ["Black", "Blue", "Green"].map(str::to_owned);
+    it.asking
+        .edit_poll(&mine, "Which one?", &changed, false, false)
+        .await
+        .unwrap();
+    for items in [&mut it.mine, &mut it.theirs] {
+        wait_for(items, "the change", |items| {
+            (votes_in(items)?[0].0 == "Black").then_some(())
+        })
+        .await;
+    }
+    let count = |blue: usize| {
+        [("Black", 0), ("Blue", blue), ("Green", 0)].map(|(text, n)| (text.to_owned(), n))
+    };
+    // (As a voter's app sends it that has the poll as it was.)
+    let of = |text: &str| before.iter().find(|a| a.text == text).unwrap().id.clone();
+    for (n, (chosen, counted)) in [("Blue", 1), ("Red", 0), ("Blue", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        it.choosing.vote(&theirs, vec![of(chosen)]).await.unwrap();
+        // (Said after it, so that the vote is there with it.)
+        let said = format!("choice {n}");
+        it.choosing.send_text(&said).await.unwrap();
+        for (whose, items) in [("the author", &mut it.mine), ("the voter", &mut it.theirs)] {
+            wait_for(items, "what was said after the vote", |items| {
+                has_text(items, &said)
+            })
+            .await;
+            assert_eq!(
+                votes_in(&items.borrow()).unwrap(),
+                count(counted),
+                "{chosen}, at {whose}"
+            );
+        }
+    }
+    // And the poll was voted in, whatever the vote was for.
+    let late = it
+        .asking
+        .edit_poll(&mine, "Too late", &options, false, false)
+        .await;
+    assert!(matches!(late, Err(Error::PollNotEditable)), "{late:?}");
 }
 
 /// A poll is asked with a command, shows its answers to everyone, counts each person's
@@ -10181,27 +10973,15 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
             &room,
             "",
             "wave hello.png",
-            "image/png",
             PICTURE.to_vec(),
-            Some(2),
-            Some(2),
             PackUse::Sticker,
         )
         .await
         .unwrap();
     assert_eq!(name, "wave_hello_png");
     assert!(matches!(
-        abel.add_to_pack(
-            &room,
-            "",
-            " … ",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Both,
-        )
-        .await,
+        abel.add_to_pack(&room, "", " … ", PICTURE.to_vec(), PackUse::Both,)
+            .await,
         Err(smaltino_core::Error::StickerNeedsAName)
     ));
     let packs = room_packs(&bente, &room).await;
@@ -10210,7 +10990,7 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
     let sticker = packs[0].images[0].clone();
     assert_eq!(sticker.name, "wave_hello_png");
     assert_eq!(sticker.mime.as_deref(), Some("image/png"));
-    assert_eq!((sticker.width, sticker.height), (Some(2), Some(2)));
+    assert_eq!((sticker.width, sticker.height), (Some(64), Some(48)));
     assert!(sticker.url.starts_with("mxc://"));
 
     // Sent, it is a picture in the conversation, for both.
@@ -10348,15 +11128,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
             .await
             .map(|_| ()),
         guest
-            .fill_pack(
-                &room,
-                &key,
-                "ash",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-            )
+            .fill_pack(&room, &key, "ash", PICTURE.to_vec())
             .await
             .map(|_| ()),
         guest.delete_pack(&room, &key).await,
@@ -10370,15 +11142,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // Two pictures in the first: emoji, as the pack is for emoji. Files of one name both stay.
     for called in ["celadon", "celadon_2"] {
         let name = keeper
-            .fill_pack(
-                &room,
-                &key,
-                "celadon",
-                "image/png",
-                PICTURE.to_vec(),
-                Some(2),
-                Some(2),
-            )
+            .fill_pack(&room, &key, "celadon", PICTURE.to_vec())
             .await
             .unwrap();
         assert_eq!(name, called);
@@ -10404,7 +11168,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         .unwrap();
     assert!(matches!(
         keeper.upload_pack_picture(&room, b"<svg/>".to_vec()).await,
-        Err(Error::BadEmojiZip)
+        Err(Error::PictureRefused(_, NotTaken::Kind))
     ));
     let changed = PackDetails {
         name: "Glazes, all of them".to_owned(),
@@ -10453,16 +11217,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
         keeper.delete_pack(&room, &key).await,
         keeper.change_pack(&room, &key, glazes).await,
         keeper
-            .add_to_pack(
-                &room,
-                &key,
-                "late",
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, &key, "late", PICTURE.to_vec(), PackUse::Both)
             .await
             .map(|_| ()),
     ];
@@ -10491,16 +11246,7 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     // The first pack, deleted, is made again by the next picture for it.
     for name in ["first", "again"] {
         keeper
-            .add_to_pack(
-                &room,
-                "",
-                name,
-                "image/png",
-                PICTURE.to_vec(),
-                None,
-                None,
-                PackUse::Both,
-            )
+            .add_to_pack(&room, "", name, PICTURE.to_vec(), PackUse::Both)
             .await
             .unwrap();
         let seen = guest.room_packs(&room).await.unwrap().packs;
@@ -10540,16 +11286,7 @@ async fn packs_behind_a_link_are_looked_at_first_and_added_in_a_room_that_was_jo
     })
     .await;
     keeper
-        .add_to_pack(
-            &room,
-            "",
-            "celadon",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Both,
-        )
+        .add_to_pack(&room, "", "celadon", PICTURE.to_vec(), PackUse::Both)
         .await
         .unwrap();
     let home = finder
@@ -11032,16 +11769,7 @@ async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy:
 
     // The single upload before confirmation belongs to the existing pack.
     owner
-        .add_to_pack(
-            room,
-            "",
-            "blue_cup",
-            "image/png",
-            PICTURE.to_vec(),
-            None,
-            None,
-            PackUse::Emoji,
-        )
+        .add_to_pack(room, "", "blue_cup", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     assert!(matches!(
@@ -11124,16 +11852,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     ivo.join_room(&room).await.unwrap();
     wait_until_known(&hilde, &ivo).await;
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "blobcat",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Emoji,
-        )
+        .add_to_pack(&room, "", "blobcat", PICTURE.to_vec(), PackUse::Emoji)
         .await
         .unwrap();
     // An emoji only: not among the stickers.
@@ -11155,16 +11874,7 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
     // stickers alike; only who may change the room may change them. A room that holds
     // none lists none.
     hilde
-        .add_to_pack(
-            &room,
-            "",
-            "wave",
-            "image/png",
-            PICTURE.to_vec(),
-            Some(2),
-            Some(2),
-            PackUse::Sticker,
-        )
+        .add_to_pack(&room, "", "wave", PICTURE.to_vec(), PackUse::Sticker)
         .await
         .unwrap();
     let held = ivo.room_packs(&room).await.unwrap().packs;
@@ -11567,6 +12277,147 @@ async fn a_thread_read_first_still_counts_its_answers_under_its_message() {
     assert_eq!(thread, None, "no thread under the latest message");
 }
 
+/// How many answers a thread has is said under its message also once the app was started again,
+/// where only the server knows them all: the store keeps the message without what the server
+/// says of its thread. Until 26 December 2026 nothing was said of the thread then, though the
+/// list of threads had it. An answer that comes counts with those of before, and one that is
+/// deleted no longer.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_thread_from_before_keeps_its_count_when_the_app_starts_again() {
+    const ASKED: &str = "who mixes the slip on Tuesday?";
+    const AFTER: usize = 50;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (yvo_name, xia_name) = (format!("yvocount{run}"), format!("xiacount{run}"));
+    register(&lab, &yvo_name, "yvo-secret-1").await;
+    let xia_id = register(&lab, &xia_name, "xia-secret-1").await;
+    let (yvo, _yvo_sub, _yvo_rooms) = syncing(&store, &lab, &yvo_name, "yvo-secret-1").await;
+    let room = yvo
+        .create_room(Some("Slip notes"), &[xia_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_yvo, mut yvo_items) = channel::<Vec<TimelineItem>>();
+    let yvo_timeline = yvo.open_timeline(&room, on_yvo).await.unwrap();
+    yvo_timeline.send_text(ASKED).await.unwrap();
+    let (question, _) = wait_for(&mut yvo_items, "the question, sent", |items| {
+        message_and_thread(items, ASKED)
+    })
+    .await;
+    let (on_yvo_thread, mut yvo_thread_items) = channel::<Vec<TimelineItem>>();
+    let yvo_thread = yvo
+        .open_thread(&room, &question, on_yvo_thread)
+        .await
+        .unwrap();
+    for answer in ["not me", "nor me", "then I will"] {
+        yvo_thread.send_text(answer).await.unwrap();
+        wait_for(&mut yvo_thread_items, answer, |items| {
+            is_sent(items, answer)
+        })
+        .await;
+    }
+    for n in 1..=AFTER {
+        yvo_timeline
+            .send_text(&format!("bucket {n} is stirred"))
+            .await
+            .unwrap();
+    }
+    wait_while_sending(&mut yvo_items, "all of it sent", |items| {
+        is_sent(items, &format!("bucket {AFTER} is stirred"))
+    })
+    .await;
+
+    let counted = |items: &Vec<TimelineItem>, replies: u32, latest: &str| {
+        let (_, thread) = message_and_thread(items, ASKED)?;
+        let thread = thread?;
+        (thread.replies == replies && thread.latest_text.as_deref() == Some(latest)).then_some(())
+    };
+    let paged_back = async |timeline: &smaltino_core::TimelineHandle,
+                            items: &watch::Receiver<Vec<TimelineItem>>| {
+        let mut steps = 0;
+        while message_and_thread(&items.borrow(), ASKED).is_none() {
+            if timeline.paginate_backwards(20).await.unwrap() {
+                break;
+            }
+            steps += 1;
+            assert!(steps < 20, "the question was never reached");
+        }
+    };
+    let (xia, xia_sub, mut xia_rooms) = syncing(&store, &lab, &xia_name, "xia-secret-1").await;
+    wait_for(&mut xia_rooms, "xia's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    xia.join_room(&room).await.unwrap();
+    // The thread is open before the conversation comes to its message, as from the list of
+    // threads, and read after: what is kept of it with the receipt is not what was known of
+    // it at first.
+    let (on_xia_thread, mut xia_thread_items) = channel::<Vec<TimelineItem>>();
+    let xia_thread = xia
+        .open_thread(&room, &question, on_xia_thread)
+        .await
+        .unwrap();
+    wait_for(&mut xia_thread_items, "the thread at xia's", |items| {
+        is_sent(items, "then I will")
+    })
+    .await;
+    let (on_xia, mut xia_items) = channel::<Vec<TimelineItem>>();
+    let xia_timeline = xia.open_timeline(&room, on_xia).await.unwrap();
+    paged_back(&xia_timeline, &xia_items).await;
+    wait_for(&mut xia_items, "three answers, from the server", |items| {
+        counted(items, 3, "then I will")
+    })
+    .await;
+
+    xia_thread.mark_as_read().await.unwrap();
+    // (Its receipt comes back with the sync, of which nothing is told here.)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    // The app is started again: what it shows comes from its store.
+    drop(xia_thread);
+    drop(xia_timeline);
+    let session = put_away(xia, xia_sub).await;
+    let xia = App::restore(session, None).await.unwrap();
+    let (on_rooms, _xia_rooms) = channel::<Vec<RoomSummary>>();
+    let _xia_sub = xia.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    xia.start_sync().await;
+    let (on_xia, mut xia_items) = channel::<Vec<TimelineItem>>();
+    let xia_timeline = xia.open_timeline(&room, on_xia).await.unwrap();
+    paged_back(&xia_timeline, &xia_items).await;
+    wait_for(&mut xia_items, "three answers, after the start", |items| {
+        counted(items, 3, "then I will")
+    })
+    .await;
+
+    // One more comes; and the one before it is deleted.
+    yvo_thread.send_text("both of us, then").await.unwrap();
+    wait_for(&mut xia_items, "the fourth answer", |items| {
+        counted(items, 4, "both of us, then")
+    })
+    .await;
+    let third = wait_for(&mut yvo_thread_items, "the third answer at yvo", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                body: EventBody::Text { text, .. },
+                ..
+            } if text == "then I will" => Some(id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    yvo_thread.delete(&third).await.unwrap();
+    wait_for(&mut xia_items, "three answers again", |items| {
+        counted(items, 3, "both of us, then")
+    })
+    .await;
+}
+
 /// What stands in a conversation, in order: the text of each message, and `"(new)"` for
 /// the line above what is new.
 fn texts_and_new_line(items: &[TimelineItem]) -> Vec<String> {
@@ -11650,16 +12501,189 @@ async fn the_new_line_stands_where_the_reader_left() {
         },
     )
     .await;
+
+    // He leaves it, and comes back with nothing new. With the end before him he sees come in
+    // what is said next: no line stands above it. What is said once he looks away has one.
+    let (five, _) = wait_for(&mut finn_items, "the last message at finn", |items| {
+        message_and_thread(items, "five")
+    })
+    .await;
+    finn_timeline.mark_left_at(&five).await.unwrap();
+    drop(finn_timeline);
+    let (on_finn, mut finn_items) = channel::<Vec<TimelineItem>>();
+    let finn_timeline = finn.open_timeline(&room, on_finn).await.unwrap();
+    finn_timeline.watching(true);
+    emma_timeline.send_text("six").await.unwrap();
+    wait_for(&mut finn_items, "what he sees come in", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "four", "five", "six"]).then_some(())
+    })
+    .await;
+    finn_timeline.watching(false);
+    // Left there, as an app that is put away does, the way to what is new leads there, though
+    // the line was at that place already.
+    let (six, _) = wait_for(&mut finn_items, "what he saw, at finn", |items| {
+        message_and_thread(items, "six")
+    })
+    .await;
+    finn_timeline.mark_left_at(&six).await.unwrap();
+    assert_eq!(finn_timeline.left_at(), Some(six));
+    emma_timeline.send_text("seven").await.unwrap();
+    wait_for(
+        &mut finn_items,
+        "the line above what came as he looked away",
+        |items| {
+            (texts_and_new_line(items)
+                == [
+                    "one", "two", "three", "four", "five", "six", "(new)", "seven",
+                ])
+            .then_some(())
+        },
+    )
+    .await;
+}
+
+/// What the reader sees come in is read, at the server too, without their leaving: an app that
+/// ends without a word, or another device of theirs, has no line above it. Where the server is
+/// slow, what came in the meantime is told in one request, for the last of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_at_the_server() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ella_name, fred_name) = (format!("seenella{run}"), format!("seenfred{run}"));
+    register(&lab, &ella_name, "ella-secret-1").await;
+    let fred_id = register(&lab, &fred_name, "fred-secret-1").await;
+    let (ella, _ella_sub, _ella_rooms) = syncing(&store, &lab, &ella_name, "ella-secret-1").await;
+    let (fred, _fred_sub, mut fred_rooms) =
+        syncing(&store, proxy.url(), &fred_name, "fred-secret-1").await;
+    let room = ella
+        .create_room(Some("Seen here"), &[fred_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut fred_rooms, "fred's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    fred.join_room(&room).await.unwrap();
+    let (on_ella, _ella_items) = channel::<Vec<TimelineItem>>();
+    let ella_timeline = ella.open_timeline(&room, on_ella).await.unwrap();
+    let (on_fred, mut fred_items) = channel::<Vec<TimelineItem>>();
+    let fred_timeline = fred.open_timeline(&room, on_fred).await.unwrap();
+    ella_timeline.send_text("one").await.unwrap();
+    let one = wait_for(&mut fred_items, "the first message at fred", |items| {
+        sent_as(items, "one")
+    })
+    .await;
+    fred_timeline.mark_left_at(&one).await.unwrap();
+    wait_for_fully_read(&lab, &fred, &room, &one).await;
+
+    // Back at the end of it, he sees three come in, the first of them noted slowly.
+    let noting = serde_json::json!({ "path": "/receipt/m.fully_read/" });
+    let before = proxy.log(&noting).await.len();
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/receipt/m.fully_read/" }))
+        .await;
+    fred_timeline.watching(true);
+    ella_timeline.send_text("two").await.unwrap();
+    proxy
+        .wait_for("the second message noted", &noting, |noted| {
+            (noted.len() > before).then_some(())
+        })
+        .await;
+    for text in ["three", "four"] {
+        ella_timeline.send_text(text).await.unwrap();
+    }
+    let four = wait_for(&mut fred_items, "all of it, under no line", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "four"]).then_some(())?;
+        sent_as(items, "four")
+    })
+    .await;
+    proxy.remove(slow).await;
+    wait_for_fully_read(&lab, &fred, &room, &four).await;
+    let noted = proxy.log(&noting).await;
+    assert_eq!(
+        noted.len() - before,
+        2,
+        "for the first and the last: {noted:#?}"
+    );
+}
+
+/// The same in a room just joined, opened the moment the server has let the reader in, as the
+/// apps do: their joining, which comes in after that, is where they have read up to, and what
+/// they see come in after it is told. (Nothing was, until they left, where the room was opened
+/// before their joining came: `UnreadAwayTest` on Android waited for it in vain, 26 December
+/// 2026.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_in_a_room_just_joined() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gwen_name, hugo_name) = (format!("joingwen{run}"), format!("joinhugo{run}"));
+    register(&lab, &gwen_name, "gwen-secret-1").await;
+    let hugo_id = register(&lab, &hugo_name, "hugo-secret-1").await;
+    let (gwen, _gwen_sub, _gwen_rooms) = syncing(&store, &lab, &gwen_name, "gwen-secret-1").await;
+    let room = gwen
+        .create_room(Some("Just joined"), &[hugo_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_gwen, mut gwen_items) = channel::<Vec<TimelineItem>>();
+    let gwen_timeline = gwen.open_timeline(&room, on_gwen).await.unwrap();
+    gwen_timeline.send_text("before he came").await.unwrap();
+    wait_for(&mut gwen_items, "the first message sent", |items| {
+        is_sent(items, "before he came")
+    })
+    .await;
+    let (hugo, _hugo_sub, mut hugo_rooms) =
+        syncing(&store, proxy.url(), &hugo_name, "hugo-secret-1").await;
+    wait_for(&mut hugo_rooms, "hugo's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+
+    // (The sync's answer is on its way as he opens it: nothing of the room is there yet.)
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/sync" }))
+        .await;
+    hugo.join_room(&room).await.unwrap();
+    let (on_hugo, mut hugo_items) = channel::<Vec<TimelineItem>>();
+    let hugo_timeline = hugo.open_timeline(&room, on_hugo).await.unwrap();
+    hugo_timeline.watching(true);
+    assert!(hugo_items.borrow().is_empty(), "opened before any of it");
+    proxy.remove(slow).await;
+    wait_for(&mut hugo_items, "what was said before he came", |items| {
+        has_text(items, "before he came")
+    })
+    .await;
+    // (What the room holds by now did not come in before his eyes.)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    gwen_timeline.send_text("welcome").await.unwrap();
+    let welcome = wait_for(&mut hugo_items, "the welcome", |items| {
+        sent_as(items, "welcome")
+    })
+    .await;
+    wait_for_fully_read(&lab, &hugo, &room, &welcome).await;
 }
 
 /// Leaving a conversation without closing it, as an app that is put away with it open
 /// does, moves its line too: back, what is new begins where the reader left it then, and
 /// the way to what is new leads there; not to where they had left it the time before it
 /// was opened. (It led there on iOS after a night away, far above what came in the night,
-/// 25 November 2026.)
+/// 25 November 2026.) Nor does it wait for the server to have heard, which on a slow connection
+/// may be after the reader is back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_new_line_follows_a_reader_who_left_it_open() {
     let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
         base: dir.path().to_str().unwrap().to_owned(),
@@ -11671,7 +12695,7 @@ async fn the_new_line_follows_a_reader_who_left_it_open() {
     let otto_id = register(&lab, &otto_name, "otto-secret-1").await;
     let (nell, _nell_sub, _nell_rooms) = syncing(&store, &lab, &nell_name, "nell-secret-1").await;
     let (otto, _otto_sub, mut otto_rooms) =
-        syncing(&store, &lab, &otto_name, "otto-secret-1").await;
+        syncing(&store, proxy.url(), &otto_name, "otto-secret-1").await;
     let room = nell
         .create_room(Some("Kiln log"), &[otto_id.to_string()], false, None)
         .await
@@ -11718,27 +12742,40 @@ async fn the_new_line_follows_a_reader_who_left_it_open() {
     })
     .await;
     otto_timeline.mark_as_read().await.unwrap();
-    otto_timeline.mark_left_at(&three).await.unwrap();
-    assert_eq!(
-        otto_timeline.left_at().as_deref(),
-        Some(three.as_str()),
-        "the way to what is new leads to where he left it now"
-    );
-    // (No line with nothing under it.)
-    wait_for(&mut otto_items, "no line at the foot", |items| {
-        (texts_and_new_line(items) == ["one", "two", "three"]).then_some(())
-    })
-    .await;
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "stall", "path": "/receipt/m.fully_read/" }))
+        .await;
+    let away = async {
+        // (No line with nothing under it.)
+        wait_for(&mut otto_items, "no line at the foot", |items| {
+            (texts_and_new_line(items) == ["one", "two", "three"]).then_some(())
+        })
+        .await;
+        assert_eq!(
+            otto_timeline.left_at().as_deref(),
+            Some(three.as_str()),
+            "the way to what is new leads to where he left it now"
+        );
 
-    // What is said while he is away comes in under the line where he left.
-    for text in ["four", "five"] {
-        nell_timeline.send_text(text).await.unwrap();
-    }
-    wait_for(&mut otto_items, "the line after where he left", |items| {
-        (texts_and_new_line(items) == ["one", "two", "three", "(new)", "four", "five"])
-            .then_some(())
-    })
-    .await;
+        // What is said while he is away comes in under the line where he left.
+        for text in ["four", "five"] {
+            nell_timeline.send_text(text).await.unwrap();
+        }
+        wait_for(&mut otto_items, "the line after where he left", |items| {
+            (texts_and_new_line(items) == ["one", "two", "three", "(new)", "four", "five"])
+                .then_some(())
+        })
+        .await;
+        assert_eq!(
+            fully_read_at(&lab, &otto, &room).await.as_deref(),
+            Some(one.as_str()),
+            "the server has not heard of it"
+        );
+        proxy.remove(slow).await;
+    };
+    let (told, ()) = tokio::join!(otto_timeline.mark_left_at(&three), away);
+    told.unwrap();
+    wait_for_fully_read(&lab, &otto, &room, &three).await;
 }
 
 /// What a conversation shows, in order, for the line above what is new: the words of each
@@ -11772,11 +12809,17 @@ fn sent_as(items: &[TimelineItem], words: &str) -> Option<String> {
 
 /// Up to where `app`'s account has read `room`, as the server keeps it (`m.fully_read`).
 async fn fully_read_at(lab: &str, app: &App, room: &str) -> Option<String> {
+    let kept = room_data_at(lab, app, room, "m.fully_read").await?;
+    kept["event_id"].as_str().map(str::to_owned)
+}
+
+/// What the server keeps of `kind` for `app`'s account with `room`.
+async fn room_data_at(lab: &str, app: &App, room: &str, kind: &str) -> Option<serde_json::Value> {
     let me = app.user_id().replace('@', "%40").replace(':', "%3A");
     let room = room.replace('!', "%21").replace(':', "%3A");
-    let answer: serde_json::Value = reqwest::Client::new()
+    reqwest::Client::new()
         .get(format!(
-            "{lab}/_matrix/client/v3/user/{me}/rooms/{room}/account_data/m.fully_read"
+            "{lab}/_matrix/client/v3/user/{me}/rooms/{room}/account_data/{kind}"
         ))
         .bearer_auth(token(app))
         .send()
@@ -11784,8 +12827,7 @@ async fn fully_read_at(lab: &str, app: &App, room: &str) -> Option<String> {
         .ok()?
         .json()
         .await
-        .ok()?;
-    answer["event_id"].as_str().map(str::to_owned)
+        .ok()
 }
 
 /// Waits until the server has `app`'s account read `room` up to `event`.
@@ -12515,6 +13557,100 @@ async fn a_room_is_opened_at_a_message_from_long_ago() {
         .collect();
     let wanted: Vec<String> = (1..=SAID).map(|n| format!("word {n}")).collect();
     assert_eq!(words, wanted);
+}
+
+/// A part of a room that was open before is as the room is now when it is opened again: what
+/// was corrected since has its new words, and what was deleted is gone. (The SDK keeps such a
+/// part, and tells it nothing of what happens in the room while nobody looks at it.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_a_room_opened_again_is_as_it_is_now() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("again{}", common::run());
+    register(&lab, &name, "again-secret-1").await;
+    let http = reqwest::Client::new();
+    let access = api_login(&lab, &name, "again-secret-1").await;
+    let room = api_create_public_room(&lab, &access, "Kiln log", &name).await;
+    let mut said = Vec::new();
+    for n in 0..60 {
+        said.push(api_say_id(&http, &lab, &access, &room, &format!("firing {n}")).await);
+    }
+
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "again-secret-1").await;
+    wait_for(&mut rooms, "the room in the list", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_live, mut live) = channel::<Vec<TimelineItem>>();
+    let _live = app.open_timeline(&room, on_live).await.unwrap();
+    wait_for(&mut live, "the latest", |items| {
+        has_text(items, "firing 59")
+    })
+    .await;
+
+    let (on_first, mut first) = channel::<Vec<TimelineItem>>();
+    let there = app
+        .open_timeline_at(&room, &said[10], on_first)
+        .await
+        .unwrap();
+    wait_for(
+        &mut first,
+        "a word far back, and the one before it",
+        |items| {
+            has_text(items, "firing 9")?;
+            has_text(items, "firing 10")
+        },
+    )
+    .await;
+    drop(there);
+
+    let events = format!("{lab}/_matrix/client/v3/rooms/{room}");
+    let correction = json!({
+        "msgtype": "m.text", "body": "* firing 10, too hot",
+        "m.new_content": { "msgtype": "m.text", "body": "firing 10, too hot" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": said[10] },
+    });
+    for (path, body) in [
+        ("send/m.room.message/corrected".to_owned(), correction),
+        (format!("redact/{}/gone", said[9]), json!({})),
+    ] {
+        http.put(format!("{events}/{path}"))
+            .bearer_auth(&access)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    // (Sync has brought both by the time that it brings what was said after them.)
+    api_say_id(&http, &lab, &access, &room, "the kiln is cold").await;
+    wait_for(&mut live, "what was said since", |items| {
+        has_text(items, "the kiln is cold")
+    })
+    .await;
+
+    let (on_again, mut again) = channel::<Vec<TimelineItem>>();
+    let _there = app
+        .open_timeline_at(&room, &said[10], on_again)
+        .await
+        .unwrap();
+    wait_for(&mut again, "the words as they are now", |items| {
+        has_text(items, "firing 10, too hot")?;
+        has_text(items, "firing 11")
+    })
+    .await;
+    assert_eq!(
+        has_text(&again.borrow(), "firing 9"),
+        None,
+        "what was deleted is still there"
+    );
 }
 
 /// How many messages the room of the tests of going far back holds (`JUMP_SAID` changes it:
@@ -13676,8 +14812,100 @@ async fn messages_are_pinned_and_unpinned() {
     let left = ilse.pins(&room).await.unwrap().messages;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].event_id, hot);
+    pinned_and_deleted(&ilse, &joop, &ilse_timeline, &mut ilse_items, &room, &hot).await;
 
     pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
+}
+
+/// A pinned message far above what a conversation holds is corrected, then deleted, and another
+/// is unpinned, all from another device: nothing new is said in the room for it, and the list
+/// over the conversation is told to be asked for anew each time, when what it is told has the
+/// change. (It kept the deleted message until something was said, or the list was opened.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_happens_to_a_pinned_message_far_back_is_told() {
+    let Some(lab) = lab_url() else { return };
+    let (dir, other_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store = |dir: &tempfile::TempDir| StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("wubbe{}", common::run());
+    register(&lab, &name, "wubbe-secret-1").await;
+    let (wubbe, _sub, _rooms) = syncing(&store(&dir), &lab, &name, "wubbe-secret-1").await;
+    let room = (wubbe.create_room(Some("Kiln rota"), &[], false, None).await).unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = wubbe.open_timeline(&room, on_items).await.unwrap();
+    let sent = |items: &[TimelineItem], text: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                ..
+            } if text_of(item) == Some(text) => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    };
+    let mut pinned = Vec::new();
+    for text in ["the old rota", "never open it hot"] {
+        timeline.send_text(text).await.unwrap();
+        let (id, event) = wait_for(&mut items, text, |items| sent(items, text)).await;
+        wubbe.set_pinned(&room, &event, true).await.unwrap();
+        pinned.push((id, event));
+    }
+    let [(rota_item, rota), (_, hot)] = &pinned[..] else {
+        unreachable!()
+    };
+    for n in 0..40 {
+        timeline.send_text(&format!("load {n}")).await.unwrap();
+    }
+    wait_for(&mut items, "the last load sent", |items| {
+        sent(items, "load 39")
+    })
+    .await;
+
+    // The other device holds the latest few of the conversation, and both that are pinned.
+    let (other, _other_sub, mut other_rooms) =
+        syncing(&store(&other_dir), &lab, &name, "wubbe-secret-1").await;
+    wait_for(&mut other_rooms, "the room on the other device", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_there, mut there) = channel::<Vec<TimelineItem>>();
+    let _there = other.open_timeline(&room, on_there).await.unwrap();
+    wait_for(&mut there, "the latest there", |items| {
+        has_text(items, "load 39")
+    })
+    .await;
+    assert_eq!(has_text(&there.borrow(), "the old rota"), None);
+    let (on_change, mut told) = collecting::<u32>();
+    let _changes = other.subscribe_pin_changes(&room, on_change).unwrap();
+    pinned_come_to(&other, &room, &[hot.clone(), rota.clone()]).await;
+    // (Its own state of the room may come a moment later, and is told too.)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut before = told.borrow().len();
+
+    let changes: [(&str, Vec<(&str, bool)>); 3] = [
+        (
+            "corrected",
+            vec![("never open it hot", false), ("the new rota", true)],
+        ),
+        ("deleted", vec![("never open it hot", false)]),
+        ("unpinned", vec![]),
+    ];
+    for (what, wanted) in changes {
+        match what {
+            "corrected" => timeline.edit(rota_item, "the new rota").await.unwrap(),
+            "deleted" => timeline.delete(rota_item).await.unwrap(),
+            _ => wubbe.set_pinned(&room, hot, false).await.unwrap(),
+        }
+        wait_for(&mut told, what, |told| (told.len() > before).then_some(())).await;
+        let listed = other.pins(&room).await.unwrap().messages;
+        let said: Vec<_> = (listed.iter())
+            .map(|one| (one.text.as_deref().unwrap_or_default(), one.edited))
+            .collect();
+        assert_eq!(said, wanted, "right after it was told of: {what}");
+        before = told.borrow().len();
+    }
 }
 
 /// Pins and unpins asked for at the same moment, as fast touches in an app can ask for
@@ -13771,6 +14999,80 @@ async fn pins_changed_at_the_same_moment_all_hold() {
         kept,
         "and so in the list: {listed:?}"
     );
+}
+
+/// A pinned message that is deleted is listed no more, at the one who deleted it and at
+/// someone else, as soon as their conversations show that it is; what else is pinned (`kept`)
+/// stays.
+async fn pinned_and_deleted(
+    ilse: &App,
+    joop: &App,
+    ilse_timeline: &smaltino_core::TimelineHandle,
+    ilse_items: &mut watch::Receiver<Vec<TimelineItem>>,
+    room: &str,
+    kept: &str,
+) {
+    let (on_joop, mut joop_items) = channel::<Vec<TimelineItem>>();
+    let _joop_timeline = joop.open_timeline(room, on_joop).await.unwrap();
+    ilse_timeline.send_text("the old rota").await.unwrap();
+    let (id, old) = wait_for(ilse_items, "the old rota sent", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                ..
+            } if text_of(item) == Some("the old rota") => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    wait_for(&mut joop_items, "the old rota at joop", |items| {
+        has_text(items, "the old rota")
+    })
+    .await;
+    ilse.set_pinned(room, &old, true).await.unwrap();
+    let both = [old.clone(), kept.to_owned()];
+    for app in [ilse, joop] {
+        pinned_come_to(app, room, &both).await;
+    }
+    ilse_timeline.delete(&id).await.unwrap();
+    for (app, items) in [(ilse, ilse_items), (joop, &mut joop_items)] {
+        wait_for(items, "the old rota deleted", |items| {
+            items
+                .iter()
+                .any(|item| {
+                    matches!(item, TimelineItem::Event { event_id: Some(event), body: EventBody::Redacted, .. }
+                        if *event == old)
+                })
+                .then_some(())
+        })
+        .await;
+        let listed: Vec<_> = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        assert_eq!(
+            listed,
+            [kept],
+            "right after the conversation shows it deleted"
+        );
+    }
+}
+
+/// Waits until `app` lists just the messages `wanted` as pinned in `room`, in that order.
+async fn pinned_come_to(app: &App, room: &str, wanted: &[String]) {
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        listed = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        if listed == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("pinned: {listed:?}, not {wanted:?}");
 }
 
 /// A pinned message that its sender corrects is listed as it reads now, marked as
@@ -13999,6 +15301,68 @@ async fn a_late_answer_about_pins_cannot_undo_a_new_pin() {
     assert_eq!(writes.len(), 2);
     assert_eq!(at_server().await, json!([blue, green, red]));
     assert_eq!(ids(app.pins(&room).await.unwrap()), [red, green, blue]);
+}
+
+/// Deleted messages that are still pinned take no place in the list from an older pin that
+/// stands: more of them than the list is long, pinned after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_pin_is_listed_under_many_deleted_ones() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("oldpin{}", common::run());
+    register(&lab, &name, "oldpin-secret-1").await;
+    // (All of it before this device is there: it learns of the deletions with the messages.)
+    let http = reqwest::Client::new();
+    let access = api_login(&lab, &name, "oldpin-secret-1").await;
+    let alias = format!("oldpin{}", common::run());
+    let room = api_create_public_room(&lab, &access, "Shelf", &alias).await;
+    let old = api_say_id(&http, &lab, &access, &room, "the oldest pin").await;
+    let mut pinned = vec![old.clone()];
+    for n in 0..51 {
+        let gone = api_say_id(&http, &lab, &access, &room, &format!("gone {n}")).await;
+        http.put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/redact/{gone}/{n}"
+        ))
+        .bearer_auth(&access)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        pinned.push(gone);
+    }
+    http.put(format!(
+        "{lab}/_matrix/client/v3/rooms/{room}/state/m.room.pinned_events/"
+    ))
+    .bearer_auth(&access)
+    .json(&json!({"pinned": pinned}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "oldpin-secret-1").await;
+    wait_for(&mut rooms, "the shelf in the list", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        let pins = app.pins(&room).await.unwrap().messages;
+        listed = pins.into_iter().map(|pin| pin.event_id).collect();
+        if listed == [old.clone()] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the older pin alone is listed: {} are", listed.len());
 }
 
 /// Asks for what came before until `done` holds, as a view does with a timeline that the
@@ -14392,18 +15756,15 @@ async fn ones_own_pack_of_stickers_goes_everywhere() {
     assert!(own.room_id.is_none() && own.may_change && own.everywhere);
     assert_eq!((own.name.as_str(), own.images.len()), ("My stickers", 0));
 
-    let url = lot
-        .upload_for_pack("image/png", PICTURE.to_vec())
-        .await
-        .unwrap();
-    assert!(url.starts_with("mxc://"));
+    let wave = lot.upload_for_pack("wave", PICTURE.to_vec()).await.unwrap();
+    assert!(wave.url.starts_with("mxc://"));
     let wave = smaltino_core::PackImage {
+        url: wave.url,
         name: "wave".to_owned(),
-        url,
         body: "A hand waving".to_owned(),
         mime: Some("image/png".to_owned()),
-        width: Some(2),
-        height: Some(2),
+        width: Some(64),
+        height: Some(48),
         size: Some(PICTURE.len() as u64),
     };
     lot.put_in_own_pack(vec![wave.clone()], Some("Drawn by Lot"), PackUse::Both)
@@ -14433,6 +15794,75 @@ async fn ones_own_pack_of_stickers_goes_everywhere() {
     lot.remove_from_own_pack("wave").await.unwrap();
     assert_eq!(lot.image_packs(&room).await.unwrap()[0].images, []);
     assert!(lot.remove_from_own_pack("wave").await.is_err());
+}
+
+/// The settings of a room are followed: what another changes is heard, whoever may do more now
+/// hears that too, and a room that was only just made comes to say all of them. What is written
+/// in it says nothing of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_of_a_room_are_followed() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wobke_name, sjoerdtje_name) = (format!("wobke{run}"), format!("sjoerdtje{run}"));
+    register(&lab, &wobke_name, "wobke-secret-1").await;
+    let sjoerdtje_id = register(&lab, &sjoerdtje_name, "sjoerdtje-secret-1").await;
+    let (wobke, _wobke_sub, _wobke_rooms) =
+        syncing(&store, &lab, &wobke_name, "wobke-secret-1").await;
+    let (sjoerdtje, _sjoerdtje_sub, mut sjoerdtje_rooms) =
+        syncing(&store, &lab, &sjoerdtje_name, "sjoerdtje-secret-1").await;
+    let room = wobke
+        .create_room(Some("Kiln shed"), &[sjoerdtje_id.to_string()], false, None)
+        .await
+        .unwrap();
+    // Asked for at once, before all of the room is there.
+    let (on_wobke, mut at_wobke) = collecting::<RoomSettings>();
+    let _wobke_listens = wobke.subscribe_room_settings(&room, on_wobke).unwrap();
+    wait_for(&mut at_wobke, "all of it hers to change", |all| {
+        let now = all.last()?;
+        (now.may_set_joining && now.may_set_levels && now.may_set_address).then_some(())
+    })
+    .await;
+
+    wait_for(&mut sjoerdtje_rooms, "sjoerdtje's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    sjoerdtje.join_room(&room).await.unwrap();
+    let (on_sjoerdtje, mut at_sjoerdtje) = collecting::<RoomSettings>();
+    let _sjoerdtje_listens = sjoerdtje
+        .subscribe_room_settings(&room, on_sjoerdtje)
+        .unwrap();
+    wait_for(&mut at_sjoerdtje, "what he sees of it", |all| {
+        let now = all.last()?;
+        (now.joining == Joining::Invited && !now.may_set_joining).then_some(())
+    })
+    .await;
+    wobke.set_joining(&room, Joining::Anyone).await.unwrap();
+    wait_for(&mut at_sjoerdtje, "that anyone may join now", |all| {
+        (all.last()?.joining == Joining::Anyone).then_some(())
+    })
+    .await;
+    wobke
+        .set_role(&room, sjoerdtje_id.as_str(), Role::Moderator)
+        .await
+        .unwrap();
+    wait_for(
+        &mut at_sjoerdtje,
+        "that he may change that himself",
+        |all| all.last()?.may_set_joining.then_some(()),
+    )
+    .await;
+    // What is written in it says nothing of them.
+    let told = |at: &watch::Receiver<Vec<RoomSettings>>| at.borrow().len();
+    let before = (told(&at_wobke), told(&at_sjoerdtje));
+    wobke.answer(&room, "the kiln is warm").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!((told(&at_wobke), told(&at_sjoerdtje)), before);
 }
 
 /// A room is run by those its rules let: who may come in, who may read what went before,
@@ -14540,12 +15970,107 @@ async fn a_room_is_run_by_its_settings() {
     assert!(raised, "noor was not made a moderator");
     assert!(!noor.room_settings(&room).await.unwrap().may_set_levels);
 
+    // The topic is changed by anyone from now on, the name and the picture as before.
+    let mut topic = levels;
+    topic.topic = Role::Member;
+    mies.set_levels(&room, levels, topic).await.unwrap();
+    assert_eq!(mies.room_settings(&room).await.unwrap().levels, topic);
+
+    // All of it put back: not by Noor, and she is a moderator still.
+    assert!(noor.reset_levels(&room).await.is_err());
+    assert_eq!(mies.room_settings(&room).await.unwrap().levels, topic);
+    mies.reset_levels(&room).await.unwrap();
+    let reset = mies.room_settings(&room).await.unwrap();
+    assert_eq!(
+        reset.levels,
+        smaltino_core::Levels {
+            say: Role::Member,
+            invite: Role::Member,
+            remove: Role::Moderator,
+            ban: Role::Moderator,
+            delete: Role::Moderator,
+            name: Role::Moderator,
+            topic: Role::Moderator,
+            avatar: Role::Moderator,
+            settings: Role::Moderator,
+        }
+    );
+    assert_eq!(
+        (reset.joining, reset.history),
+        (Joining::Anyone, History::SinceJoined)
+    );
+    let kept = power_levels_at_server(&lab, &mies, &room).await;
+    assert_eq!(kept["users"][noor_id.as_str()], 50, "{kept}");
+
     // The address is taken away again; encryption is switched on, and stays on.
     mies.set_address(&room, None).await.unwrap();
     mies.encrypt_room(&room).await.unwrap();
     let last = mies.room_settings(&room).await.unwrap();
     assert_eq!(last.address, None);
     assert!(last.encrypted && !last.may_encrypt);
+}
+
+/// An underlined word goes as Matrix's element for it and not in the plain text; to correct
+/// the message it is there with its marks, and stays underlined.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_underlined_word_is_corrected_with_its_marks() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("under{}", common::run());
+    register(&lab, &name, "under-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "under-secret-1").await;
+    let room = app
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(&room, on_items).await.unwrap();
+    let there = |items: &[TimelineItem], wanted: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(_),
+                body: EventBody::Text { text, html },
+                typed,
+                ..
+            } if text == wanted => Some((id.clone(), html.clone(), typed.clone())),
+            _ => None,
+        })
+    };
+    timeline
+        .send_text("fire it <u>slowly</u>, **not** fast")
+        .await
+        .unwrap();
+    let (id, html, typed) = wait_for(&mut items, "the message sent", |items| {
+        there(items, "fire it slowly, **not** fast")
+    })
+    .await;
+    assert_eq!(
+        html.as_deref(),
+        Some("fire it <u>slowly</u>, <strong>not</strong> fast")
+    );
+    let typed = typed.expect("what was typed");
+    assert_eq!(typed, "fire it <u>slowly</u>, **not** fast");
+    timeline
+        .edit(&id, &typed.replace("fast", "at once"))
+        .await
+        .unwrap();
+    let (_, html, typed) = wait_for(&mut items, "the message corrected", |items| {
+        there(items, "fire it slowly, **not** at once")
+    })
+    .await;
+    assert_eq!(
+        html.as_deref(),
+        Some("fire it <u>slowly</u>, <strong>not</strong> at once")
+    );
+    assert_eq!(
+        typed.as_deref(),
+        Some("fire it <u>slowly</u>, **not** at once")
+    );
 }
 
 /// Changes a room's power levels over the plain API, as another client would: `change`
@@ -14926,8 +16451,13 @@ async fn state_takes_fifty_where_the_power_levels_do_not_say() {
     );
     for settings in [&made, &ordinary, &moderator] {
         assert_eq!(
-            (settings.levels.settings, settings.levels.describe),
-            (Role::Moderator, Role::Moderator)
+            [
+                settings.levels.settings,
+                settings.levels.name,
+                settings.levels.topic,
+                settings.levels.avatar,
+            ],
+            [Role::Moderator; 4]
         );
     }
     // Hessel, at 0, is offered none of it; Wieke, at 50, and Tjitske all of it.
@@ -15108,10 +16638,10 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
     // (`append` false, as Synapse does), and the soak runs this test in three strands at once.
     let pushkey = format!("piens-phone-{run}");
     // Asked twice, there is still one. The second time with a tag for the account, as an
-    // app that is woken for several accounts through one key gives it (iOS): it goes into
-    // the pusher's data, in the place of none.
+    // app that is woken for several accounts through one key gives it (iOS), and with there
+    // being several: both go into the pusher's data, in the place of none.
     let tag = "5e0b9a7c41d2";
-    for account in [None, Some(tag)] {
+    for (account, several) in [(None, false), (Some(tag), true)] {
         pien.set_pusher(
             &gateway,
             "net.oele.smaltino",
@@ -15119,6 +16649,7 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
             "Pien's phone",
             "nl",
             account,
+            several,
         )
         .await
         .unwrap();
@@ -15131,6 +16662,7 @@ async fn a_pusher_has_the_homeserver_knock_at_the_gateway() {
     assert_eq!(kept[0]["app_display_name"], "Smaltino", "{kept:?}");
     assert_eq!(kept[0]["kind"], "http");
     assert_eq!(kept[0]["data"]["account"], tag, "{kept:?}");
+    assert_eq!(kept[0]["data"]["several"], true, "{kept:?}");
     // What the settings ask, to say whether push works: this key yes, another not.
     assert!(
         pien.has_pusher("net.oele.smaltino", &pushkey)
@@ -15435,11 +16967,27 @@ async fn email_addresses_are_added_by_code_or_link_and_taken_off() {
         std::slice::from_ref(&first)
     );
 
-    // An address is on one account only.
-    assert!(matches!(
-        other.send_email_code(&first).await,
-        Err(Error::EmailInUse)
-    ));
+    // An address is on one account only. A server says so to whoever asks, or in the mail alone,
+    // which then has no code.
+    match other.send_email_code(&first).await {
+        Err(Error::EmailInUse) => {}
+        Ok(()) => {
+            let mail = common::mail_to(&first).await;
+            assert!(mail.contains("already on an account"), "{mail}");
+            for guess in [None, Some("123456".to_owned())] {
+                let guessed = guess.is_some();
+                let added = other.add_email(&first, guess, "mailother-secret-1").await;
+                match added {
+                    Err(Error::WrongEmailCode) if guessed => {}
+                    Err(Error::EmailNotConfirmed) if !guessed => {}
+                    more => panic!("{more:?}"),
+                }
+            }
+            let none = other.email_addresses().await.unwrap().addresses;
+            assert_eq!(none, Vec::<String>::new());
+        }
+        Err(e) => panic!("{e:?}"),
+    }
 
     // By the link, opened as from the mail.
     app.send_email_code(&second).await.unwrap();
@@ -15665,6 +17213,7 @@ async fn shields_and_identities_that_changed() {
     })
     .await;
     assert!(!ugo_change.was_verified, "{ugo_change:?}");
+    assert!(!ugo_change.own_is_new, "{ugo_change:?}");
     tamsin.accept_identity(ugo_id.as_str()).await.unwrap();
     wait_for(
         &mut identity_changes,
@@ -15714,6 +17263,7 @@ async fn shields_and_identities_that_changed() {
     )
     .await;
     assert!(ugo_change.was_verified, "{ugo_change:?}");
+    assert!(!ugo_change.own_is_new, "{ugo_change:?}");
     // The SDK judges a message key once, as it arrives: one Ugo made before starting over
     // keeps the verdict it had. Someone who starts over has new devices with new keys; here
     // the device is the same, so its key is made anew.
@@ -15746,6 +17296,42 @@ async fn shields_and_identities_that_changed() {
         "the verification withdrawn",
         |changed| changed.is_empty().then_some(()),
     )
+    .await;
+
+    // Verified once more; and now it is Tamsin who starts over. Ugo is no longer verified, as her
+    // new identity never vouched for him; his own is what it was.
+    let ugo_identity = tamsin.client().encryption();
+    let ugo_identity = async || {
+        ugo_identity
+            .get_user_identity(&ugo_id)
+            .await
+            .unwrap()
+            .expect("ugo's identity known")
+    };
+    ugo_identity().await.verify().await.unwrap();
+    let started = std::time::Instant::now();
+    while !ugo_identity().await.is_verified() {
+        assert!(started.elapsed() < TIMEOUT, "ugo never held as verified");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    start_over(&tamsin, "tamsin-secret-1").await;
+    let ugo_change = wait_for(
+        &mut identity_changes,
+        "ugo no longer verified by tamsin's new identity",
+        |changed| {
+            changed
+                .iter()
+                .find(|change| change.person.user_id == ugo_id.as_str())
+                .cloned()
+        },
+    )
+    .await;
+    assert!(ugo_change.was_verified, "{ugo_change:?}");
+    assert!(ugo_change.own_is_new, "{ugo_change:?}");
+    tamsin.withdraw_verification(ugo_id.as_str()).await.unwrap();
+    wait_for(&mut identity_changes, "that settled too", |changed| {
+        changed.is_empty().then_some(())
+    })
     .await;
 
     for app in [second, ugo, tamsin] {
@@ -17782,7 +19368,11 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
     })
     .await;
     assert!(ring.rings, "a conversation of two is rung");
-    assert_eq!(ring.video, direct, "as xena called: by video, or to talk");
+    assert_eq!(
+        ring.video,
+        Some(direct),
+        "as xena called: by video, or to talk"
+    );
 
     // Yuri answers, as the apps do: the ring goes, and he joins.
     yuri.dismiss_ring(&room);
@@ -18330,11 +19920,230 @@ async fn a_rooms_files_are_listed_latest_first() {
             unreachable!()
         };
         assert_eq!(ida.media(source).await.unwrap(), PICTURE);
+        // Words put under it later, and corrected, are listed with it as they are now; the
+        // file is the one it was.
+        let slip = found.files[1].event_id.clone();
+        for words in ["slip, first firing", "slip, second firing"] {
+            correct(&ida, &room, &slip, words).await;
+        }
+        let mut now = found.files[1].body.clone();
+        for _ in 0..50 {
+            let files = ida.room_files(&room, None).await.unwrap().files;
+            assert_eq!(files.len(), 2, "a correction is no file: {files:?}");
+            now = files[1].body.clone();
+            if matches!(&now, EventBody::Media { text, .. } if text == "slip, second firing") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let EventBody::Media {
+            text,
+            filename,
+            source: same,
+            ..
+        } = &now
+        else {
+            unreachable!()
+        };
+        assert_eq!(text, "slip, second firing", "encrypted: {encrypted}");
+        assert_eq!(filename, "slip.png");
+        assert_eq!(same, source);
         // Asked further back, there is nothing older.
         if let Some(more) = found.more.as_deref() {
             assert_eq!(ida.room_files(&room, Some(more)).await.unwrap().files, []);
         }
     }
+}
+
+/// Several files sent as one message (a gallery) are among a room's files each by itself, as one
+/// sent alone is, and in their order; in an unencrypted room too, where the server does not count
+/// such a message among those with a file. A search for a kind of message finds it by each of its
+/// files. And one of them is forwarded by itself.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn each_file_of_several_sent_as_one_message_is_among_a_rooms_files() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("severalilse{run}");
+    let ilse_id = register(&lab, &name, "ilse-secret-1").await;
+    let (ilse, _nel_sub, mut rooms) = syncing(&store, &lab, &name, "ilse-secret-1").await;
+    let file = |kind: &str, name: &str| serde_json::json!({ "msgtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
+    let among = |kind: &str, name: &str| serde_json::json!({ "itemtype": kind, "body": name, "url": format!("mxc://example.org/{name}") });
+    // (The one that is forwarded is there: it goes as a file of its own.)
+    let media = ilse.client().media();
+    let tides = media.upload(&mime::APPLICATION_PDF, b"%PDF-1.7 tides".to_vec(), None);
+    let tides = tides.await.unwrap().content_uri;
+    let gallery = |words: &str| {
+        serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": words, "itemtypes": [
+                among("m.image", "morning.png"),
+                { "itemtype": "m.file", "body": "gone.pdf" },
+                { "itemtype": "m.file", "body": "tides.pdf", "url": tides },
+            ],
+        })
+    };
+
+    for encrypted in [false, true] {
+        let made = ilse.create_room(Some("Harbour"), &[], encrypted, None);
+        let room = made.await.unwrap();
+        wait_for(&mut rooms, "the new room", |list| {
+            find(list, &room).map(|_| ())
+        })
+        .await;
+        // As another client sends them: this one sends no several files as one message.
+        let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+        let other_client = ilse.client().get_room(&room_id).unwrap();
+        let send = async |content: serde_json::Value| {
+            let sent = other_client.send_raw("m.room.message", content);
+            sent.await.unwrap().response.event_id.to_string()
+        };
+        let first = send(file("m.image", "first.png")).await;
+        let tides = send(gallery("the habour")).await;
+        let mut corrected = gallery("* the harbour");
+        corrected["m.new_content"] = gallery("the harbour");
+        corrected["m.relates_to"] =
+            serde_json::json!({ "rel_type": "m.replace", "event_id": tides });
+        send(corrected).await;
+        send(serde_json::json!({ "msgtype": "m.text", "body": "high water at nine" })).await;
+        let last = send(file("m.file", "last.pdf")).await;
+
+        // With the conversation open, as it is under its files: what was said last is loaded.
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let timeline = ilse.open_timeline(&room, on_items).await.unwrap();
+        // (Asked again until the device holds what was sent, and the server lists it all.)
+        let wanted = [
+            (last.clone(), "last.pdf", None),
+            (format!("{tides} 0"), "morning.png", Some("the harbour")),
+            (format!("{tides} 1"), "tides.pdf", Some("the harbour")),
+            (first.clone(), "first.png", None),
+        ];
+        let started = std::time::Instant::now();
+        let files = loop {
+            let found = ilse.room_files(&room, None).await.unwrap();
+            let listed: Vec<_> = (found.files.iter())
+                .map(|file| {
+                    let EventBody::Media { filename, .. } = &file.body else {
+                        panic!("not a file: {file:?}");
+                    };
+                    let together = file.together.as_deref();
+                    (file.id.clone(), filename.as_str(), together)
+                })
+                .collect();
+            if listed == wanted {
+                // Asked further back, none of it comes a second time.
+                if let Some(more) = found.more.as_deref() {
+                    let older = ilse.room_files(&room, Some(more)).await.unwrap();
+                    assert_eq!(older.files, [], "encrypted: {encrypted}");
+                }
+                break found.files;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "encrypted: {encrypted}, listed: {listed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert!(files.iter().all(|file| file.sender.user_id == ilse_id));
+        assert_eq!(files[1].event_id, tides);
+        assert_eq!(files[1].timestamp, files[2].timestamp);
+
+        // By its kind: where the server that searches takes that.
+        let kinds = ilse.search_abilities(Some(&room)).await.unwrap().kinds;
+        for (kind, wanted) in [
+            (SearchKind::Pictures, [&tides, &first]),
+            (SearchKind::Files, [&last, &tides]),
+        ] {
+            if !kinds.contains(&kind) {
+                eprintln!("this server is not asked for {kind:?}");
+                continue;
+            }
+            let filter = SearchFilter {
+                kind: Some(kind),
+                ..SearchFilter::default()
+            };
+            let started = std::time::Instant::now();
+            loop {
+                let found = ilse.search_room(&room, "", &filter, None).await.unwrap();
+                let hits: Vec<_> = found.hits.iter().map(|hit| &hit.event_id).collect();
+                if hits == wanted {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < TIMEOUT,
+                    "encrypted: {encrypted}, {kind:?}: {found:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+
+        // The second of the two, forwarded: that file alone, as one sent alone is.
+        let shed = ilse
+            .create_room(Some("Shed"), &[], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut rooms, "the shed", |list| find(list, &shed).map(|_| ())).await;
+        let id = wait_for(&mut items, "the message with both", |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    id,
+                    body: EventBody::Gallery { files, .. },
+                    ..
+                } if files.len() == 2 => Some(id.clone()),
+                _ => None,
+            })
+        })
+        .await;
+        let refused = timeline.forward(&format!("{id} 2"), &shed).await;
+        assert!(matches!(refused, Err(Error::UnknownMessage)), "{refused:?}");
+        timeline.forward(&format!("{id} 1"), &shed).await.unwrap();
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let _shed_timeline = ilse.open_timeline(&shed, on_items).await.unwrap();
+        wait_for(&mut items, "the one file in the shed", |items| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(_),
+                    forwarded_from: Some(from),
+                    body: EventBody::Media { filename, text, .. },
+                    ..
+                } if filename == "tides.pdf" && text.is_empty() => {
+                    (from.event_id.as_ref() == Some(&tides)).then_some(())
+                }
+                _ => None,
+            })
+        })
+        .await;
+    }
+}
+
+/// Corrects what the message `event` in `room` says to `words`, and waits until that is sent.
+async fn correct(app: &App, room: &str, event: &str, words: &str) {
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(room, on_items).await.unwrap();
+    let says = |items: &Vec<TimelineItem>, wanted: Option<&str>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(sent),
+                body: EventBody::Media { text, .. },
+                ..
+            } if sent == event && wanted.is_none_or(|words| text == words) => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let id = wait_for(&mut items, "the message to correct", |items| {
+        says(items, None)
+    })
+    .await;
+    timeline.edit(&id, words).await.unwrap();
+    wait_for(&mut items, "the message corrected", |items| {
+        says(items, Some(words))
+    })
+    .await;
 }
 
 /// Sends a picture, some words and a sound into `room`, one after another, and waits until
@@ -20596,6 +22405,80 @@ async fn woken_while_the_app_is_paused() {
         each.len(),
         "a message is there twice: {rounds:#?}"
     );
+}
+
+/// A message that comes before its key is read once that has come; also in an app whose stores
+/// another process had meanwhile, as the extension that shows notifications on an iPhone does.
+/// The SDK makes its crypto machine anew in the app then. Who followed the old one, as the
+/// security of the account and an open conversation do, kept it from going away, and those who
+/// listened there for keys heard of none from then on: such a message stayed "Waiting for this
+/// message" until the app was started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_comes_late_is_heard_of_after_another_process_had_the_store() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let [store, reader_store] = ["writer", "reader"].map(|name| StoreConfig {
+        base: dir.path().join(name).to_str().unwrap().to_owned(),
+        key: None,
+    });
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader_at(
+        &lab,
+        proxy.url(),
+        (&store, &reader_store),
+        ("latekeygijs", "latekeyhanna"),
+        "Drying rack",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let room = writer.room.clone();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    let (on_security, _security) = collecting::<smaltino_core::Security>();
+    let _security_sub = reader.subscribe_security(on_security);
+    let (on_changes, _changes) = collecting::<Vec<smaltino_core::IdentityChange>>();
+    let _changes_sub = reader
+        .subscribe_identity_changes(&room, on_changes)
+        .unwrap();
+
+    let waits = |items: &Vec<TimelineItem>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::UnableToDecrypt,
+                ..
+            } => Some(()),
+            _ => None,
+        })
+    };
+    for n in 1..=2 {
+        pause(&reader, &reader_store).await;
+        let text = format!("shelf {n} is full");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, None, &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+        resume(&reader).await;
+        wait_for(&mut items, "what the other process fetched", |i| {
+            has_text(i, &text)
+        })
+        .await;
+
+        // The next message's key is kept at the proxy until the message has come.
+        let late = proxy
+            .add(&serde_json::json!({
+                "action": "hold", "path": ANY_SYNC, "body": r#""conn_id":"encryption""#,
+                "token": token(&reader), "response": r"m\.room\.encrypted",
+            }))
+            .await;
+        let text = format!("shelf {n} is empty");
+        writer.send_with_a_new_key(&text).await;
+        wait_for(&mut items, "the message, without its key", waits).await;
+        proxy.remove(late).await;
+        wait_for(&mut items, "the message, once its key is there", |i| {
+            has_text(i, &text)
+        })
+        .await;
+    }
 }
 
 /// The connection a sliding sync request is on (its `conn_id`), from its body, which the

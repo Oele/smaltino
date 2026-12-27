@@ -5,15 +5,16 @@ import type { Client, EmojiFile, EmojiPermissions, EmojiZipPreview, ImagePack, P
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { type EmojiWords, emojiWords, folded } from "./emojiNames";
-import { Sticker } from "./PackPicture";
+import { packOrigin, Sticker, watchPictures, WhenNear } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Button } from "./Button";
-import { Dialog } from "./Dialog";
+import { ConfirmDialog, Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { AddLinkedPacks } from "./LinkedPacks";
+import { ServerEmojiDialog } from "./OutsidePacks";
 import { SectionHeader } from "./SectionHeader";
-import { readFile } from "./media";
+import { readForPack } from "./media";
 import { keepOwnList, ownList } from "./emojiKept";
 import { ErrorText } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
@@ -133,39 +134,10 @@ const HEIGHT = 400;
 export const EDGE = 8;
 
 /**
- * The emoji of the room's own (custom emoji, from its packs and those the user takes
- * along), where a picker offers them: what is picked of them goes to `onPick`.
+ * The emoji of the room's own (custom emoji, from its packs, its space's and those the user
+ * takes along), where a picker offers them: what is picked of them goes to `onPick`.
  */
 export type CustomEmoji = { client: Client; roomId: string; onPick: (image: PackImage) => void };
-
-/** One observer for a picker's whole list. A large pack should not start hundreds of
- * downloads when the picker opens. Fetch the visible rows and a couple on either side. */
-function watchEmoji() {
-  const waiting = new WeakMap<Element, () => void>();
-  let observer: IntersectionObserver | undefined;
-  return (node: Element, show: () => void) => {
-    observer ??= new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) if (entry.isIntersecting) waiting.get(entry.target)?.();
-      },
-      { root: node.closest(".emoji-list"), rootMargin: "80px 0px" },
-    );
-    waiting.set(node, show);
-    observer.observe(node);
-    return () => {
-      observer?.unobserve(node);
-      waiting.delete(node);
-    };
-  };
-}
-
-function EmojiPicture({ client, image, watch }: { client: Client; image: PackImage; watch: ReturnType<typeof watchEmoji> }) {
-  const [shown, setShown] = useState(typeof IntersectionObserver === "undefined");
-  const wait = useCallback((node: HTMLSpanElement | null) => {
-    if (node) return watch(node, () => setShown(true));
-  }, [watch]);
-  return shown ? <Sticker client={client} image={image} /> : <span ref={wait} className="sticker-waiting" aria-hidden="true" />;
-}
 
 /**
  * Every emoji there is, to pick one from: all of them in one list that scrolls, group after
@@ -186,6 +158,8 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   // Asked again once one was added.
   const [added, setAdded] = useState(0);
   const [adding, setAdding] = useState(false);
+  // One asked about, to take it out of its pack.
+  const [leaving, setLeaving] = useState<{ pack: ImagePack; image: PackImage }>();
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     // The import dialog replaces the one opened by this button.
@@ -224,7 +198,12 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
     return groups.flatMap((g) => g.emoji).filter(([emoji]) => known.found(emoji, words));
   }, [groups, known, words]);
   const foundOwn = useMemo(
-    () => (words.length === 0 ? [] : packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => folded(image.name).includes(word)))),
+    () => {
+      if (words.length === 0) return [];
+      const all = packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => folded(image.name).includes(word)));
+      // (Each once: a space's pack can hold the picture that the room's holds.)
+      return [...new Map(all.map((image) => [`${image.name} ${image.url}`, image])).values()];
+    },
     [packs, words],
   );
   // The groups in the order they are listed.
@@ -252,25 +231,45 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
     </div>
   );
   // The room's own, by their names as they are written.
-  const watch = useMemo(watchEmoji, []);
-  const ownGrid = (images: PackImage[]) =>
+  const watch = useMemo(watchPictures, []);
+  // (Of a pack that the user may change here: taken out of it by a long press, a right click or Delete.)
+  const ownGrid = (images: PackImage[], pack?: ImagePack) =>
     client && (
       <div className="emoji-grid">
         {images.map((image) => (
-          <button key={`${image.name} ${image.url}`} type="button" className="custom-emoji" title={`:${image.name}:`} aria-label={`:${image.name}:`} onClick={() => custom?.onPick(image)}>
-            <EmojiPicture client={client} image={image} watch={watch} />
+          <button
+            key={`${image.name} ${image.url}`}
+            type="button"
+            className="custom-emoji"
+            title={`:${image.name}:`}
+            aria-label={`:${image.name}:`}
+            aria-keyshortcuts={pack && "Delete"}
+            onClick={() => custom?.onPick(image)}
+            onContextMenu={
+              pack &&
+              ((event) => {
+                event.preventDefault();
+                setLeaving({ pack, image });
+              })
+            }
+            onKeyDown={pack && ((event) => event.key === "Delete" && setLeaving({ pack, image }))}
+          >
+            <WhenNear watch={watch}>
+              <Sticker client={client} image={image} />
+            </WhenNear>
           </button>
         ))}
       </div>
     );
   // Everything listed, in order: the room's own packs, then the emoji.
-  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; body: ReactNode }[] = [
+  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; from?: string; body: ReactNode }[] = [
     ...packs.map((pack) => ({
       key: `pack ${pack.room_id ?? ""} ${pack.key}`,
       title: pack.name,
       sign: client && pack.images[0] && <Sticker client={client} image={pack.images[0]} />,
       action: client && pack.room_id === null && <SavePack key={roomId} client={client} />,
-      body: ownGrid(pack.images),
+      from: packOrigin(pack),
+      body: ownGrid(pack.images, pack.may_change && (pack.room_id === roomId || pack.room_id === null) ? pack : undefined),
     })),
     ...emojiSections.map((group) => ({
       key: group.name,
@@ -334,6 +333,20 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
           onClose={() => setAdding(false)}
         />
       )}
+      {leaving && client && roomId && (
+        <ConfirmDialog
+          title={t("Take this emoji out of the pack?")}
+          text={t("If the pack has it as a sticker too, that goes with it. Where it was sent before, it stays.")}
+          action={t("Take out")}
+          onConfirm={async () => {
+            const { pack, image } = leaving;
+            await (pack.room_id ? client.removeFromPack(pack.room_id, pack.key, image.name) : client.removeFromOwnPack(image.name));
+            setLeaving(undefined);
+            setAdded((n) => n + 1);
+          }}
+          onCancel={() => setLeaving(undefined)}
+        />
+      )}
       {!found && groups && (
         <div className="emoji-groups" role="tablist" aria-label={t("Groups of emoji")}>
           {sections.map((section, index) => (
@@ -378,6 +391,7 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
               {section.action ? (
                 <div className="sticker-pack"><h3>{section.title}</h3>{section.action}</div>
               ) : <h3>{section.title}</h3>}
+              {section.from && <p className="muted small pack-origin">{section.from}</p>}
               {section.body}
             </section>
           ))
@@ -441,8 +455,8 @@ function folderPictures(files: FileList) {
  */
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [source, setSource] = useState<ImportSource>();
-  const [linked, setLinked] = useState(false);
-  const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
+  const [elsewhere, setElsewhere] = useState<"link" | "server">();
+  const [picture, setPicture] = useState<{ file: string; bytes: Uint8Array }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
   const [usage, setUsage] = useState<PackUse>("emoji");
@@ -470,9 +484,8 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const pick = async (file: File | undefined) => {
     if (!file) return;
     setProblem(undefined);
-    const read = await readFile(file);
-    if (!read.mime.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: file.name }));
-    setPicture(read);
+    if (!file.type.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: file.name }));
+    setPicture({ file: file.name, bytes: await readForPack(file) });
     if (!name) setName(emojiName(file.name.replace(/\.[^.]*$/, "")));
   };
   const add = async () => {
@@ -480,17 +493,10 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     setBusy(true);
     setProblem(undefined);
     try {
-      if (forWhom === "room" && packKey != null) {
-        await client.addToPack(roomId, packKey, { name: written, ...picture }, usage);
-      } else {
-        const size = picture.bytes.byteLength;
-        const url = await client.uploadForPack(picture.mime, picture.bytes);
-        await client.putInOwnPack(
-          [{ name: written, url, body: written, mime: picture.mime, width: picture.width ?? null, height: picture.height ?? null, size }],
-          undefined,
-          usage,
-        );
-      }
+      // (A copy goes to the core's worker: what was chosen is still here if this fails.)
+      const chosen = { name: written, file: picture.file, bytes: picture.bytes.slice() };
+      if (forWhom === "room" && packKey != null) await client.addToPack(roomId, packKey, chosen, usage);
+      else await client.putInOwnPack([await client.uploadForPack(chosen)], undefined, usage);
       onAdded();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -498,7 +504,8 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     }
   };
   const mayImport = permissions?.may_import;
-  if (linked) return <AddLinkedPacks client={client} onAdded={onAdded} onClose={onClose} />;
+  if (elsewhere === "link") return <AddLinkedPacks client={client} onAdded={onAdded} onClose={onClose} />;
+  if (elsewhere === "server") return <ServerEmojiDialog client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   if (source && mayImport) return <ImportEmoji source={source} client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
@@ -575,8 +582,11 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
             </>
           )}
           {/* Whole packs of another room, for oneself: whoever may not add any here has this too. */}
-          <Button kind="text" disabled={busy} onClick={() => setLinked(true)}>
+          <Button kind="text" disabled={busy} onClick={() => setElsewhere("link")}>
             {t("Packs from a link")}
+          </Button>
+          <Button kind="text" disabled={busy} onClick={() => setElsewhere("server")}>
+            {t("From a Mastodon server")}
           </Button>
         </span>
         <span className="dialog-actions">
@@ -704,7 +714,7 @@ function ImportEmoji({ source, client, roomId, onAdded, onClose }: EmojiRoom & {
         files = folder ? folderPictures(choice) : Array.from(choice, (file) => ({ name: file.name, file }));
       }
       if (!files.length) return setProblem(empty);
-      // Count even files over 1 MiB against the total before reading any. The core reports skips.
+      // Count even files that are too large for a picture against the total before reading any. The core reports skips.
       let remaining = 16 * 1024 * 1024;
       if (files.reduce((sum, { file }) => sum + file.size, 0) > remaining) return setProblem(unreadable);
       setReading(true);
@@ -783,8 +793,8 @@ function ImportEmoji({ source, client, roomId, onAdded, onClose }: EmojiRoom & {
         <p id={limits}>
           {folder && <>{t("Includes pictures in subfolders.")} </>}
           {zip
-            ? t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")
-            : t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.")}
+            ? t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. ZIP up to 16 MiB.")
+            : t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total.")}
         </p>
         {source === "pictures" && (
           <Button

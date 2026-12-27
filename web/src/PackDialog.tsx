@@ -5,13 +5,13 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ErrorText, errorWords } from "./ErrorText";
 import { ListRow } from "./ListRow";
-import { readFile } from "./media";
+import { readForPack } from "./media";
 import { usePackPicture } from "./PackPicture";
 import { SectionHeader } from "./SectionHeader";
 import { TextInput } from "./TextInput";
 
 /** As long as the core lets them be (stickers/manage.rs). */
-const NAME_LIMIT = 80;
+export const NAME_LIMIT = 80;
 const CREDIT_LIMIT = 200;
 
 /** What a pack can be for, in the order of the choice, by the word for it. */
@@ -65,9 +65,10 @@ export function PackDialog({
   const pick = async (picked: File | undefined) => {
     if (!picked) return;
     setProblem(undefined);
-    const read = await readFile(picked);
-    if (!read.mime.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: picked.name }));
-    setChosen({ bytes: read.bytes, url: URL.createObjectURL(new Blob([read.bytes as BlobPart], { type: read.mime })) });
+    if (!picked.type.startsWith("image/")) return setProblem(t("{name} is not a picture.", { name: picked.name }));
+    const bytes = await readForPack(picked);
+    // (No kind: a photo may be a JPEG by now. The browser sees which it is.)
+    setChosen({ bytes, url: URL.createObjectURL(new Blob([bytes as BlobPart])) });
   };
   const save = async () => {
     if (!name.trim() || busy) return;

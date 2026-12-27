@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +75,7 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.PostingListener
 import net.oele.smaltino.TypingListener
+import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Posting
 import net.oele.smaltino.core.Reader
@@ -91,10 +94,29 @@ sealed interface Draft {
     data class Edit(val item: TimelineItem.Event, val words: String? = null) : Draft
 }
 
+/** Which message its actions are for, at their top: who sent it, when, and its first words. */
+@Composable
+private fun AboutMessage(client: Client, item: TimelineItem.Event) {
+    val sender = senderOf(item)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s).semantics(mergeDescendants = true) {}.testTag("actions-about"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Avatar(client, item.sender, item.senderAvatar, sender, 40.dp)
+        Column(Modifier.weight(1f)) {
+            Text(sender, style = MaterialTheme.typography.labelLarge, maxLines = lines(1), overflow = TextOverflow.Ellipsis)
+            Text(preview(item), style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = lines(1, PREVIEW_LINES), overflow = TextOverflow.Ellipsis)
+        }
+        Text(readAt(LocalContext.current, item.timestamp.toLong()), style = MaterialTheme.typography.bodySmall, color = muted)
+    }
+}
+
 /**
  * What can be done with one message, offered after a long press on it: react, answer,
  * correct, copy, delete. Only what the core says is possible for this message is there.
- * Above it all, why the message carries a shield, if it does.
+ * Above it all, which message it is about, and why it carries a shield, if it does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +129,10 @@ fun MessageActions(
     onReact: (String, String?) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
+    /** Changes a poll of the user's own, in a form; none where that cannot be done, or not any more. */
+    onEditPoll: (suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit)? = null,
+    /** Told as that form closes by itself, the poll not to be changed any more: what was typed is gone. */
+    onPollClosed: () -> Unit = {},
     /** Deletes it, with why if the user says: the room can read that. */
     onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
@@ -148,6 +174,7 @@ fun MessageActions(
     var confirming by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
+    var polling by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
@@ -268,11 +295,32 @@ fun MessageActions(
         return
     }
 
+    if (polling) {
+        val poll = item.body as? EventBody.Poll
+        // Its change on its way: the poll can read as that already, or have been voted in, and the
+        // core says how it went.
+        var saving by remember { mutableStateOf(false) }
+        // Voted in, ended or changed elsewhere while the form was open: it closes, and says why.
+        if (poll == null || roomId == null || suspended || (onEditPoll == null && !saving)) {
+            LaunchedEffect(Unit) {
+                onPollClosed()
+                onDismiss()
+            }
+        } else {
+            // (Without `onEditPoll` a change is on its way, and the form takes no other.)
+            PollDialog(roomId, poll, onDone = onDismiss, onSaving = { saving = it }, submit = onEditPoll ?: { _, _, _, _ -> })
+        }
+        return
+    }
+
     // What can be done with a message comes up from below, as Material has it: a sheet,
     // sent away with a swipe down, a touch beside it or the back key.
     ModalBottomSheet(onDismissRequest = onDismiss) {
         run {
             Column(Modifier.semantics { paneTitle = t("Message actions") }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+                // Which message it is about.
+                AboutMessage(client, item)
+                HorizontalDivider(Modifier.padding(vertical = Space.xs))
                 // Why the message carries a shield, where it does.
                 item.shield?.let {
                     ShieldWhy(it)
@@ -332,7 +380,12 @@ fun MessageActions(
                         onDismiss()
                     }
                 }
-                if (item.editable && !suspended && posting.mayPost) {
+                if (item.body is EventBody.Poll) {
+                    // (A form of its own; what is in the box stays as it is.)
+                    if (onEditPoll != null && !suspended) {
+                        SheetAction(Drawing.Edit, t("Edit poll"), modifier = Modifier.testTag("poll-edit")) { polling = true }
+                    }
+                } else if (item.editable && !suspended && posting.mayPost) {
                     SheetAction(Drawing.Edit, t("Edit")) {
                         onEdit()
                         onDismiss()
@@ -341,7 +394,9 @@ fun MessageActions(
                 if (text.isNotEmpty() && !standsIn) {
                     SheetAction(Drawing.Copy, t("Copy text")) {
                         context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText(t("Message"), text))
+                            // (What it hides with the marks that say so, not in the clear or not at
+                            // all: `links` is there then. As on the web and iOS.)
+                            ?.setPrimaryClip(ClipData.newPlainText(t("Message"), item.typed?.takeIf { item.links != null } ?: text))
                         onDismiss()
                     }
                 }
@@ -673,7 +728,7 @@ fun typists(client: Client, roomId: String): List<Person> {
 }
 
 /** What the user may add to a room before the core has said: anything, as before. */
-private val ANYTHING = Posting(mayPost = true, mayReact = true)
+private val ANYTHING = Posting(mayPost = true, mayReact = true, heldBack = false)
 
 /**
  * What the user may add to a room's conversation (write, react), by its power levels: now,

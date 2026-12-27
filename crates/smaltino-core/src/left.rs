@@ -19,7 +19,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::room_list_service::State;
 use serde::Serialize;
 
-use crate::{App, Error, Result, Subscription};
+use crate::{App, Error, Result, Subscription, stickers::hidden};
 
 /// A room the user is no longer in.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -109,6 +109,7 @@ impl App {
         for room in self.client.rooms().into_iter().filter(|room| {
             matches!(room.state(), RoomState::Left | RoomState::Banned)
                 && !forgotten.contains(room.room_id().as_str())
+                && !hidden(room)
         }) {
             let name = match room.display_name().await {
                 Ok(name) => name.to_string(),

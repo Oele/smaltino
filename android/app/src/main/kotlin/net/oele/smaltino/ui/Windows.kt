@@ -1,9 +1,15 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -11,7 +17,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import net.oele.smaltino.AppLock
@@ -20,8 +32,9 @@ import net.oele.smaltino.AppLock
 // menus. Android draws those over the app's own window, and so over the app lock too, which
 // is drawn inside that: a picture or a message's actions stayed there, readable and
 // touchable, beside the code. These stand in for Material's of the same names (each file
-// of the app takes them by not importing Material's), and show nothing while the app is
-// locked. Whoever opened one keeps it open, so it is back as it was once the code is given.
+// of the app takes them by not importing Material's, which scripts/check-compose.py sees
+// to), and show nothing while the app is locked. Whoever opened one keeps it open, so it is
+// back as it was once the code is given.
 // The lock screen's own dialogs are Material's (Lock.kt).
 
 /** Whether the app lock lies over the app now. */
@@ -56,6 +69,24 @@ fun AlertDialog(
     )
 }
 
+/** Material's DatePickerDialog, while the app is not locked. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DatePickerDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (appLocked()) return
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+        content = content,
+    )
+}
+
 /** Compose's Dialog, while the app is not locked. */
 @Composable
 fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogProperties(), content: @Composable () -> Unit) {
@@ -64,7 +95,49 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
 }
 
 /**
- * Short sheets fit their contents. Taller ones open halfway, with Material's handle
+ * What a window over the whole screen is asked for with: under the system's bars too, where
+ * the screen behind it showed dimmed, as a grey band above and below a light page. What such
+ * a window holds keeps clear of the bars itself.
+ */
+val WholeScreen = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)
+
+/**
+ * A page over the whole screen, as Material's full-screen dialog: the bar with its [title], the
+ * cross that leaves it (called [closeLabel]) and its [action] ([FullScreenDialogHeader]), and
+ * under it what it holds, clear of the system's bars and of the keyboard.
+ */
+@Composable
+fun FullScreenDialog(
+    title: String,
+    closeLabel: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(onDismissRequest = onClose, properties = WholeScreen) {
+        Surface(Modifier.fillMaxSize().semantics { paneTitle = title }.then(modifier), color = MaterialTheme.colorScheme.surface) {
+            BarsOfWindow()
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                FullScreenDialogHeader(title, closeLabel, onClose, action = action)
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * How a sheet comes up: halfway where it is higher than that, to be drawn up from there. All the
+ * way where the window is low, as half of it shows little more than the sheet's handle (a
+ * device held sideways), and where it is wide enough for two panes: a sheet leaves enough of
+ * those in sight beside it, and a mouse draws nothing up.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberSheetState(): SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = lowWindow() || wideWindow())
+
+/**
+ * Short sheets fit their contents. Taller ones open halfway ([rememberSheetState]), with Material's handle
  * to expand or collapse them. Keep the pane title on the moving content so its
  * accessibility bounds follow the sheet when dragged.
  *
@@ -74,13 +147,17 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
  * it went all the way up, and the back key then only let it down to halfway. Such a sheet
  * goes on to halfway as it opens ([halfwayAsItOpens]), so that one back sends it away, as
  * it does every sheet here.
+ *
+ * Material chooses the colour of the status bar's icons (and the navigation bar's) for the
+ * sheet's window once, as it opens. They follow the colours of an open sheet too
+ * ([BarsOfWindow]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    sheetState: SheetState = rememberModalBottomSheetState(),
+    sheetState: SheetState = rememberSheetState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (appLocked()) return
@@ -89,8 +166,28 @@ fun ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        content = content,
-    )
+    ) {
+        BarsOfWindow()
+        content()
+    }
+}
+
+/**
+ * The icons of the bars over the sheet or page this is in, dark on a light one and light on a
+ * dark one, as Material sets them when a sheet opens; here again whenever the colours change
+ * while it is up (the device going dark at sunset, say), which left white icons on a light
+ * screen until the sheet was closed.
+ */
+@Composable
+fun BarsOfWindow() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val light = LocalContentColor.current.luminance() <= 0.5f
+    LaunchedEffect(window, light) {
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
 }
 
 /**

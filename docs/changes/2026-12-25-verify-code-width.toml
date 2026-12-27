@@ -1,0 +1,4 @@
+en = "With large text in a narrow window, the QR code to verify a device by stays inside its margins."
+nl = "Met grote tekst in een smal venster blijft de QR-code om een apparaat te verifiëren binnen zijn marges."
+es = "Con texto grande en una ventana estrecha, el código QR para verificar un dispositivo no se sale de sus márgenes."
+platforms = ["web"]

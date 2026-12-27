@@ -51,7 +51,10 @@ final class Background {
             MainActor.assumeIsolated { Background.shared.left() }
         }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Background.shared.cameBack() }
+            MainActor.assumeIsolated {
+                Background.shared.cameBack()
+                Push.shared.seenAgain()
+            }
         }
     }
 

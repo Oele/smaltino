@@ -16,8 +16,9 @@
 // stays where the sync put it, the send queue's events are told from the sync's, and one sent
 // while the room's cache was empty is kept in mind all the same; and a sync's update says
 // whether its limited timeline went on from what the cache holds; and on 2026-12-03: the hole a
-// limited answer leaves in what the cache of an open room holds is filled. See vendor/README.md
-// and vendor/matrix-sdk.patch in the smaltino repository.
+// limited answer leaves in what the cache of an open room holds is filled; and on 2026-12-26:
+// `find_event_as_it_is`. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino
+// repository.
 
 pub mod pagination;
 mod state;
@@ -36,6 +37,7 @@ use eyeball::SharedObservable;
 use matrix_sdk_base::{
     deserialized_responses::{AmbiguityChange, ThreadSummary},
     event_cache::Event,
+    linked_chunk::ChunkContent,
     sync::Timeline,
 };
 use ruma::{
@@ -266,6 +268,38 @@ impl RoomEventCache {
             .await
             .ok()
             .flatten())
+    }
+
+    /// (smaltino) An event of this room with the corrections of it that are held
+    /// here, and whether it may have been deleted or corrected since without
+    /// this cache knowing (`lies_before_a_gap`).
+    pub(crate) async fn find_event_as_it_is(
+        &self,
+        event_id: &EventId,
+    ) -> Result<Option<(Event, Vec<Event>, bool)>> {
+        let state = self.inner.state.read().await?;
+        let corrections = Some(vec![RelationType::Replacement]);
+        let Some((event, corrections)) =
+            state.find_event_with_relations(event_id, corrections).await?
+        else {
+            return Ok(None);
+        };
+        let before_a_gap = state.lies_before_a_gap(event_id).await?;
+        Ok(Some((event, corrections, before_a_gap)))
+    }
+
+    /// (smaltino) The events held in memory that came after the newest gap in
+    /// what the sync brought, in their order: this cache knows all that
+    /// happened to each of them, and what else happened since the first.
+    pub async fn events_since_a_gap(&self) -> Result<Vec<Event>> {
+        let state = self.inner.state.read().await?;
+        let mut events = Vec::new();
+        for chunk in state.room_linked_chunk().rchunks() {
+            let ChunkContent::Items(items) = chunk.content() else { break };
+            events.extend(items.iter().rev().cloned());
+        }
+        events.reverse();
+        Ok(events)
     }
 
     /// Try to find the related events for an event by ID in this room.

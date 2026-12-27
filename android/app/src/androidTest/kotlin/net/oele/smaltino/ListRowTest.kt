@@ -180,6 +180,29 @@ class ListRowTest {
         assertTrue("it says $said", "Buckets of leftover clay" in said)
     }
 
+    /** When it was last said stands on the line of a room's name, with a badge under it or without, and neither moves as one comes. */
+    @Test
+    fun aRoomsTimeStandsOnTheLineOfItsName() {
+        compose.setContent {
+            SmaltinoTheme {
+                Column {
+                    ListRow("Kiln", Modifier.testTag("badge"), supporting = "Ada: Firing", trailing = Trailing.Meta("4:54 AM") { UnreadBadge(2, mention = false) }, density = RowDensity.TwoLine, preview = true, onClick = {})
+                    ListRow("Raku", Modifier.testTag("none"), supporting = "Bo: Smoke", trailing = Trailing.Meta("5:12 AM"), density = RowDensity.TwoLine, preview = true, onClick = {})
+                }
+            }
+        }
+        fun at(text: String) = compose.onNode(hasText(text), useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val places = listOf(Triple("badge", "Kiln", "4:54 AM"), Triple("none", "Raku", "5:12 AM")).map { (tag, name, time) ->
+            compose.onNodeWithTag(tag).assertHeightIsEqualTo(RowDensity.TwoLine.height)
+            val top = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot().top
+            val (said, whenSaid) = at(name) to at(time)
+            assertTrue("$time on the line of $name: $whenSaid, $said", whenSaid.top >= said.top && whenSaid.bottom <= said.bottom)
+            said.top - top to whenSaid.top - top
+        }
+        near(places[0].first, places[1].first, "the name, with a badge and without")
+        near(places[0].second, places[1].second, "the time, with a badge and without")
+    }
+
     @Test
     fun aBoxIsTickedByTheWholeRowAndAControlIsItsOwn() {
         var ticked by mutableStateOf(false)

@@ -89,6 +89,10 @@ struct DevicesView: View {
                 chosenBar(picked.count)
                     .padding(Space.m)
                     .background(.bar)
+                    // (A thing of its own to VoiceOver: the page's identifier, AccountView, took
+                    // the place of those of what stands in this bar.)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("devices-chosen")
             }
         }
         .sheet(isPresented: $asking) {
@@ -178,7 +182,7 @@ private struct DeviceRow: View {
             " · " + t("last seen") + " " + date($0).formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: Language.current)))
         }
         // The comparing of emoji that follows is on the security screen, which the
-        // account's screen opens when it begins.
+        // settings open when it begins.
         let verify = Button(t("Verify")) {
             failed(nil)
             Task {

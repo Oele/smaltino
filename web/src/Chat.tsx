@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
-import { useChosenList, useListChips } from "./OwnLists";
+import { RoomLists, useChosenList, useListChips } from "./OwnLists";
 import { RoomMenu } from "./RoomMenu";
 import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
@@ -38,7 +38,8 @@ import { SpaceInfo } from "./SpaceInfo";
 import { SpaceRoom } from "./SpaceRoom";
 import { Toast, useToasts } from "./Toast";
 import { showBadge } from "./badge";
-import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SecurityDialog, VerificationBanner } from "./Security";
+import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SettingsDialog, VerificationBanner } from "./Security";
+import { leaveSettings, useSettings } from "./settingsPlace";
 import { Icon, IconButton } from "./Icon";
 import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
@@ -137,8 +138,9 @@ export function Chat({
         else if (next.stage === "idle") setPerson(undefined);
       }),
     ];
-    // In development builds only: a browser that a test gave a camera (see `Comparison`).
-    if (import.meta.env.DEV && "smaltinoHasCamera" in window) void client.setScansCodes(true);
+    // In development builds and those built for the tests only: a browser that a test gave a
+    // camera (see `Comparison`).
+    if ((import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built") && "smaltinoHasCamera" in window) void client.setScansCodes(true);
     void client.startSync();
     return () => stop.forEach((s) => s());
   }, [client]);
@@ -433,21 +435,34 @@ function Conversations({
     if (visible?.has_more) watch.current?.showMore();
     if (moreBase) baseWatch.current?.showMore();
   };
-  const more = !searching && filters.length === 0 && shownSpace && inSpace?.space === shownSpace ? inSpace.rooms.filter((r) => !r.joined) : [];
+  // The space's rooms to join. (Not one that the list has as joined by now: the space is asked
+  // again for that, which takes a moment, and it would stand in both.)
+  const more = useMemo(() => {
+    if (searching || filters.length > 0 || !shownSpace || inSpace?.space !== shownSpace) return [];
+    const joined = new Set([...(rooms ?? []), ...(inList ?? [])].filter((r) => r.membership === "joined").map((r) => r.id));
+    return inSpace.rooms.filter((r) => !r.joined && !joined.has(r.id));
+  }, [searching, filters, shownSpace, inSpace, rooms, inList]);
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
   useListMotion(roomsNav);
-  // The sections that are folded away under their headings, kept in this browser.
+  // The sections that are folded away under their headings, kept in this browser; but for the
+  // invitations, which stand open until the user folds them and again once a new one comes: the
+  // core says so (invites.rs).
   const [folded, setFolded] = useState<string[]>(() => {
     try {
-      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '["Invites","Low priority"]');
+      const kept: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? '["Low priority"]');
       return Array.isArray(kept) ? kept.filter((t): t is string => typeof t === "string") : [];
     } catch {
       return [];
     }
   });
-  function fold(title: string) {
+  function fold(title: string, closed: boolean) {
+    if (title === INVITES) {
+      // (Where it cannot be kept it holds as long as the core runs.)
+      client.foldInvitations(!closed).catch((e) => console.warn("the invitations' fold was not kept", e));
+      return;
+    }
     const now = folded.includes(title) ? folded.filter((t) => t !== title) : [...folded, title];
     setFolded(now);
     try {
@@ -516,6 +531,15 @@ function Conversations({
     return () => document.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /**
+   * Opens a conversation from its row. The row of the one that is open beside the list opens it
+   * once more: marked as unread meanwhile (from its row's menu), it is read now, and the mark
+   * goes. (The conversation itself leaves a mark be that was set while it was open.)
+   */
+  const openRow = (room: RoomSummary) => {
+    if (room.id === selected && room.marked_unread) client.markRoomUnread(room.id, false).catch(() => {});
+    setSelected(room.id);
+  };
   /** Opens a conversation found among the Chats: the search has done its work. */
   const openChat = (roomId: string) => {
     setSearch(undefined);
@@ -529,6 +553,9 @@ function Conversations({
   // A join that failed after what asked for it was closed is said over whatever is shown now.
   const overAll = useToasts();
   const listChips = useListChips(client, chosenList, overAll.say);
+  // The conversation whose lists are asked about, from its menu. (Not its row's to keep: taken
+  // out of the list that is shown, its row goes, and what was asked stays.)
+  const [listing, setListing] = useState<RoomSummary>();
   // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
   // link from outside that leads nowhere in Matrix, which is said.
   const [linkedPerson, setLinkedPerson] = useState<string>();
@@ -595,14 +622,15 @@ function Conversations({
     if (result === "copied") dismissInviteCopy.current = overAll.say(t("Link copied."));
     if (result === "failed") setManualLink(from);
   }
-  const [showingSecurity, setShowingSecurity] = useState(false);
-  // Where the account's dialog opens: at the setting of when pictures show, from the offer of
-  // that choice by a picture that waits (MediaOffer.tsx); else where it would.
-  const [securityAt, setSecurityAt] = useState<"pictures" | "devices">();
-  const openPictureSetting = useCallback(() => {
-    setSecurityAt("pictures");
-    setShowingSecurity(true);
-  }, []);
+  // The settings, and where in them (the page's address says it: settingsPlace.ts). Left in the
+  // middle of a verification of another device, that is called off.
+  const leftSettings = () => {
+    setAnswering(false);
+    if (!person && verification.stage !== "idle") void client.endVerification();
+  };
+  const { place: settings, open: openSettings, toList: toSettingsList, close: closeSettings } = useSettings(leftSettings);
+  // At when pictures show, from the offer of that choice by a picture that waits (MediaOffer.tsx).
+  const openPictureSetting = useCallback(() => openSettings({ page: "conversations", sought: "pictures" }), [openSettings]);
   // A link the page was opened with (or given since, in its address): a room, a message or a
   // person, from another site or app (outsideLink.ts). Followed here, once, also where a
   // sign-in came between; whatever lay over the conversations gives way to it. (A room the
@@ -614,8 +642,7 @@ function Conversations({
       followed();
       setSearch(undefined);
       setStarting(undefined);
-      setShowingSecurity(false);
-      setSecurityAt(undefined);
+      closeSettings();
       follow(link, true);
     };
     take();
@@ -624,13 +651,16 @@ function Conversations({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow]);
   const [verifyingPerson, setVerifyingPerson] = useState(false);
-  // The account's own picture, for the top left corner. Looked up again when the account
-  // dialog closes, where it may just have been changed.
+  // Whether the settings were opened to answer another device's request: they go with it.
+  const [answering, setAnswering] = useState(false);
+  // The account's own picture, for the top left corner. Looked up again when the settings
+  // close, where it may just have been changed.
   const [me, setMe] = useState<Person>();
   // Counted up when a command in a conversation may have changed it ("/nick").
   const [renamed, setRenamed] = useState(0);
+  const inSettings = settings !== undefined;
   useEffect(() => {
-    if (showingSecurity) return;
+    if (inSettings) return;
     let current = true;
     client.profile().then(
       (own) => {
@@ -646,10 +676,10 @@ function Conversations({
     return () => {
       current = false;
     };
-  }, [client, showingSecurity, renamed]);
+  }, [client, inSettings, renamed]);
 
   useEffect(() => {
-    const follow = takenElsewhere();
+    const follow = takenElsewhere(() => onScreen.current);
     const watching = client.watchRooms((list) => {
       setList(list);
       follow(list);
@@ -662,8 +692,14 @@ function Conversations({
   // sidebar first, so that nothing pops up on its own.
   useEffect(() => {
     if (verification.stage === "waiting" && !verification.is_self) setVerifyingPerson(true);
-    if (verification.stage === "idle") setVerifyingPerson(false);
-  }, [verification]);
+    if (verification.stage === "idle") {
+      setVerifyingPerson(false);
+      if (answering) {
+        setAnswering(false);
+        closeSettings();
+      }
+    }
+  }, [verification, answering, closeSettings]);
 
   useEffect(() => {
     try {
@@ -745,8 +781,15 @@ function Conversations({
   const listed = rooms?.find((r) => r.id === selected);
   const selectedIds = useMemo(() => selected ? [selected] : undefined, [selected]);
   const selectedRoom = useScopedRooms(client, !!selected && !listed, ALL_CONVERSATIONS, selectedIds);
-  const open = listed ?? selectedRoom.list?.rooms.find((r) => r.id === selected)
-    ?? inList?.find((r) => r.id === selected);
+  const offPage = selectedRoom.list?.rooms.find((r) => r.id === selected);
+  const open = listed ?? offPage ?? inList?.find((r) => r.id === selected);
+  // What the room on screen knows of the rooms: also itself, where it is not on that page (the
+  // viewer and the choice of where to forward look there whether one is still in it). Only as
+  // the server's list has it now, not a search result or the room that slides away.
+  const known = useMemo(() => {
+    const listed = rooms ?? [];
+    return offPage?.membership === "joined" ? [...listed, offPage] : listed;
+  }, [rooms, offPage]);
   // On a phone the conversation slides away when it is left (see the styles): for as long
   // as that takes it is still drawn, as it was, which is why this is worked out here and
   // not a moment later.
@@ -852,20 +895,24 @@ function Conversations({
   // safety asks for (to verify this device, to set up recovery), and the offer of
   // notifications. Over the list while it is whole; over what stands beside it while it is
   // compact or hidden (`paneNotices`); never over both. As Android's ListNotices.
+  const verificationNotice = (
+    <VerificationBanner
+      verification={verification}
+      verified={security?.device === "verified"}
+      onOpen={() => {
+        if (person) return setVerifyingPerson(true);
+        setAnswering(true);
+        openSettings({ page: "security" });
+      }}
+    />
+  );
   const accountNotices = (
     <>
-      <VerificationBanner
-        verification={verification}
-        verified={security?.device === "verified"}
-        onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
-      />
+      {verificationNotice}
       {security && (
         <SecurityBanner
           security={security}
-          onOpen={(at) => {
-            setSecurityAt(at);
-            setShowingSecurity(true);
-          }}
+          onOpen={(page) => openSettings({ page })}
         />
       )}
       <NotifyBanner />
@@ -873,7 +920,8 @@ function Conversations({
   );
   // Over what stands beside the list (the conversation `here`, or in its place the search or
   // nothing open: `.room-notices`): whether the server is reached and a call elsewhere; and
-  // while the list is compact or hidden, what it says over itself about the account too.
+  // while the list is compact or hidden, what it says over itself about the account too. In a
+  // narrow window, where the list is out of sight, of that only who asks to verify: they wait.
   // (Until 2026-12-22, over a conversation only: nothing was said beside the rail or the
   // hidden list where none was open.)
   const paneNotices = (here: string | undefined) => (
@@ -882,7 +930,7 @@ function Conversations({
       {callState && callState.roomId !== here && !calls.screen && (
         <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
       )}
-      {folding !== "full" && accountNotices}
+      {narrow ? verificationNotice : folding !== "full" && accountNotices}
     </>
   );
   // Locked by the server's admin: nothing else works, and nothing else is shown.
@@ -960,7 +1008,7 @@ function Conversations({
           }}
         />
         <header>
-          <button className="link me" title={t("Account")} onClick={() => setShowingSecurity(true)}>
+          <button className="link me" title={t("Account")} onClick={() => openSettings()}>
             <Avatar client={client} id={client.userId} url={me?.avatar_url} name={me?.display_name ?? localpart(client.userId)} small />
             {/* The display name, as Element shows it; the ID's first part only without one. */}
             <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
@@ -1022,7 +1070,7 @@ function Conversations({
             <ul className="rail" aria-label={t("Conversations")}>
               {sections.flatMap(({ holds }) => inList.filter(holds)).map((r) => (
                 <li key={r.id} data-flip={`rail ${r.id}`}>
-                  <RailRoom client={client} room={r} current={r.id === selected} onSelect={() => setSelected(r.id)} />
+                  <RailRoom client={client} room={r} current={r.id === selected} onSelect={() => openRow(r)} />
                 </li>
               ))}
             </ul>
@@ -1055,7 +1103,7 @@ function Conversations({
               // a room is being looked for by name, which is then nowhere to be seen.
               const plain = title === CONVERSATIONS;
               const foldable = !plain && unfiltered && !narrowed;
-              const closed = foldable && folded.includes(title);
+              const closed = foldable && (title === INVITES ? visible?.invitations_folded === true : folded.includes(title));
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
                 // (An id holds no spaces: a label names its ids with spaces between.)
@@ -1069,7 +1117,7 @@ function Conversations({
                     title={SECTION_NAMES[title] ?? title}
                     count={closed ? shown.length : undefined}
                     expanded={!closed}
-                    onFold={foldable ? () => fold(title) : undefined}
+                    onFold={foldable ? () => fold(title, closed) : undefined}
                     badge={closed && title !== INVITES && unread > 0 ? <UnreadBadge unread={unread} section /> : undefined}
                   />}
                   {!closed && (
@@ -1080,8 +1128,9 @@ function Conversations({
                           client={client}
                           room={r}
                           current={r.id === selected}
-                          onSelect={() => setSelected(r.id)}
+                          onSelect={() => openRow(r)}
                           onSaid={overAll.say}
+                          onLists={() => setListing(r)}
                           // A room left from the list while it is open is closed with it.
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
                           // Accepted from its row: the conversation opened; a space chosen above
@@ -1141,6 +1190,13 @@ function Conversations({
         </nav>
         {listChips.over}
         {infoOf && (
+          // (A link in its topic is followed here too, out of the space's info.)
+          <MatrixLinks.Provider
+            value={(href) => {
+              setSpaceInfo(undefined);
+              follow(href);
+            }}
+          >
           <SpaceInfo
             key={`info ${infoOf.id}`}
             client={client}
@@ -1154,6 +1210,7 @@ function Conversations({
             onChanged={() => setMade((n) => n + 1)}
             onClose={() => setSpaceInfo(undefined)}
           />
+          </MatrixLinks.Provider>
         )}
         {leavingSpace && (
           <LeaveSpace
@@ -1263,7 +1320,7 @@ function Conversations({
       {/* What the page is for: the conversation, or what stands in its place. */}
       <main className="pane">
       {room ? (
-        <KnownRooms.Provider value={rooms ?? []}>
+        <KnownRooms.Provider value={known}>
         <MatrixLinks.Provider value={follow}>
         <RoomView
           key={room.id}
@@ -1324,17 +1381,24 @@ function Conversations({
         </section>
       )}
       </main>
-      {showingSecurity && security && (
-        <SecurityDialog
+      {settings && security && (
+        <SettingsDialog
           client={client}
           security={security}
           verification={person ? { stage: "idle" } : verification}
-          at={securityAt}
+          // (Counted where the whole list is there: of a part of it, how many is not known.)
+          muted={list && !list.has_more ? list.rooms.filter((r) => r.is_muted && r.membership === "joined").length : undefined}
+          place={settings}
+          onGo={(page) => openSettings({ page })}
+          onBack={toSettingsList}
           onClose={() => {
-            setShowingSecurity(false);
-            setSecurityAt(undefined);
+            closeSettings();
+            leftSettings();
           }}
-          onSignOut={onSignOut}
+          onSignOut={() => {
+            void leaveSettings();
+            onSignOut();
+          }}
         />
       )}
       {verifyingPerson && person && (
@@ -1364,6 +1428,7 @@ function Conversations({
         />
       )}
       <div className="over-all">
+        {listing && <RoomLists client={client} room={listing} onClose={() => setListing(undefined)} />}
         <Toast shown={overAll.shown} />
       </div>
     </div>
@@ -1581,7 +1646,7 @@ const ONE_LIST: ConversationSection[] = [
   { title: "Low priority", holds: (r) => r.membership !== "invited" && r.is_low_priority },
 ];
 
-/** Where the sections that are folded away are kept, in this browser. */
+/** Where the sections that are folded away are kept, in this browser (not the invitations: `fold`). */
 const FOLDED_KEY = "smaltino.rooms-folded";
 
 const SECTION_NAMES: Record<string, string> = {
@@ -1600,6 +1665,7 @@ function RoomEntry({
   current,
   onSelect,
   onSaid,
+  onLists,
   onLeft,
   onAccepted,
 }: {
@@ -1608,6 +1674,7 @@ function RoomEntry({
   current: boolean;
   onSelect: () => void;
   onSaid: (text: string) => void;
+  onLists: () => void;
   onLeft: () => void;
   onAccepted: () => void;
 }) {
@@ -1617,9 +1684,9 @@ function RoomEntry({
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
       {invited ? (
-        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
+        <InvitationAnswers key={room.inviter?.user_id} client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
       ) : (
-        <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} onSaid={onSaid} />
+        <RoomMenu client={client} room={room} pointer={pointer} onLists={onLists} onLeft={onLeft} onSaid={onSaid} />
       )}
     </li>
   );

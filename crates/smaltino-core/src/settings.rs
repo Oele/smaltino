@@ -2,7 +2,7 @@
 //! it goes by, whether it is encrypted, and who may do what in it. All of it is part of
 //! the room's state, and those whom its rules let change that, change it here.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::timeout::timeout;
 use matrix_sdk::{
@@ -26,7 +26,10 @@ use matrix_sdk::{
             room::{
                 history_visibility::HistoryVisibility,
                 join_rules::JoinRule,
-                power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
+                power_levels::{
+                    RoomPowerLevels, RoomPowerLevelsEventContent, SyncRoomPowerLevelsEvent,
+                    UserPowerLevel,
+                },
             },
         },
         int,
@@ -34,8 +37,11 @@ use matrix_sdk::{
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
-use crate::{App, Error, Result, Role, posting::message_type};
+use crate::{
+    App, Callback, Error, Result, Role, Subscription, posting::message_type, upgrades::upgrade_to,
+};
 
 /// How often, and how far apart, a change is looked for in what sync has brought.
 const KNOWN_CHECKS: u32 = 50;
@@ -109,8 +115,12 @@ pub struct Levels {
     pub ban: Role,
     /// To delete what others wrote.
     pub delete: Role,
-    /// To change the room's name, topic and picture.
-    pub describe: Role,
+    /// To change the room's name.
+    pub name: Role,
+    /// To change the room's topic.
+    pub topic: Role,
+    /// To change the room's picture.
+    pub avatar: Role,
     /// To change everything else about the room, these settings among it.
     pub settings: Role,
 }
@@ -123,7 +133,9 @@ enum Doing {
     Remove,
     Ban,
     Delete,
-    Describe,
+    Name,
+    Topic,
+    Avatar,
     Settings,
 }
 
@@ -135,30 +147,52 @@ impl Doing {
             Self::Remove => levels.remove,
             Self::Ban => levels.ban,
             Self::Delete => levels.delete,
-            Self::Describe => levels.describe,
+            Self::Name => levels.name,
+            Self::Topic => levels.topic,
+            Self::Avatar => levels.avatar,
             Self::Settings => levels.settings,
         }
     }
 }
 
 impl Levels {
-    /// What differs from `before`, with the role it is to take now. (Nothing is written in a
-    /// space, nor deleted.)
-    fn edits_from(self, before: Self, space: bool) -> Vec<(Doing, Role)> {
+    /// What it takes where a room says nothing, as Matrix has it: anyone in the room writes
+    /// and invites, and the rest is for moderators.
+    const USUAL: Self = Self {
+        say: Role::Member,
+        invite: Role::Member,
+        remove: Role::Moderator,
+        ban: Role::Moderator,
+        delete: Role::Moderator,
+        name: Role::Moderator,
+        topic: Role::Moderator,
+        avatar: Role::Moderator,
+        settings: Role::Moderator,
+    };
+
+    /// Each thing with the role it takes. (Nothing is written in a space, nor deleted.)
+    fn all(self, space: bool) -> impl Iterator<Item = (Doing, Role)> {
         [
             Doing::Say,
             Doing::Invite,
             Doing::Remove,
             Doing::Ban,
             Doing::Delete,
-            Doing::Describe,
+            Doing::Name,
+            Doing::Topic,
+            Doing::Avatar,
             Doing::Settings,
         ]
         .into_iter()
-        .filter(|what| !space || !matches!(what, Doing::Say | Doing::Delete))
-        .filter(|what| what.of(self) != what.of(before))
-        .map(|what| (what, what.of(self)))
-        .collect()
+        .filter(move |what| !space || !matches!(what, Doing::Say | Doing::Delete))
+        .map(move |what| (what, what.of(self)))
+    }
+
+    /// What differs from `before`, with the role it is to take now.
+    fn edits_from(self, before: Self, space: bool) -> Vec<(Doing, Role)> {
+        self.all(space)
+            .filter(|(what, role)| *role != what.of(before))
+            .collect()
     }
 }
 
@@ -247,17 +281,17 @@ fn level_of(role: Role) -> Int {
 }
 
 /// What describes a room, each an event of its own.
-const DESCRIBING: [StateEventType; 3] = [
-    StateEventType::RoomName,
-    StateEventType::RoomTopic,
-    StateEventType::RoomAvatar,
+const DESCRIBING: [(Doing, StateEventType); 3] = [
+    (Doing::Name, StateEventType::RoomName),
+    (Doing::Topic, StateEventType::RoomTopic),
+    (Doing::Avatar, StateEventType::RoomAvatar),
 ];
 
 /// Puts the levels of what was edited where the room keeps them, and leaves the rest.
 fn set_edited(levels: &mut RoomPowerLevels, edits: &[(Doing, Role)], encrypted: bool) {
     // A room that names no level for its name takes the one for every change: that one
     // moved, the name's stays where it was, unless it is among what was edited.
-    let describing = DESCRIBING.map(|what| (levels.for_state(what.clone()), what));
+    let describing = DESCRIBING.map(|(what, event)| (what, levels.for_state(event.clone()), event));
     for (what, role) in edits {
         let level = level_of(*role);
         match what {
@@ -266,15 +300,15 @@ fn set_edited(levels: &mut RoomPowerLevels, edits: &[(Doing, Role)], encrypted: 
             Doing::Remove => levels.kick = level,
             Doing::Ban => levels.ban = level,
             Doing::Delete => levels.redact = level,
-            Doing::Describe => {}
+            Doing::Name | Doing::Topic | Doing::Avatar => {}
             Doing::Settings => levels.state_default = level,
         }
     }
-    let described = edits.iter().find(|(what, _)| *what == Doing::Describe);
-    for (was, what) in describing {
-        let level = described.map_or(was, |(_, role)| level_of(*role));
-        if levels.for_state(what.clone()) != level {
-            levels.events.insert(what.into(), level);
+    for (what, was, event) in describing {
+        let edited = edits.iter().find(|(edited, _)| *edited == what);
+        let level = edited.map_or(was, |(_, role)| level_of(*role));
+        if levels.for_state(event.clone()) != level {
+            levels.events.insert(event.into(), level);
         }
     }
 }
@@ -422,60 +456,116 @@ async fn spaces_named(client: &matrix_sdk::Client, spaces: &[OwnedRoomId]) -> Op
 /// How long the settings of a room wait for the server to say whether the room is listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
 
+/// The settings of a room as this device has them; `listed` is what the server said of that.
+async fn settings_of(room: &Room, listed: bool) -> RoomSettings {
+    let levels = room.power_levels_or_default().await;
+    let own = room.own_user_id();
+    let may = |what: StateEventType| levels.user_can_send_state(own, what);
+    let encrypted = room.encryption_state().is_encrypted();
+    // The space whose members may join, or would, by what the room says of it.
+    let spaces = spaces_in(&space_allow(room).await);
+    let joining_space = spaces_named(&room.client(), &spaces).await;
+    RoomSettings {
+        joining: joining_of(room),
+        joining_choices: joining_choices(room.version().as_ref(), !spaces.is_empty()),
+        joining_space,
+        history: History::of(&room.history_visibility_or_default()),
+        address: room.canonical_alias().map(|alias| alias.to_string()),
+        listed,
+        encrypted,
+        levels: Levels {
+            say: role_for(say_level(&levels, encrypted)),
+            invite: role_for(levels.invite),
+            remove: role_for(levels.kick),
+            ban: role_for(levels.ban),
+            delete: role_for(levels.redact),
+            name: role_for(levels.for_state(StateEventType::RoomName)),
+            topic: role_for(levels.for_state(StateEventType::RoomTopic)),
+            avatar: role_for(levels.for_state(StateEventType::RoomAvatar)),
+            settings: role_for(levels.state_default),
+        },
+        may_set_joining: may(StateEventType::RoomJoinRules),
+        may_set_history: may(StateEventType::RoomHistoryVisibility),
+        may_set_address: may(StateEventType::RoomCanonicalAlias),
+        may_encrypt: !encrypted && may(StateEventType::RoomEncryption),
+        may_set_levels: may(StateEventType::RoomPowerLevels),
+        version: room.version().map(|v| v.to_string()),
+        upgrade_to: if room.successor_room().is_none() {
+            upgrade_to(room).await
+        } else {
+            None
+        },
+        may_upgrade: room.successor_room().is_none() && may(StateEventType::RoomTombstone),
+    }
+}
+
+/// Whether the homeserver lists the room: the one thing of its settings that the server has to
+/// be asked for (but for the name of a space the user is not in). They are not kept waiting for
+/// it: a server that is slow to say counts as "not listed", which the next look corrects.
+async fn is_listed(room: &Room) -> bool {
+    timeout(room.privacy_settings().get_room_visibility(), LISTED_WAIT)
+        .await
+        .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public))
+}
+
+/// What sync keeps of a room that its settings are read from, all but the levels.
+fn told_of(room: &Room) -> impl PartialEq + use<> {
+    (
+        room.join_rule(),
+        room.history_visibility(),
+        room.canonical_alias(),
+        room.encryption_state().is_encrypted(),
+        room.version(),
+        room.successor_room().is_some(),
+    )
+}
+
 impl App {
     /// How a room is run, and what of that the user may change. Whether it is listed is
     /// asked of the server; the rest is the room's state as this device has it.
     pub async fn room_settings(&self, room_id: &str) -> Result<RoomSettings> {
         let room = self.room(room_id)?;
-        let levels = room.power_levels_or_default().await;
-        let own = room.own_user_id();
-        let may = |what: StateEventType| levels.user_can_send_state(own, what);
-        let describe = DESCRIBING
-            .into_iter()
-            .map(|what| levels.for_state(what))
-            .max()
-            .unwrap_or(levels.state_default);
-        let encrypted = room.encryption_state().is_encrypted();
-        // The space whose members may join, or would, by what the room says of it.
-        let spaces = spaces_in(&space_allow(&room).await);
-        let joining_space = spaces_named(&self.client, &spaces).await;
-        // The one thing here that the server has to be asked for (but for the name of a
-        // space the user is not in). The settings are not kept waiting for it: a server
-        // that is slow to say counts as "not listed", which the next look corrects.
-        let privacy = room.privacy_settings();
-        let listed = timeout(privacy.get_room_visibility(), LISTED_WAIT)
-            .await
-            .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public));
-        Ok(RoomSettings {
-            joining: joining_of(&room),
-            joining_choices: joining_choices(room.version().as_ref(), !spaces.is_empty()),
-            joining_space,
-            history: History::of(&room.history_visibility_or_default()),
-            address: room.canonical_alias().map(|alias| alias.to_string()),
-            listed,
-            encrypted,
-            levels: Levels {
-                say: role_for(say_level(&levels, encrypted)),
-                invite: role_for(levels.invite),
-                remove: role_for(levels.kick),
-                ban: role_for(levels.ban),
-                delete: role_for(levels.redact),
-                describe: role_for(describe),
-                settings: role_for(levels.state_default),
-            },
-            may_set_joining: may(StateEventType::RoomJoinRules),
-            may_set_history: may(StateEventType::RoomHistoryVisibility),
-            may_set_address: may(StateEventType::RoomCanonicalAlias),
-            may_encrypt: !encrypted && may(StateEventType::RoomEncryption),
-            may_set_levels: may(StateEventType::RoomPowerLevels),
-            version: room.version().map(|v| v.to_string()),
-            upgrade_to: if room.successor_room().is_none() {
-                self.upgrade_to(room.room_id()).await
-            } else {
-                None
-            },
-            may_upgrade: room.successor_room().is_none() && may(StateEventType::RoomTombstone),
-        })
+        let listed = is_listed(&room).await;
+        Ok(settings_of(&room, listed).await)
+    }
+
+    /// [`App::room_settings`] now, and again whenever the room says something else of them:
+    /// changed by someone else, or first known where the room was only just made or joined.
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: &str,
+        on_update: Callback<RoomSettings>,
+    ) -> Result<Subscription> {
+        let room = self.room(room_id)?;
+        let client = self.client.clone();
+        Ok(Subscription::spawn(async move {
+            let levels = Arc::new(Notify::new());
+            let _levels =
+                client.event_handler_drop_guard(client.add_room_event_handler(room.room_id(), {
+                    let levels = levels.clone();
+                    move |_: SyncRoomPowerLevelsEvent| {
+                        levels.notify_one();
+                        async {}
+                    }
+                }));
+            let mut info = room.subscribe_info();
+            let mut last = None;
+            loop {
+                let told = told_of(&room);
+                let now = settings_of(&room, is_listed(&room).await).await;
+                if last.as_ref() != Some(&now) {
+                    last = Some(now.clone());
+                    on_update(now);
+                }
+                // (Most of what is new of a room is a message, and says nothing of this.)
+                while told_of(&room) == told {
+                    tokio::select! {
+                        () = levels.notified() => break,
+                        next = info.next() => if next.is_none() { return },
+                    }
+                }
+            }
+        }))
     }
 
     /// Waits until this device has a change of a room's settings back from sync, as far
@@ -607,19 +697,34 @@ impl App {
     pub async fn set_levels(&self, room_id: &str, before: Levels, levels: Levels) -> Result<()> {
         let room = self.room_to_manage(room_id)?;
         let edits = levels.edits_from(before, room.is_space());
+        self.put_levels(&room, &edits).await
+    }
+
+    /// Puts what it takes to do each thing in a room back to what it is where a room says
+    /// nothing ([`Levels::USUAL`]), all of it at once, also where the role shown is that one
+    /// and the level behind it is not (a kick at 40). Who has which role stays, and so do the
+    /// levels that the settings do not show.
+    pub async fn reset_levels(&self, room_id: &str) -> Result<()> {
+        let room = self.room_to_manage(room_id)?;
+        let edits: Vec<_> = Levels::USUAL.all(room.is_space()).collect();
+        self.put_levels(&room, &edits).await
+    }
+
+    /// Writes the levels of what was edited, and waits until this device has them back.
+    async fn put_levels(&self, room: &matrix_sdk::Room, edits: &[(Doing, Role)]) -> Result<()> {
         if edits.is_empty() {
             return Ok(());
         }
         let mut power_levels = room.power_levels().await.map_err(matrix_sdk::Error::from)?;
         set_edited(
             &mut power_levels,
-            &edits,
+            edits,
             room.encryption_state().is_encrypted(),
         );
         let content =
             RoomPowerLevelsEventContent::try_from(power_levels).map_err(matrix_sdk::Error::from)?;
         room.send_state_event(content).await?;
-        self.settings_settled(room_id, |now| {
+        self.settings_settled(room.room_id().as_str(), |now| {
             edits
                 .iter()
                 .all(|(what, role)| what.of(now.levels) == *role)
@@ -731,8 +836,8 @@ mod tests {
             remove: Role::Admin,
             ban: Role::Moderator,
             delete: Role::Moderator,
-            describe: Role::Moderator,
-            settings: Role::Moderator,
+            topic: Role::Admin,
+            ..Levels::USUAL
         };
         // Kick at 75 reads as admin, and the topic has a level of its own.
         let json = serde_json::json!({ "kick": 75, "events": { "m.room.topic": 60 } });
@@ -758,15 +863,31 @@ mod tests {
         assert_eq!(room.for_state(StateEventType::RoomTopic), int!(60));
         assert_eq!(room.for_state(StateEventType::RoomJoinRules), int!(100));
 
-        let described = Levels {
-            describe: Role::Member,
+        // The name, the topic and the picture each by itself.
+        let named = Levels {
+            avatar: Role::Member,
             ..before
         };
-        set_edited(&mut room, &described.edits_from(before, false), false);
-        for what in DESCRIBING {
-            assert_eq!(room.for_state(what), int!(0));
-        }
+        let edits = named.edits_from(before, false);
+        assert_eq!(edits, [(Doing::Avatar, Role::Member)]);
+        set_edited(&mut room, &edits, false);
+        let described = |room: &RoomPowerLevels| DESCRIBING.map(|(_, event)| room.for_state(event));
+        assert_eq!(described(&room), [int!(50), int!(60), int!(0)]);
         assert_eq!(before.edits_from(before, false), Vec::new());
+
+        // Put back: all of it, also what reads as the role it is to have; and nothing else.
+        room.events
+            .insert(StateEventType::RoomTombstone.into(), int!(100));
+        room.users.insert(owned_user_id!("@mod:lab"), int!(50));
+        room.redact = int!(40);
+        let usual: Vec<_> = Levels::USUAL.all(false).collect();
+        set_edited(&mut room, &usual, false);
+        assert_eq!((room.events_default, room.invite), (int!(0), int!(0)));
+        assert_eq!((room.kick, room.ban), (int!(50), int!(50)));
+        assert_eq!((room.redact, room.state_default), (int!(50), int!(50)));
+        assert_eq!(described(&room), [int!(50); 3]);
+        assert_eq!(room.for_state(StateEventType::RoomTombstone), int!(100));
+        assert_eq!(room.users[&owned_user_id!("@mod:lab")], int!(50));
 
         // A space has no messages: what goes for them is not touched there.
         let talk = Levels {

@@ -1,33 +1,53 @@
 //! Import custom emoji from selected files or a ZIP, and export a ZIP.
 //! Nothing is extracted to disk.
-//! Keep the uploaded bytes intact (in particular, preserve animation).
+//! Keep the picture intact (in particular, preserve animation), and nothing else that its file
+//! says: `picture.rs`.
 use std::{
     collections::{HashMap, HashSet},
     io::{Cursor, Read, Write},
     path::Path,
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use image::{ImageFormat, ImageReader, Limits};
-use matrix_sdk::{RoomState, ruma::TransactionId};
+use image::ImageFormat;
+use matrix_sdk::{
+    RoomState,
+    ruma::{TransactionId, time::Instant},
+    sleep::sleep,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{EMOTICON, NAME_AT_MOST, PACK, pack_name};
+use super::{
+    EMOTICON, NAME_AT_MOST, PACK, PackUse, WAITED_FOR,
+    by_hand::{self, MAX_MOVING, MAX_MOVING_MEMORY, MAX_MOVING_SIDE, limits, moves, reader},
+    pack_name,
+    picture::Picture,
+};
 use crate::{App, Error, Result};
 
-const MIB: usize = 1024 * 1024;
-const MAX_ARCHIVE: usize = 16 * MIB;
+pub(super) const MIB: usize = 1024 * 1024;
+pub(super) const MAX_ARCHIVE: usize = 16 * MIB;
 const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
-const MAX_SIDE: u32 = 1024;
-const MAX_PIXELS: u64 = 24 * MIB as u64;
-/// The longer side of a pack's own picture made from a larger one, and how large that may be.
-const FACE_SIDE: u32 = 512;
-const MAX_PHOTO_SIDE: u32 = 10_000;
-const MAX_PHOTO_MEMORY: u64 = 160 * MIB as u64;
+/// What one picture may be, as a file (with [`MIB`]) and on each side, and what reading it may
+/// take. One that moves may be as large as where it is put into a pack by hand (`by_hand.rs`):
+/// what is in a pack can be saved, and what was saved can be read again. All together have the
+/// same limits either way.
+pub(super) const MAX_SIDE: u32 = 1024;
+pub(super) const MAX_MEMORY: u64 = 16 * MIB as u64;
+/// For all pictures together: as many as a pack takes, each as large as Matrix has a sticker
+/// (512 pixels on each side). They are read one after the other, so this is time, not memory;
+/// and others get their turn in between ([`Turns`]).
+const MAX_PIXELS: u64 = MAX_IMAGES as u64 * 512 * 512;
+/// So much of a file says what kind of picture it is.
+const BEGINNING: u64 = 16;
+/// How long pictures are read before something else gets its turn.
+const STRETCH: Duration = Duration::from_millis(20);
 const MANIFESTS: [&str; 2] = ["pack.json", "meta.json"];
 
 /// An in-memory image selection. The supplied name is never opened as a path.
@@ -61,14 +81,6 @@ pub struct EmojiZipImage {
 pub struct EmojiZipPreview {
     pub images: Vec<EmojiZipImage>,
     pub skipped: u32,
-}
-
-struct Picture {
-    name: String,
-    mime: &'static str,
-    bytes: Vec<u8>,
-    width: u32,
-    height: u32,
 }
 
 pub(super) fn unique_name(base: String, used: &mut HashSet<String>) -> String {
@@ -105,28 +117,100 @@ fn shortcode(path: &str) -> Option<String> {
     pack_name(if stem == "+1" { "plus_one" } else { stem }).ok()
 }
 
+/// Gives way between pictures: in the browser all of the core runs on one thread, and nothing
+/// else happens there, not even a message coming in, while pictures are read.
+struct Turns(Instant);
+
+impl Turns {
+    fn new() -> Self {
+        Self(Instant::now())
+    }
+
+    async fn give_way(&mut self) {
+        if self.0.elapsed() >= STRETCH {
+            sleep(Duration::from_millis(1)).await;
+            self.0 = Instant::now();
+        }
+    }
+}
+
+/// The pictures that were read whole, by the digests of their files: the import that comes after
+/// a preview does not read them once more.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Looked {
+    before: HashSet<[u8; 32]>,
+    now: HashSet<[u8; 32]>,
+}
+
+impl Looked {
+    /// For the next look. (Those of the last selection alone: 32 bytes for each picture.)
+    fn looked(self) -> Self {
+        Self {
+            before: self.now,
+            now: HashSet::new(),
+        }
+    }
+}
+
 fn picture(bytes: &[u8], pixels_left: &mut u64) -> Result<Option<(ImageFormat, u32, u32)>> {
+    picture_once(bytes, pixels_left, &mut Looked::default())
+}
+
+/// The kind of a picture, and its width and height as it says them: nothing else is read.
+fn measured(bytes: &[u8]) -> Option<(ImageFormat, u32, u32)> {
     let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) =
         image::guess_format(bytes)
     else {
+        return None;
+    };
+    let (width, height) = reader(bytes, format, limits(MAX_MOVING_SIDE, MAX_MEMORY))
+        .into_dimensions()
+        .ok()?;
+    (width > 0 && height > 0).then_some((format, width, height))
+}
+
+/// Whether it is no larger than a picture may be that stands still.
+fn is_small(bytes: &[u8], width: u32, height: u32) -> bool {
+    bytes.len() <= MIB && width.max(height) <= MAX_SIDE
+}
+
+/// Whether what begins so can be a picture that moves.
+fn may_move(beginning: &[u8]) -> bool {
+    matches!(
+        image::guess_format(beginning),
+        Ok(ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP)
+    )
+}
+
+fn picture_once(
+    bytes: &[u8],
+    pixels_left: &mut u64,
+    looked: &mut Looked,
+) -> Result<Option<(ImageFormat, u32, u32)>> {
+    let Some((format, width, height)) = measured(bytes) else {
         return Ok(None);
     };
-    let reader = || ImageReader::with_format(Cursor::new(bytes), format);
-    let Ok((width @ 1..=MAX_SIDE, height @ 1..=MAX_SIDE)) = reader().into_dimensions() else {
+    let room = if is_small(bytes, width, height) {
+        limits(MAX_SIDE, MAX_MEMORY)
+    } else if bytes.len() <= MAX_MOVING
+        && width.max(height) <= MAX_MOVING_SIDE
+        && moves(bytes, format)
+    {
+        limits(MAX_MOVING_SIDE, MAX_MOVING_MEMORY)
+    } else {
         return Ok(None);
     };
     *pixels_left = pixels_left
         .checked_sub(u64::from(width) * u64::from(height))
         .ok_or(Error::BadEmojiZip)?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(16 * MIB as u64);
-    let mut decoder = reader();
-    decoder.limits(limits);
-    if decoder.decode().is_err() {
+    let digest = Sha256::digest(bytes).into();
+    if !looked.before.contains(&digest)
+        && !looked.now.contains(&digest)
+        && reader(bytes, format, room).decode().is_err()
+    {
         return Ok(None);
     }
+    looked.now.insert(digest);
     Ok(Some((format, width, height)))
 }
 
@@ -176,8 +260,11 @@ pub(super) struct Export {
 
 impl Export {
     pub(super) fn new(count: usize) -> Result<Self> {
-        if !(1..=MAX_IMAGES).contains(&count) || count + MANIFESTS.len() > MAX_ENTRIES {
+        if count == 0 {
             return Err(Error::BadEmojiZip);
+        }
+        if count > MAX_IMAGES {
+            return Err(Error::PackTooLarge);
         }
         Ok(Self {
             zip: ZipWriter::new(Cursor::new(Vec::new())),
@@ -190,14 +277,11 @@ impl Export {
     }
 
     fn write_file(&mut self, filename: &str, data: &[u8]) -> Result<()> {
-        if data.len() > MIB {
-            return Err(Error::BadEmojiZip);
-        }
         // Stored entries also fit the reader's larger uncompressed byte budget.
         self.bytes_left = self
             .bytes_left
             .checked_sub(data.len())
-            .ok_or(Error::BadEmojiZip)?;
+            .ok_or(Error::PackTooLarge)?;
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         self.zip
             .start_file(filename, options)
@@ -212,10 +296,20 @@ impl Export {
             .take()
             .and_then(|n| n.checked_sub(1))
             .ok_or(Error::BadEmojiZip)?;
-        if bytes.len() > MIB || bytes.len() > self.bytes_left {
-            return Err(Error::BadEmojiZip);
+        if bytes.len() > self.bytes_left {
+            return Err(Error::PackTooLarge);
         }
-        let (format, _, _) = picture(bytes, &mut self.pixels_left)?.ok_or(Error::BadEmojiZip)?;
+        // (An error, rather than none: over the budget. And one that another app put there can
+        // be larger than any here.)
+        let (format, width, height) = picture(bytes, &mut self.pixels_left)
+            .map_err(|_| Error::PackTooLarge)?
+            .ok_or(if bytes.len() > MIB {
+                Error::PackTooLarge
+            } else {
+                Error::BadEmojiZip
+            })?;
+        // What another app, or Smaltino before this, left in its file is not handed on.
+        let picture = by_hand::as_seen(format, bytes, width, height).ok_or(Error::BadEmojiZip)?;
         let mut base = pack_name(name).map_err(|_| Error::BadEmojiZip)?;
         // Windows treats these as device names even with an image extension.
         if matches!(
@@ -231,9 +325,9 @@ impl Export {
         }
         let entry = Entry {
             name: unique_name(base, &mut self.used),
-            format,
+            format: picture.format(),
         };
-        self.write_file(&entry.filename(), bytes)?;
+        self.write_file(&entry.filename(), &picture.bytes)?;
         self.entries.push(entry);
         self.remaining = Some(left);
         Ok(())
@@ -244,6 +338,10 @@ impl Export {
             return Err(Error::BadEmojiZip);
         }
         for (filename, data) in MANIFESTS.into_iter().zip(manifests(&self.entries)) {
+            // (Read again up to this.)
+            if data.len() > MIB {
+                return Err(Error::PackTooLarge);
+            }
             self.write_file(filename, &data)?;
         }
         let data = self
@@ -253,7 +351,7 @@ impl Export {
             .into_inner();
         // Include all headers and the central directory in the final size check.
         if data.len() > MAX_ARCHIVE {
-            return Err(Error::BadEmojiZip);
+            return Err(Error::PackTooLarge);
         }
         Ok(data)
     }
@@ -367,83 +465,73 @@ fn read_names(manifest: usize, bytes: &[u8]) -> Option<Names> {
     }
 }
 
-/// The kind of one picture that stands by itself, within what one emoji may be.
-pub(super) fn kind_of_one(bytes: &[u8]) -> Result<&'static str> {
-    let mut pixels = MAX_PIXELS;
-    if bytes.len() > MIB {
-        return Err(Error::BadEmojiZip);
-    }
-    match picture(bytes, &mut pixels)? {
-        Some((format, _, _)) => Ok(format.to_mime_type()),
-        None => Err(Error::BadEmojiZip),
-    }
+/// One picture that stands by itself, looked at as one of a ZIP is that stands still.
+pub(super) fn one_picture(bytes: &[u8]) -> Result<Picture> {
+    let (format, width, height) = small_one(bytes).ok_or(Error::BadEmojiZip)?;
+    by_hand::as_seen(format, bytes, width, height).ok_or(Error::BadEmojiZip)
 }
 
-/// A picture to stand for a pack, with its kind: as it is within what one emoji may be, and
-/// brought down to `FACE_SIDE` where it is larger, as a photo is. What is over the limits
-/// for that, or is none of the four kinds, is refused before it is read whole.
-pub(super) fn pack_face(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>)> {
-    if let Ok(mime) = kind_of_one(&bytes) {
-        return Ok((mime, bytes));
+/// The width and height of one picture that stands by itself, if it is within what one emoji
+/// may be, whether it moves or not.
+pub(super) fn size_of_one(bytes: &[u8]) -> Option<(u32, u32)> {
+    small_one(bytes).map(|(_, width, height)| (width, height))
+}
+
+fn small_one(bytes: &[u8]) -> Option<(ImageFormat, u32, u32)> {
+    let (_, width, height) = measured(bytes)?;
+    if !is_small(bytes, width, height) {
+        return None;
     }
-    if bytes.len() > MAX_ARCHIVE {
-        return Err(Error::BadEmojiZip);
+    picture(bytes, &mut { MAX_PIXELS }).ok()?
+}
+
+/// What the pictures of an import may still take together.
+struct Left {
+    images: usize,
+    pixels: u64,
+    /// By how much those that are written anew may be larger than their files were: those are
+    /// counted where they come from.
+    grown: usize,
+}
+
+impl Left {
+    fn new() -> Self {
+        Self {
+            images: MAX_IMAGES,
+            pixels: MAX_PIXELS,
+            grown: MAX_ARCHIVE,
+        }
     }
-    let format = image::guess_format(&bytes).map_err(|_| Error::BadEmojiZip)?;
-    if !matches!(
-        format,
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
-    ) {
-        return Err(Error::BadEmojiZip);
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_PHOTO_SIDE);
-    limits.max_image_height = Some(MAX_PHOTO_SIDE);
-    limits.max_alloc = Some(MAX_PHOTO_MEMORY);
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
-    reader.limits(limits);
-    let small = reader
-        .decode()
-        .map_err(|_| Error::BadEmojiZip)?
-        .thumbnail(FACE_SIDE, FACE_SIDE);
-    // (JPEG has no clear parts.)
-    let (small, format) = if small.color().has_alpha() {
-        (small.into_rgba8().into(), ImageFormat::Png)
-    } else {
-        (small.into_rgb8().into(), ImageFormat::Jpeg)
-    };
-    let small: image::DynamicImage = small;
-    let mut made = Cursor::new(Vec::new());
-    small
-        .write_to(&mut made, format)
-        .map_err(|_| Error::BadEmojiZip)?;
-    Ok((format.to_mime_type(), made.into_inner()))
 }
 
 fn checked_picture(
     name: String,
-    bytes: Vec<u8>,
-    pixels_left: &mut u64,
-    accepted: usize,
+    bytes: &[u8],
+    left: &mut Left,
+    looked: &mut Looked,
 ) -> Result<Option<Picture>> {
-    let Some((format, width, height)) = picture(&bytes, pixels_left)? else {
+    let Some((format, width, height)) = picture_once(bytes, &mut left.pixels, looked)? else {
         return Ok(None);
     };
-    if accepted == MAX_IMAGES {
-        return Err(Error::BadEmojiZip);
-    }
-    Ok(Some(Picture {
-        name,
-        mime: format.to_mime_type(),
-        bytes,
-        width,
-        height,
-    }))
+    let Some(mut picture) = by_hand::as_seen(format, bytes, width, height) else {
+        return Ok(None);
+    };
+    left.images = left.images.checked_sub(1).ok_or(Error::BadEmojiZip)?;
+    left.grown = left
+        .grown
+        .checked_sub(picture.bytes.len().saturating_sub(bytes.len()))
+        .ok_or(Error::BadEmojiZip)?;
+    picture.name = name;
+    Ok(Some(picture))
 }
 
 // Keep the picker's order, including distinct files with the same basename.
 // Only a ZIP can supply manifests. A loose file cannot rename another selection.
-fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+async fn selected_files(
+    files: Vec<EmojiFile>,
+    mut used: HashSet<String>,
+    looked: &mut Looked,
+) -> Result<(Vec<Picture>, u32)> {
     let count = files.len();
     if !(1..=MAX_ENTRIES).contains(&count) {
         return Err(Error::BadEmojiZip);
@@ -455,15 +543,17 @@ fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(V
             .ok_or(Error::BadEmojiZip)?;
     }
     let mut images = Vec::new();
-    let mut pixels_left = MAX_PIXELS;
+    let mut left = Left::new();
+    let mut turns = Turns::new();
     for EmojiFile { name, bytes } in files {
-        if bytes.len() > MIB || name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
+        turns.give_way().await;
+        if name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
             continue;
         }
         let Some(base) = shortcode(&name) else {
             continue;
         };
-        if let Some(mut image) = checked_picture(base, bytes, &mut pixels_left, images.len())? {
+        if let Some(mut image) = checked_picture(base, &bytes, &mut left, looked)? {
             image.name = unique_name(image.name, &mut used);
             images.push(image);
         }
@@ -472,7 +562,11 @@ fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(V
     Ok((images, skipped))
 }
 
-fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+async fn unpack(
+    bytes: &[u8],
+    mut used: HashSet<String>,
+    looked: &mut Looked,
+) -> Result<(Vec<Picture>, u32)> {
     if bytes.len() > MAX_ARCHIVE {
         return Err(Error::BadEmojiZip);
     }
@@ -483,16 +577,18 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
     let mut files = 0;
     let mut images = Vec::new();
     let mut bytes_left = 24 * MIB;
-    let mut pixels_left = MAX_PIXELS;
+    let mut left = Left::new();
     let mut paths = Vec::new();
     let mut metadata = [Names::new(), Names::new()];
+    let mut turns = Turns::new();
     for index in 0..zip.len() {
+        turns.give_way().await;
         let raw = zip.by_index_raw(index).map_err(|_| Error::BadEmojiZip)?;
         if raw.is_dir() {
             continue;
         }
         files += 1;
-        if !raw.is_file() || raw.encrypted() || raw.size() > MIB as u64 {
+        if !raw.is_file() || raw.encrypted() || raw.size() > MAX_MOVING as u64 {
             continue;
         }
         let Ok(path) = raw.name() else {
@@ -511,12 +607,23 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
         let manifest = MANIFESTS.iter().position(|&name| name == path);
         let size = raw.size();
         drop(raw);
+        let large = size > MIB as u64;
+        if large && manifest.is_some() {
+            continue;
+        }
         let Ok(file) = zip.by_index(index) else {
             continue;
         };
         // Account even for bad files, and never rely on the uncompressed size in a ZIP header.
+        // Of a large one no more than its beginning is unfolded, unless it can be a picture that
+        // moves: nothing else may be so large.
         let mut data = Vec::new();
-        let result = file.take(size + 1).read_to_end(&mut data);
+        let mut file = file.take(if large { BEGINNING } else { size + 1 });
+        let mut result = file.read_to_end(&mut data);
+        if large && result.is_ok() && may_move(&data) {
+            file.set_limit(size + 1 - BEGINNING);
+            result = file.read_to_end(&mut data);
+        }
         bytes_left = bytes_left
             .checked_sub(data.len())
             .ok_or(Error::BadEmojiZip)?;
@@ -529,7 +636,7 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
             metadata[i] = read_names(i, &data).unwrap_or_default();
             continue;
         }
-        if let Some(image) = checked_picture(base, data, &mut pixels_left, images.len())? {
+        if let Some(image) = checked_picture(base, &data, &mut left, looked)? {
             paths.push(path);
             images.push(image);
         }
@@ -560,7 +667,12 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
 }
 
 // Leave room for the pack name, the homeserver's event envelope and signatures.
-fn packs(title: &str, uploaded: Vec<(String, Value)>) -> Result<Vec<Value>> {
+pub(super) fn packs(
+    title: &str,
+    credit: Option<&str>,
+    usage: PackUse,
+    uploaded: Vec<(String, Value)>,
+) -> Result<Vec<Value>> {
     const IMAGE_BUDGET: usize = 56 * 1024;
     let mut result = Vec::new();
     let mut images = Map::new();
@@ -571,7 +683,14 @@ fn packs(title: &str, uploaded: Vec<(String, Value)>) -> Result<Vec<Value>> {
         } else {
             format!("{title} ({})", result.len() + 1)
         };
-        result.push(json!({"pack":{"display_name":name, "usage":[EMOTICON]}, "images":images}));
+        let mut pack = json!({"display_name": name});
+        if let Some(credit) = credit {
+            pack["attribution"] = json!(credit);
+        }
+        if let Some(uses) = usage.written() {
+            pack["usage"] = uses;
+        }
+        result.push(json!({"pack": pack, "images": images}));
     };
     for (name, value) in uploaded {
         // Names contain only ASCII letters, digits, '-' and '_', so no escaping.
@@ -598,7 +717,10 @@ impl App {
         if room.state() != RoomState::Joined {
             return Err(Error::CannotAddEmoji);
         }
-        let (packs, may_change) = self.packs().with_permissions(room_id, EMOTICON).await?;
+        let (packs, may_change) = self
+            .packs()
+            .with_permissions(room_id, EMOTICON, WAITED_FOR)
+            .await?;
         if !may_change {
             return Err(Error::CannotAddEmoji);
         }
@@ -607,10 +729,15 @@ impl App {
             .flat_map(|pack| pack.images)
             .map(|image| image.name.to_ascii_lowercase())
             .collect();
-        match source {
-            Source::Zip(bytes) => unpack(bytes, used),
-            Source::Files(files) => selected_files(files, used),
+        let mut looked = std::mem::take(&mut *self.pictures_looked_at.lock().unwrap()).looked();
+        let read = match source {
+            Source::Zip(bytes) => unpack(bytes, used, &mut looked).await,
+            Source::Files(files) => selected_files(files, used, &mut looked).await,
+        };
+        if read.is_ok() {
+            *self.pictures_looked_at.lock().unwrap() = looked;
         }
+        read
     }
 
     /// Check names against the room and the user's other packs without uploading anything.
@@ -682,18 +809,18 @@ impl App {
         }
         let uploaded = stream::iter(pictures)
             .map(|p| async move {
-                let size = p.bytes.len();
-                let url = self.upload_for_pack(p.mime, p.bytes).await?;
-                let value = json!({"url":url, "info": {
-                    "mimetype":p.mime, "w":p.width, "h":p.height, "size":size,
-                }});
-                Ok::<_, Error>((p.name, value))
+                let info = json!({
+                    "mimetype": p.mime, "w": p.width, "h": p.height, "size": p.bytes.len(),
+                });
+                let name = p.name.clone();
+                let url = self.put_up(p).await?;
+                Ok::<_, Error>((name, json!({ "url": url, "info": info })))
             })
             .buffered(4)
             .try_collect::<Vec<_>>()
             .await?;
         let room = self.room(room_id)?;
-        for content in packs(title, uploaded)? {
+        for content in packs(title, None, PackUse::Emoji, uploaded)? {
             self.write_pack(
                 room.room_id(),
                 PACK,
@@ -708,10 +835,125 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use image::metadata::Orientation;
+
     use super::*;
+    use crate::stickers::picture_samples as samples;
 
     const ZIP: &[u8] = include_bytes!("../../../../tests/fixtures/emoji.zip");
     const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/picture.png");
+
+    fn now<T>(reading: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(reading)
+    }
+
+    fn unpack(bytes: &[u8], used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+        now(super::unpack(bytes, used, &mut Looked::default()))
+    }
+
+    fn selected_files(files: Vec<EmojiFile>, used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+        now(super::selected_files(files, used, &mut Looked::default()))
+    }
+
+    fn file(name: &str, bytes: &[u8]) -> EmojiFile {
+        EmojiFile {
+            name: name.to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    /// While a large selection is read, something else on the same thread goes on.
+    #[test]
+    fn others_get_their_turn_while_pictures_are_read() {
+        let mut large = Cursor::new(Vec::new());
+        image::RgbImage::from_fn(700, 700, |x, y| {
+            image::Rgb([x * y, x, x ^ y].map(|n| n.to_le_bytes()[0]))
+        })
+        .write_to(&mut large, ImageFormat::Jpeg)
+        .unwrap();
+        // (Each a picture of its own.)
+        let files: Vec<EmojiFile> = (0..12_u8)
+            .map(|n| file(&format!("p{n}.jpg"), &[large.get_ref(), &[n][..]].concat()))
+            .collect();
+        let zipped = {
+            let files: Vec<(&str, &[u8])> = files.iter().map(|f| (&*f.name, &*f.bytes)).collect();
+            archive(&files)
+        };
+        let count = async |reading: std::pin::Pin<Box<dyn Future<Output = usize> + '_>>| {
+            let mut had = 0;
+            let mut reading = reading;
+            let mut every = tokio::time::interval(Duration::from_millis(1));
+            // (One for each time that it could, not all that it missed.)
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    read = &mut reading => return (read, had),
+                    _ = every.tick() => had += 1,
+                }
+            }
+        };
+        now(async {
+            let mut looked = Looked::default();
+            let started = Instant::now();
+            let reading = async {
+                let read = super::selected_files(files.clone(), HashSet::new(), &mut looked).await;
+                read.unwrap().0.len()
+            };
+            let (read, had) = count(Box::pin(reading)).await;
+            eprintln!("{had} turns in {:?}", started.elapsed());
+            assert_eq!(read, 12);
+            assert!(had >= 5, "{had}");
+            let mut again = Looked::default();
+            let reading = async {
+                let read = super::unpack(&zipped, HashSet::new(), &mut again).await;
+                read.unwrap().0.len()
+            };
+            let (read, had) = count(Box::pin(reading)).await;
+            assert_eq!(read, 12);
+            assert!(had >= 5, "{had}");
+            assert_eq!(looked, again);
+
+            // What the preview looked at is not read once more.
+            let mut again = again.looked();
+            let started = Instant::now();
+            let read = super::unpack(&zipped, HashSet::new(), &mut again).await;
+            assert_eq!(read.unwrap().0.len(), 12);
+            eprintln!("known already: {:?}", started.elapsed());
+        });
+    }
+
+    /// A picture that was read whole is known by all of its bytes, and by nothing less.
+    #[test]
+    fn only_what_was_read_whole_is_not_read_again() {
+        // (Its size can be read, and not the picture.)
+        let broken = &PNG[..PNG.len() / 2];
+        let mut looked = Looked::default();
+        assert!(
+            picture_once(PNG, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            picture_once(broken, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(looked.now.len(), 1);
+        // One that is known is not read: this one could not be.
+        looked.before.insert(Sha256::digest(broken).into());
+        assert!(
+            picture_once(broken, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_some()
+        );
+        // The pixels count all the same.
+        assert!(picture_once(PNG, &mut 1, &mut looked).is_err());
+    }
 
     fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -731,48 +973,6 @@ mod tests {
         assert_eq!(images[1].name, "party-cat");
         assert_eq!(images[1].mime, "image/gif");
         assert_eq!((images[1].width, images[1].height), (1, 1));
-    }
-
-    #[test]
-    fn a_larger_picture_for_a_pack_is_brought_down_and_a_vast_one_refused() {
-        // One that may be an emoji goes as it is, byte for byte.
-        assert_eq!(
-            pack_face(PNG.to_vec()).unwrap(),
-            ("image/png", PNG.to_vec())
-        );
-        let written = |image: image::DynamicImage, format| {
-            let mut bytes = Cursor::new(Vec::new());
-            image.write_to(&mut bytes, format).unwrap();
-            bytes.into_inner()
-        };
-        let photo = written(image::DynamicImage::new_rgb8(3000, 2000), ImageFormat::Jpeg);
-        let (mime, small) = pack_face(photo).unwrap();
-        assert_eq!((mime, kind_of_one(&small).unwrap()), ("image/jpeg", mime));
-        let small = image::load_from_memory(&small).unwrap();
-        assert_eq!((small.width(), small.height()), (512, 341));
-        // Its clear parts stay clear.
-        let drawing = written(image::DynamicImage::new_rgba8(1500, 1500), ImageFormat::Png);
-        let (mime, small) = pack_face(drawing).unwrap();
-        assert_eq!(mime, "image/png");
-        let small = image::load_from_memory(&small).unwrap().into_rgba8();
-        assert_eq!((small.width(), small.get_pixel(9, 9).0[3]), (512, 0));
-        // A small file that says it is vast is not unfolded.
-        let vast = written(image::DynamicImage::new_luma8(10_001, 8), ImageFormat::Png);
-        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
-        for refused in [vast, svg, Vec::new(), vec![0; MAX_ARCHIVE + 1]] {
-            assert!(matches!(pack_face(refused), Err(Error::BadEmojiZip)));
-        }
-    }
-
-    #[test]
-    fn a_picture_for_a_pack_keeps_to_the_limits_of_an_emoji() {
-        assert_eq!(kind_of_one(PNG).unwrap(), "image/png");
-        let mut large = PNG.to_vec();
-        large.resize(MIB + 1, 0);
-        let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
-        for refused in [&large[..], svg, b"", &PNG[..PNG.len() / 2]] {
-            assert!(matches!(kind_of_one(refused), Err(Error::BadEmojiZip)));
-        }
     }
 
     #[test]
@@ -993,8 +1193,9 @@ mod tests {
 
     #[test]
     fn an_export_must_include_exactly_the_promised_set_of_valid_pictures() {
-        for count in [0, MAX_IMAGES + 1, usize::MAX] {
-            assert!(matches!(Export::new(count), Err(Error::BadEmojiZip)));
+        assert!(matches!(Export::new(0), Err(Error::BadEmojiZip)));
+        for count in [MAX_IMAGES + 1, usize::MAX] {
+            assert!(matches!(Export::new(count), Err(Error::PackTooLarge)));
         }
         let mut short = Export::new(2).unwrap();
         short.push("wave", PNG).unwrap();
@@ -1009,7 +1210,6 @@ mod tests {
             ("pretend.png", b"not an image"),
             ("broken", &PNG[..32]),
             ("wide", wall),
-            ("large", &vec![0; MIB + 1]),
         ];
         for &(name, data) in invalid {
             let mut export = Export::new(2).unwrap();
@@ -1021,6 +1221,9 @@ mod tests {
             ));
             assert!(matches!(export.finish(), Err(Error::BadEmojiZip)));
         }
+        let mut export = Export::new(1).unwrap();
+        let large = export.push("large", &vec![0; MIB + 1]);
+        assert!(matches!(large, Err(Error::PackTooLarge)));
     }
 
     #[test]
@@ -1028,15 +1231,479 @@ mod tests {
         let mut export = Export::new(2).unwrap();
         export.pixels_left = 64 * 48;
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.push("two", PNG), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.push("two", PNG), Err(Error::PackTooLarge)));
         let mut export = Export::new(2).unwrap();
         export.bytes_left = PNG.len() * 2 - 1;
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.push("two", PNG), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.push("two", PNG), Err(Error::PackTooLarge)));
         let mut export = Export::new(1).unwrap();
         export.bytes_left = PNG.len();
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.finish(), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.finish(), Err(Error::PackTooLarge)));
+    }
+
+    /// Stickers are 512 pixels on each side, and a pack from elsewhere has up to 200.
+    #[test]
+    fn a_large_pack_of_stickers_is_saved_and_read_again() {
+        let mut sticker = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(512, 512)
+            .write_to(&mut sticker, ImageFormat::Png)
+            .unwrap();
+        let sticker = sticker.into_inner();
+        let mut export = Export::new(200).unwrap();
+        for n in 0..200 {
+            export.push(&format!("sticker_{n}"), &sticker).unwrap();
+        }
+        let (images, skipped) = unpack(&export.finish().unwrap(), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (200, 0));
+        let files = (0..200).map(|n| EmojiFile {
+            name: format!("sticker_{n}.png"),
+            bytes: sticker.clone(),
+        });
+        let (images, skipped) = selected_files(files.collect(), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (200, 0));
+    }
+
+    fn moving_gif(width: u32, frames: usize) -> Vec<u8> {
+        let mut gif = Vec::new();
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for n in 0..frames {
+            let colour = if n == 0 {
+                [250, 0, 0, 255]
+            } else {
+                [0, 0, 250, 255]
+            };
+            let shown = image::RgbaImage::from_pixel(width, 24, image::Rgba(colour));
+            encoder.encode_frame(image::Frame::new(shown)).unwrap();
+        }
+        drop(encoder);
+        gif
+    }
+
+    fn padded(bytes: &[u8], length: usize) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        bytes.resize(length, 0);
+        bytes
+    }
+
+    const MOVING_GIF: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/comment.gif");
+    const MOVING_WEBP: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/moving.webp");
+    const MOVING_PNG: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/moving.png");
+
+    /// As many pixels as one that moves may have, each as large as a PNG has them.
+    fn vast_moving_png() -> Vec<u8> {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba16(2048, 2048)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        // (What says that it moves, after its first part.)
+        let at = MOVING_PNG
+            .windows(4)
+            .position(|four| four == b"acTL")
+            .unwrap();
+        let mut png = png.into_inner();
+        png.splice(33..33, MOVING_PNG[at - 4..at + 16].iter().copied());
+        png
+    }
+
+    /// What the app itself lets a user put into a pack can be saved, and read again: also a
+    /// picture that moves and is larger than an emoji that stands still may be.
+    #[test]
+    fn what_goes_into_a_pack_by_hand_is_saved_and_read_again() {
+        let noise = image::RgbaImage::from_fn(600, 600, |x, y| {
+            let n = Sha256::digest([x.to_le_bytes(), y.to_le_bytes()].concat());
+            image::Rgba([n[0], n[1], n[2], n[3]])
+        });
+        let mut drawing = Cursor::new(Vec::new());
+        noise.write_to(&mut drawing, ImageFormat::Png).unwrap();
+        for (what, chosen) in [
+            (
+                "a GIF over 1 MiB",
+                samples::enlarged(&moving_gif(64, 2), MIB + 1),
+            ),
+            (
+                "a GIF of 4 MiB",
+                samples::enlarged(&moving_gif(64, 2), 4 * MIB),
+            ),
+            (
+                "a WebP of 4 MiB",
+                samples::enlarged(&samples::webp(1, 3), 4 * MIB),
+            ),
+            (
+                "a PNG of 4 MiB",
+                samples::enlarged(&samples::png(1, 3), 4 * MIB),
+            ),
+            ("a GIF over 1024 pixels wide", moving_gif(1025, 2)),
+            ("a GIF of 2048 pixels wide", moving_gif(2048, 2)),
+            ("a PNG of 2048 pixels on each side", vast_moving_png()),
+            ("a drawing that does not get smaller", drawing.into_inner()),
+        ] {
+            let size = chosen.len();
+            let taken = by_hand::for_pack(&chosen).unwrap_or_else(|e| panic!("{what}: {e}"));
+            // (What the samples say besides their picture is a few hundred bytes.)
+            let as_large = taken.bytes.len() + 2048 > size;
+            assert!(as_large || what.ends_with("smaller"), "{what}");
+            let mut export = Export::new(2).unwrap();
+            for name in ["wave", "still"] {
+                let bytes = if name == "wave" { &taken.bytes } else { PNG };
+                export
+                    .push(name, bytes)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+            let saved = export.finish().unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (from_zip, skipped) = unpack(&saved, HashSet::new()).unwrap();
+            assert_eq!((from_zip.len(), skipped), (2, 0), "{what}");
+            let files = vec![file("wave.gif", &taken.bytes), file("still.png", PNG)];
+            let (from_files, skipped) = selected_files(files, HashSet::new()).unwrap();
+            assert_eq!((from_files.len(), skipped), (2, 0), "{what}");
+            for read in [&from_zip[0], &from_files[0]] {
+                assert_eq!(read.name, "wave");
+                assert!(read.bytes == taken.bytes, "{what}: not a byte changed");
+                assert_eq!(
+                    (read.mime, read.width, read.height),
+                    (taken.mime, taken.width, taken.height),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// Nothing else is let in with them: one that stands still has the limits it had.
+    #[test]
+    fn only_one_that_moves_may_be_larger_and_no_larger_than_by_hand() {
+        let mut wide = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1025, 8)
+            .write_to(&mut wide, ImageFormat::Png)
+            .unwrap();
+        for (what, bytes) in [
+            ("a still PNG over 1 MiB", padded(PNG, MIB + 1)),
+            ("a still PNG over 1024 pixels wide", wide.into_inner()),
+            ("a GIF with one frame", moving_gif(1025, 1)),
+            (
+                "a GIF with one frame over 1 MiB",
+                padded(&moving_gif(64, 1), MIB + 1),
+            ),
+            ("a GIF over 4 MiB", padded(MOVING_GIF, 4 * MIB + 1)),
+            ("a WebP over 4 MiB", padded(MOVING_WEBP, 4 * MIB + 1)),
+            ("a PNG over 4 MiB", padded(MOVING_PNG, 4 * MIB + 1)),
+            ("a GIF over 2048 pixels wide", moving_gif(2049, 2)),
+            (
+                "a GIF over 1 MiB that breaks off",
+                padded(&MOVING_GIF[..60], MIB + 1),
+            ),
+        ] {
+            assert!(
+                Export::new(1).unwrap().push("wave", &bytes).is_err(),
+                "{what}"
+            );
+            let zipped = archive(&[("wave.gif", &bytes), ("cup.png", PNG)]);
+            let (images, skipped) = unpack(&zipped, HashSet::new()).unwrap();
+            assert_eq!((images.len(), skipped), (1, 1), "{what}");
+            let files = vec![file("wave.gif", &bytes), file("cup.png", PNG)];
+            let (images, skipped) = selected_files(files, HashSet::new()).unwrap();
+            assert_eq!((images.len(), skipped), (1, 1), "{what}");
+            // Nor is it one of those that are fetched one by one.
+            assert!(one_picture(&bytes).is_err(), "{what}");
+        }
+        assert!(one_picture(&moving_gif(1025, 2)).is_err());
+        assert!(one_picture(&padded(MOVING_GIF, MIB + 1)).is_err());
+    }
+
+    /// A small file that unfolds into much: what all of its pictures may be together is what
+    /// it was, however large one of them may be.
+    #[test]
+    fn a_zip_of_large_pictures_that_move_keeps_to_what_a_zip_may_hold() {
+        let large = padded(MOVING_GIF, 4 * MIB);
+        let zip_of = |count: usize, bytes: &[u8]| {
+            let names: Vec<String> = (0..count).map(|n| format!("p{n}.gif")).collect();
+            let files: Vec<_> = names.iter().map(|name| (name.as_str(), bytes)).collect();
+            archive(&files)
+        };
+        let six = zip_of(6, &large);
+        assert!(six.len() < MIB, "{}", six.len());
+        assert_eq!(unpack(&six, HashSet::new()).unwrap().0.len(), 6);
+        let seven = zip_of(7, &large);
+        assert!(matches!(
+            unpack(&seven, HashSet::new()),
+            Err(Error::BadEmojiZip)
+        ));
+        // What cannot be a picture that moves is not even unfolded: it is left out as before.
+        let names: Vec<String> = (0..20).map(|n| format!("p{n}.bmp")).collect();
+        let empty = vec![0; 3 * MIB];
+        let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &*empty)).collect();
+        files.push(("cup.png", PNG));
+        let (images, skipped) = unpack(&archive(&files), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (1, 20));
+        // Its pixels count like any other's, before it is read.
+        let wide = moving_gif(2048, 2);
+        assert!(picture(&wide, &mut (2048 * 24)).unwrap().is_some());
+        assert!(picture(&wide, &mut (2048 * 24 - 1)).is_err());
+    }
+
+    /// What goes up of a file for a pack, by each way it can come into one, and what of it is
+    /// saved in a ZIP.
+    fn every_way(name: &str, bytes: &[u8]) -> Vec<(&'static str, Option<Vec<u8>>)> {
+        let first = |read: Result<(Vec<Picture>, u32)>| read.unwrap().0.pop().map(|p| p.bytes);
+        let saved = |bytes: &[u8]| {
+            let mut export = Export::new(1).unwrap();
+            export.push("wave", bytes).ok()?;
+            let mut zip = ZipArchive::new(Cursor::new(export.finish().unwrap())).unwrap();
+            let mut entry = Vec::new();
+            zip.by_index(0).unwrap().read_to_end(&mut entry).unwrap();
+            Some(entry)
+        };
+        vec![
+            ("by hand", by_hand::for_pack(bytes).ok().map(|p| p.bytes)),
+            (
+                "as a file",
+                first(selected_files(vec![file(name, bytes)], HashSet::new())),
+            ),
+            (
+                "in a ZIP",
+                first(unpack(&archive(&[(name, bytes)]), HashSet::new())),
+            ),
+            ("from a service", one_picture(bytes).ok().map(|p| p.bytes)),
+            (
+                "for a pack's name",
+                by_hand::face(bytes).ok().map(|p| p.bytes),
+            ),
+            ("saved", saved(bytes)),
+        ]
+    }
+
+    /// Whoever has the address of a picture in a pack can read all of its file: only the picture
+    /// is in it, whichever way it came, and that is as it was, with all of its frames.
+    #[test]
+    fn nothing_a_file_says_besides_its_picture_goes_up() {
+        for (name, bytes) in samples::all() {
+            assert!(samples::says_more(&bytes), "{name}");
+            let kind = image::guess_format(&bytes).unwrap();
+            let frames = samples::frames(&bytes);
+            assert_eq!(frames.len() > 1, name.starts_with("moving"), "{name}");
+            for (way, up) in every_way(name, &bytes) {
+                let up = up.unwrap_or_else(|| panic!("{name}, {way}: refused"));
+                assert!(!samples::says_more(&up), "{name}, {way}");
+                assert_eq!(image::guess_format(&up).unwrap(), kind, "{name}, {way}");
+                assert!(samples::frames(&up) == frames, "{name}, {way}: the picture");
+                if kind == ImageFormat::Gif {
+                    let again = b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x03\0\0";
+                    let has = up.windows(again.len()).any(|part| part == again);
+                    assert!(has, "{name}, {way}: how often it plays");
+                } else {
+                    assert!(samples::has_profile(&up), "{name}, {way}: its colours");
+                }
+            }
+        }
+    }
+
+    /// That a photo is to be turned stands among the camera's notes, and not every app reads
+    /// those: it goes up as it is to be seen.
+    #[test]
+    fn one_that_is_to_be_turned_goes_up_as_it_is_to_be_seen() {
+        for turn in 2..=8 {
+            let turned = Orientation::from_exif(turn).unwrap();
+            for (name, bytes) in [
+                ("photo.jpg", samples::jpeg(turn)),
+                ("drawing.png", samples::png(turn, 1)),
+                ("said-late.png", samples::png_turned_at_its_end(turn)),
+                ("still.webp", samples::webp(turn, 1)),
+            ] {
+                // (The decoder does not read what is said after the picture.)
+                if name != "said-late.png" {
+                    assert_eq!(samples::turn(&bytes), turned, "{name}");
+                }
+                let mut seen = image::load_from_memory(&bytes).unwrap();
+                seen.apply_orientation(turned);
+                let seen = seen.into_rgba8();
+                for (way, up) in every_way(name, &bytes) {
+                    let up = up.unwrap_or_else(|| panic!("{name}, {way}: refused"));
+                    assert!(!samples::says_more(&up), "{name}, {way}");
+                    let upright = samples::turn(&up) == Orientation::NoTransforms;
+                    assert!(upright, "{name}, {turn}, {way}: its note");
+                    let up = image::load_from_memory(&up).unwrap().into_rgba8();
+                    assert_eq!(up.dimensions(), seen.dimensions(), "{name}, {turn}, {way}");
+                    // (A photo is a little different each time that it is written.)
+                    let apart = up
+                        .iter()
+                        .zip(seen.iter())
+                        .map(|(a, b)| u32::from(a.abs_diff(*b)));
+                    let apart = apart.sum::<u32>() / seen.iter().map(|_| 1).sum::<u32>();
+                    let most = if name == "photo.jpg" { 4 } else { 0 };
+                    assert!(apart <= most, "{name}, {turn}, {way}: {apart}");
+                }
+            }
+        }
+    }
+
+    /// One that moves cannot be written anew: of its notes only that it is to be turned stays.
+    #[test]
+    fn one_that_moves_keeps_only_which_way_it_is_to_be_turned() {
+        for (name, bytes) in [
+            ("moving.png", samples::png(6, 3)),
+            ("moving.webp", samples::webp(6, 3)),
+        ] {
+            for (way, up) in every_way(name, &bytes) {
+                let up = up.unwrap_or_else(|| panic!("{name}, {way}: refused"));
+                assert!(!samples::says_more(&up), "{name}, {way}");
+                assert_eq!(samples::turn(&up), Orientation::Rotate90, "{name}, {way}");
+                assert!(samples::frames(&up) == samples::frames(&bytes), "{name}");
+            }
+        }
+    }
+
+    /// What is not made as its kind is can hide anything: it is written anew where it stands
+    /// still and can be read all the same, and goes nowhere otherwise.
+    #[test]
+    fn one_that_cannot_be_followed_never_goes_up_as_it_is() {
+        let place = b"SECRET-PLACE";
+        let within =
+            |bytes: &[u8], at: usize, more: &[u8]| [&bytes[..at], more, &bytes[at..]].concat();
+        let find = |bytes: &[u8], what: &[u8]| {
+            let found = bytes.windows(what.len()).position(|part| part == what);
+            found.unwrap()
+        };
+        let (photo, gif) = (samples::jpeg(1), samples::gif(3));
+        let (png, webp) = (samples::png(1, 1), samples::webp(1, 1));
+        let (moving_png, moving_webp) = (samples::png(1, 3), samples::webp(1, 3));
+        let scan = find(&photo, &[0xFF, 0xDA]);
+        let broken = [
+            // Something between two parts of a photo, and a part of no kind there is.
+            ("photo.jpg", within(&photo, scan, place), None),
+            (
+                "photo.jpg",
+                within(&photo, scan, &[&[0xFF, 0xF0, 0, 14][..], place].concat()),
+                None,
+            ),
+            // A part that must be understood, and breaking off within one.
+            (
+                "drawing.png",
+                within(&png, 33, &samples::chunk(*b"MINE", place)),
+                None,
+            ),
+            (
+                "drawing.png",
+                png[..find(&png, b"Title") + 9].to_vec(),
+                None,
+            ),
+            (
+                "moving.png",
+                moving_png[..find(&moving_png, b"fdAT") + 60].to_vec(),
+                Some(false),
+            ),
+            // A part that is said to be longer than all there is.
+            (
+                "still.webp",
+                {
+                    let mut webp = webp.clone();
+                    let at = find(&webp, b"XMP ") + 4;
+                    webp[at..at + 4].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0x0F]);
+                    webp
+                },
+                None,
+            ),
+            (
+                "moving.webp",
+                {
+                    let mut webp = moving_webp.clone();
+                    let at = find(&webp, b"junk") + 4;
+                    webp[at] = 200;
+                    webp
+                },
+                Some(false),
+            ),
+            // One that breaks off within its last frame.
+            (
+                "moving.gif",
+                gif[..find(&gif, &[&[0x21, 0xFE, 12][..], place].concat()) - 9].to_vec(),
+                Some(false),
+            ),
+        ];
+        for (n, (name, bytes, goes)) in broken.into_iter().enumerate() {
+            assert!(samples::says_more(&bytes), "{n} {name}");
+            for (way, up) in every_way(name, &bytes) {
+                eprintln!("{n} {name}, {way}: {}", up.as_ref().map_or(0, Vec::len));
+                assert!(
+                    up.as_ref().is_none_or(|up| !samples::says_more(up)),
+                    "{n} {name}, {way}"
+                );
+                // (Beside a pack's name it need not move.)
+                if let Some(goes) = goes
+                    && way != "for a pack's name"
+                {
+                    assert_eq!(up.is_some(), goes, "{n} {name}, {way}");
+                }
+            }
+        }
+    }
+
+    /// A file that breaks off anywhere, or in which any byte is another, stops nothing; and what
+    /// there is of one that breaks off says no more than a whole one.
+    #[test]
+    fn no_broken_file_says_more_or_stops_the_app() {
+        for (name, whole) in samples::all() {
+            let kind = image::guess_format(&whole).unwrap();
+            for length in 0..whole.len() {
+                let up = Picture::new(kind, &whole[..length], 48, 32);
+                let clean = up.is_none_or(|up| !samples::says_more(&up.bytes));
+                assert!(clean, "{name}: {length}");
+            }
+            let mut other = whole;
+            for at in 0..other.len() {
+                for byte in [0, 0x7F, 0xFF] {
+                    let was = std::mem::replace(&mut other[at], byte);
+                    let _ = Picture::new(kind, &other, 48, 32);
+                    other[at] = was;
+                }
+            }
+        }
+    }
+
+    /// The files that the apps' own cleaning is tested with come out as clean here.
+    #[test]
+    fn the_apps_samples_come_out_as_they_do_in_the_apps() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/metadata");
+        let read = |name: &str| std::fs::read(Path::new(folder).join(name)).unwrap();
+        let expected: Value = serde_json::from_slice(&read("expected.json")).unwrap();
+        let mut seen = 0;
+        for (name, said) in expected.as_object().unwrap() {
+            let kind = said["mime"].as_str().unwrap();
+            // (What becomes of the damaged ones: `by_hand.rs`.)
+            if !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&kind)
+                || said["damaged"] == true
+            {
+                continue;
+            }
+            seen += 1;
+            let bytes = read(name);
+            for (way, up) in every_way(name, &bytes) {
+                let up = up.unwrap_or_else(|| panic!("{name}, {way}: refused"));
+                let words = |list: &str| said[list].as_array().unwrap().clone();
+                let has = |word: &Value| {
+                    let word: Vec<u8> = word
+                        .as_str()
+                        .unwrap()
+                        .chars()
+                        .map(|c| u8::try_from(c).unwrap())
+                        .collect();
+                    up.windows(word.len()).any(|part| part == word)
+                };
+                for gone in words("forbidden") {
+                    assert!(!has(&gone), "{name}, {way}: {gone}");
+                }
+                // (A turned one is turned here, so that it needs no note.)
+                for kept in words("kept") {
+                    let note = kept == "Exif\0\0";
+                    assert_eq!(has(&kept), !note, "{name}, {way}: {kept}");
+                }
+                let picture = &samples::frames(&up)[0].0;
+                assert_eq!(
+                    json!(picture.dimensions()),
+                    json!([said["width"], said["height"]])
+                );
+                assert_eq!(json!(samples::frames(&up).len()), said["frames"], "{name}");
+            }
+        }
+        assert_eq!(seen, 9);
     }
 
     #[test]
@@ -1101,7 +1768,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let parts = packs("Animals", uploaded).unwrap();
+            let parts = packs("Animals", None, PackUse::Emoji, uploaded).unwrap();
             assert_eq!(parts.len(), if length == 20 { 2 } else { 3 });
             assert_eq!(parts[0]["pack"]["display_name"], "Animals");
             assert_eq!(parts[1]["pack"]["display_name"], "Animals (2)");

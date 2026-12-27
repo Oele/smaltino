@@ -17,12 +17,14 @@ import {
   type PickerStops,
   UNDER_WAY_UP,
 } from "./pickerSize";
-import { Sticker } from "./PackPicture";
+import { SignalStickersDialog } from "./OutsidePacks";
+import { packOrigin, Sticker } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./Dialog";
-import { readFile, useMediaUrl } from "./media";
+import { useMediaUrl } from "./media";
+import { putPictures } from "./packPictures";
 import { ErrorText } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
 import { LoadingInline } from "./Loading";
@@ -45,7 +47,6 @@ function giphyKey(): string | undefined {
 /** The stickers that come with the app, as their list says them. */
 interface Bundled {
   attribution: string;
-  size: number;
   images: { file: string; name: string; body: string }[];
 }
 
@@ -228,12 +229,13 @@ function PickerHandle({
 /**
  * What goes into a message besides its words, in one picker with a tab for each: emoji,
  * which go where the caret stands and for which the picker stays; GIFs from Giphy, where
- * this build may ask it; and stickers, from the packs of this room and those the user has
- * with them everywhere. Who may change the room adds pictures to its pack and takes them
- * out; anyone has a pack of a room with them in every room, or not. It stands by the
- * button that opened it and goes with a click beside it or Escape; on a narrow window it
- * stands under the box instead, in the keyboard's place, as in the apps, and goes with
- * Escape or the button. Its handle makes it taller or lower (pickerSize.ts).
+ * this build may ask it; and stickers, from the packs of this room, those of the space it
+ * belongs to and those the user has with them everywhere. Who may change the room adds
+ * pictures to its pack and takes them out; anyone has a pack of a room with them in every
+ * room, or not. It stands by the button that opened it and goes with a click beside it or
+ * Escape; on a narrow window it stands under the box instead, in the keyboard's place, as in
+ * the apps, and goes with Escape or the button. Its handle makes it taller or lower
+ * (pickerSize.ts).
  */
 export function Picker({
   client,
@@ -285,11 +287,14 @@ export function Picker({
   const [busy, setBusy] = useState(false);
   // A sticker to be taken out of its pack, once that is made sure of (as on Android).
   const [removing, setRemoving] = useState<{ pack: ImagePack; image: PackImage }>();
+  const [fromSignal, setFromSignal] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
   const load = useCallback(() => client.imagePacks(roomId).then(setPacks), [client, roomId]);
+  // (Read again with each way back to the stickers: an emoji taken out may have been one too.)
+  const atStickers = tab === "stickers";
   useEffect(() => {
     load().catch(fail);
-  }, [load]);
+  }, [load, atStickers]);
 
   useEscape(onClose);
 
@@ -334,12 +339,16 @@ export function Picker({
   const place = placed(anchor);
   const style = docked ? { height } : { left: place.left, width: place.width, top: anchor.top - EDGE - height, height };
 
-  // One thing at a time, and the packs are read again after each change.
-  const change = (what: () => Promise<unknown>) => {
+  // One thing at a time, and the packs are read again after each change; `what` may resolve to
+  // something to say at the end of it.
+  const change = (what: () => Promise<string | void>) => {
     setBusy(true);
     setProblem(undefined);
     what()
-      .then(load)
+      .then(async (said) => {
+        await load();
+        if (said) setProblem(said);
+      })
       .catch(fail)
       .finally(() => setBusy(false));
   };
@@ -352,22 +361,14 @@ export function Picker({
     if (!pack || files.length === 0) return;
     const into = pack.room_id;
     change(async () => {
+      // One's own pack is changed as a whole: the pictures first, then all at once.
       const own: PackImage[] = [];
-      for (const file of files) {
-        const read = await readFile(file);
-        if (!read.mime.startsWith("image/")) throw new Error(t("{name} is not a picture.", { name: file.name }));
-        // Named after the file, without what follows its last dot.
-        const name = file.name.replace(/\.[^.]*$/, "") || file.name;
-        if (into) {
-          await client.addToPack(into, pack.key, { name, mime: read.mime, bytes: read.bytes, width: read.width, height: read.height });
-        } else {
-          // One's own pack is kept with the account: the pictures first, then all at once.
-          const size = read.bytes.byteLength;
-          const url = await client.uploadForPack(read.mime, read.bytes);
-          own.push({ name, url, body: name, mime: read.mime, width: read.width ?? null, height: read.height ?? null, size });
-        }
-      }
+      const said = await putPictures(files, async (picture) => {
+        if (into) await client.addToPack(into, pack.key, picture);
+        else own.push(await client.uploadForPack(picture));
+      });
       if (own.length > 0) await client.putInOwnPack(own);
+      return said;
     });
   };
   // The stickers that come with the app, put into one's own pack: fetched from where
@@ -382,9 +383,7 @@ export function Picker({
         for (const [n, image] of listed.images.entries()) {
           setBundling(`${n + 1} of ${listed.images.length}`);
           const bytes = new Uint8Array(await (await fetch(base + image.file)).arrayBuffer());
-          const size = bytes.byteLength;
-          const url = await client.uploadForPack("image/png", bytes);
-          images.push({ name: image.name, url, body: image.body, mime: "image/png", width: listed.size, height: listed.size, size });
+          images.push({ ...(await client.uploadForPack({ name: image.name, bytes })), body: image.body });
         }
         await client.putInOwnPack(images, listed.attribution);
       } finally {
@@ -414,6 +413,17 @@ export function Picker({
       style={style}
     >
       <PickerHandle stop={stop} stops={stops} height={height} onDrag={setDragged} onRest={rest} />
+      {fromSignal && (
+        <SignalStickersDialog
+          client={client}
+          roomId={roomId}
+          onAdded={() => {
+            setFromSignal(false);
+            change(async () => undefined);
+          }}
+          onClose={() => setFromSignal(false)}
+        />
+      )}
       {tabs.length > 0 && (
         <div className="picker-tabs" role="tablist" aria-label={t("Emoji, GIFs and stickers")}>
           {tabs.map(([which, icon, name]) => (
@@ -437,6 +447,11 @@ export function Picker({
         {/* Once, before the packs that pictures can be added to: what is chosen goes up at once. */}
         {packs?.some(canEdit) && (
           <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        )}
+        {packs && (
+          <button type="button" className="link" disabled={busy} onClick={() => setFromSignal(true)}>
+            {t("Stickers from Signal")}
+          </button>
         )}
         {!packs ? (
           <LoadingInline words={t("Fetching the stickers…")} />
@@ -471,6 +486,7 @@ export function Picker({
                   </Button>
                 )}
               </div>
+              {packOrigin(pack) && <p className="muted small pack-origin">{packOrigin(pack)}</p>}
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">

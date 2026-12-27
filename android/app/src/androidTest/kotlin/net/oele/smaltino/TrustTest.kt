@@ -34,6 +34,7 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Verification
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -93,7 +94,7 @@ class TrustTest : AppTest() {
         signInUnverified("eva$run", "eva-secret-1")
         // Two more sign-ins, which nothing vouches for.
         val more = List(2) { peer("eva$run", "eva-secret-1") }
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("the three groups") {
             inGroup("current", hasText(t("Not verified"))) &&
                 inGroup("verified", hasText("test peer")) &&
@@ -162,8 +163,7 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("device-check-continue").performClick()
         waitFor("the encrypted room", hasText("Kiln"))
         app.onAllNodesWithTag("device-check").assertCountEquals(0)
-        app.onNodeWithTag("me").performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device verified") { inGroup("current", hasText(t("Verified"))) }
     }
 
@@ -181,13 +181,18 @@ class TrustTest : AppTest() {
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = client.subscribeRooms(object : RoomListListener {
             override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-        })
+        }).kept()
         try {
             waitUntil("the encrypted room heard of") { rooms.get().any { it.id == room } }
         } finally {
             watching.cancel()
         }
         app.onAllNodesWithText("Glazes").assertCountEquals(0)
+        // The account has no recovery key, and is not asked for one.
+        waitFor("that there is no recovery key", hasTestTag("no-recovery-key"))
+        app.onNodeWithTag("verify-with-device").assertExists()
+        app.onNodeWithTag("recovery-key-entry").assertDoesNotExist()
+        shotInEach("signin-device-no-key")
         // Signing out from here asks what it asks from the account.
         app.onNodeWithTag("device-check-sign-out").performScrollTo().performClick()
         waitFor("the question", hasTestTag("sign-out-question"))
@@ -206,9 +211,32 @@ class TrustTest : AppTest() {
         waitFor("what is left to do", hasText(t("Confirm it is you to read your message history on this device.")))
         startAgain()
         waitFor("the conversations after a start", hasText("Glazes"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device not verified yet") { inGroup("current", hasText(t("Not verified"))) }
+    }
+
+    /**
+     * Where no recovery key and no other device is left, the step says so and lets go on; the
+     * account's Security page then has starting over, and nothing that cannot work.
+     */
+    @Test
+    fun withNothingToConfirmWithTheStepSaysSo() {
+        val first = firstDevice("uno$run", "uno-secret-1")
+        runBlocking { first.client.logout() }
+        val useless = listOf("recovery-key-entry", "verify-with-device", "cannot-confirm")
+        fun nothingUseless() = useless.forEach { app.onNodeWithTag(it).assertDoesNotExist() }
+        signIn("uno$run", "uno-secret-1")
+        waitFor("that nothing can confirm this device", hasTestTag("nothing-confirms"))
+        nothingUseless()
+        shotInEach("signin-device-nothing")
+        app.onNodeWithTag("continue-unconfirmed").performScrollTo().performClick()
+        waitFor("the same over the list", hasText(t("This account has no recovery key, and no other device that can confirm this one.")))
+        app.onNodeWithText(t("Verify")).assertDoesNotExist()
+        app.onNodeWithText(t("Start over")).performClick()
+        waitFor("the same in the account", hasTestTag("nothing-confirms"))
+        app.onNodeWithTag("reset-identity").assertExists()
+        nothingUseless()
+        shotInEach("security-nothing")
     }
 
     @Test
@@ -223,13 +251,12 @@ class TrustTest : AppTest() {
         app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
         waitFor("this device verified", hasText(t("This device is verified.").removeSuffix("."), substring = true))
         // Both devices are listed, and both are vouched for now.
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("both devices verified in the list") {
             inGroup("current", hasText(t("Verified"))) && inGroup("verified", hasText("test peer"))
         }
         shot("verified")
 
-        accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText(t("Sign in")))
     }
@@ -242,11 +269,38 @@ class TrustTest : AppTest() {
         waitFor("the room in the list", hasText(room))
     }
 
-    /** Opens the account at its profile and touches "Sign out". */
+    /** Opens the settings and touches "Sign out", at the foot of their list. */
     private fun askToSignOut() {
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings()
         app.onNodeWithTag("sign-out").performScrollTo().performClick()
+    }
+
+    /**
+     * Signing out is always asked first, also where nothing can be lost: a short question with the
+     * account's name. "Cancel" and "back" keep the session, "Sign out" signs out.
+     */
+    @Test
+    fun signingOutIsAskedFirstWhereNothingCanBeLost() {
+        val nell = register("nell$run", "nell-secret-1")
+        signIn("nell$run", "nell-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        askToSignOut()
+        waitFor("the question", hasTestTag("sign-out-question"))
+        app.onNodeWithText(t("Sign out?")).assertExists()
+        app.onNodeWithText(t("You are signing out of {account} on this device.", "account" to nell)).assertExists()
+        themedShots("signout-nothing-lost")
+        app.onNodeWithTag("sign-out-cancel").performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("sign-out-question")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("sign-out").performScrollTo().performClick()
+        waitFor("the question again", hasTestTag("sign-out-question"))
+        back()
+        waitUntil("the question gone again") { app.onAllNodes(hasTestTag("sign-out-question")).fetchSemanticsNodes().isEmpty() }
+        assertTrue(account.stage.value is Stage.SignedIn)
+        app.onNodeWithTag("sign-out").performScrollTo().performClick()
+        waitFor("the way out", hasTestTag("sign-out-confirm"))
+        app.onNodeWithTag("sign-out-confirm").performClick()
+        waitFor("the sign-in form", hasText(t("Sign in")))
+        assertTrue(account.stage.value is Stage.SignedOut)
     }
 
     /**
@@ -450,10 +504,10 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("reset-start").assertExists()
         shotInEach("identity-replaced-start-over")
         app.onNodeWithText(t("Cancel")).performClick()
-        waitFor("the Security tab under it", hasTestTag("replaced-note"))
+        waitFor("the Security page under it", hasTestTag("replaced-note"))
 
         // (Still asked: signing it out settles nothing by itself.)
-        back()
+        leaveSettings()
         waitFor("the question once more", question)
         app.onNodeWithText(t("Yes")).performClick()
         waitFor("what happened, in full", hasTestTag("replaced-note"))
@@ -475,7 +529,7 @@ class TrustTest : AppTest() {
         val seen = AtomicReference<List<Device>>(emptyList())
         val watching = first.client.subscribeDevices(object : DevicesListener {
             override fun onUpdate(devices: List<Device>) = seen.set(devices)
-        })
+        }).kept()
         try {
             waitUntil("the new device at the first one") { seen.get().any { it.id == id && it.trust == DeviceTrust.UNVERIFIED } }
             runBlocking { first.client.requestVerificationOf(id) }
@@ -525,8 +579,10 @@ class TrustTest : AppTest() {
             app.onAllNodesWithText(description).assertCountEquals(times)
         }
         shotInEach("emoji")
-        // Each emoji over its word, 12 apart across and down, as on iOS and the web (design
-        // step 10): each one's place is that of its two lines, the emoji and the word.
+        // Each emoji over its word, four to a line and as far from one another as the next, 12
+        // apart down, as on iOS and the web: each one's place is that of its two lines, the
+        // emoji and the word, in the middle of what a quarter of the line gives it. (Fewer to a
+        // line, and wider, where a word needs more.)
         val lines = app.onAllNodes(
             hasAnyAncestor(hasTestTag("emoji")) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text),
             useUnmergedTree = true,
@@ -534,10 +590,13 @@ class TrustTest : AppTest() {
         check(lines.size == 14) { "seven emoji over seven words expected, found ${lines.size} lines" }
         val each = lines.chunked(2) { (emoji, word) -> Rect(minOf(emoji.left, word.left), emoji.top, maxOf(emoji.right, word.right), word.bottom) }
         val rows = each.groupBy { (it.top / dp).roundToInt() }.toSortedMap().values.map { row -> row.sortedBy { it.left } }
-        // (Seven short words can fit on one line, and then there is nothing to measure down.)
-        for (row in rows) {
+        val quarter = app.onNodeWithTag("emoji").fetchSemanticsNode().size.width / 4f
+        assertTrue("${rows.map { it.size }} to a line, not four at the most", rows.size >= 2 && rows.all { it.size <= 4 })
+        val narrow = each.all { it.width <= quarter }
+        for (row in rows.takeIf { narrow }.orEmpty()) {
             for ((one, next) in row.zipWithNext()) {
-                assertTrue("emoji ${(next.left - one.right) / dp} dp apart across, not 12", abs((next.left - one.right) / dp - 12f) < 1f)
+                val across = (next.center.x - one.center.x) / dp
+                assertTrue("emoji $across dp from the next, not ${quarter / dp}", abs(across - quarter / dp) < 1.5f)
             }
         }
         for ((one, next) in rows.zipWithNext()) {
@@ -550,12 +609,11 @@ class TrustTest : AppTest() {
         waitFor("the outcome", hasText(t("Done: the two devices have verified each other.")))
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
         waitFor("the conversations", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
         // Vouched for now, as its line among the devices says. The account has no recovery
         // key, so what the screen offers next is to make one.
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("this device verified") { inGroup("current", hasText(t("Verified"))) }
-        accountTab("security")
+        openSettings(SettingsPage.SECURITY)
         waitFor("the offer of a recovery key", hasText(t("Create recovery key")))
     }
 
@@ -573,7 +631,7 @@ class TrustTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = atJan.set(list.rooms)
             },
-        )
+        ).kept()
         signIn("ida$run", "ida-secret-1")
         // An account's first device vouches for itself; what it lacks is a recovery key.
         waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
@@ -611,7 +669,7 @@ class TrustTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         waitUntil("the request at jan") { jan.verification.get() is Verification.Requested }
         runBlocking { jan.client.acceptVerification() }
         toTheEmoji()
@@ -629,8 +687,7 @@ class TrustTest : AppTest() {
         shot("person-verified")
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
 
-        // Back in the room, its details say that jan is verified.
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        // Back in the room by itself; its details say that jan is verified.
         waitFor("the conversation", hasTestTag("composer"))
         app.onNode(hasText("Kiln")).performClick()
         waitFor("the room's info", hasTestTag("people-row"))

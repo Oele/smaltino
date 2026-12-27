@@ -14,17 +14,21 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlin.math.abs
-import net.oele.smaltino.ui.MediaMetadata
+import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.ui.PictureNotSent
+import net.oele.smaltino.ui.withoutNotes
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
  * Pictures, sounds and videos go without what they say of where, when and by whom they were
- * made ([MediaMetadata]), and without anything else of them changing. The samples, with such
+ * made ([withoutNotes]), and without anything else of them changing, but for a picture whose file
+ * is damaged, which goes in a new one or is not sent. The samples, with such
  * metadata in them and nobody named, are tests/fixtures/metadata (made by make.py there, which
  * says in expected.json what each is and what it must lose); the web app's and iOS's tests
  * strip the same ones. No server is needed: FilesTest sends some through the lab.
@@ -57,12 +61,19 @@ class MediaMetadataTest {
         }
     }
 
+    /** What goes of a file. */
+    private fun sent(name: String, mime: String, bytes: ByteArray) =
+        withoutNotes(Attachment(name, mime, bytes, null, null, null, null, null, null))
+
+    /** How a picture's EXIF note says it is to be turned, as Android reads it; 1 for not at all. */
+    private fun orientation(bytes: ByteArray): Int = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+    }.getOrDefault(1).coerceAtLeast(1)
+
     /** What Android draws of a picture: its size, turned as its EXIF note says, and its pixels; nothing if it cannot. */
     private fun drawn(bytes: ByteArray): Triple<Int, Int, IntArray>? {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        val turned = runCatching {
-            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
-        }.getOrDefault(1) in 5..8
+        val turned = orientation(bytes) in 5..8
         val pixels = IntArray(bitmap.width * bitmap.height).also { bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height) }
         return if (turned) Triple(bitmap.height, bitmap.width, pixels) else Triple(bitmap.width, bitmap.height, pixels)
     }
@@ -129,13 +140,28 @@ class MediaMetadataTest {
             val about = expected.getJSONObject(name)
             val mime = about.getString("mime")
             val original = sample(name)
-            val stripped = MediaMetadata.withoutMetadata(sample(name))
+            if (about.optBoolean("refused")) {
+                val refusal = assertThrows("$name is not sent", PictureNotSent::class.java) { sent(name, mime, sample(name)) }
+                assertTrue("$name: ${refusal.message}", refusal.message.orEmpty().startsWith(name))
+                continue
+            }
+            val file = sent(name, mime, sample(name))
+            val stripped = file.bytes
+            assertEquals("$name's kind", about.optString("anew", mime), file.mime)
             for (gone in strings(about, "forbidden")) assertFalse("$name without \"$gone\"", holds(stripped, gone))
             for (kept in strings(about, "kept")) assertTrue("$name still with \"$kept\"", holds(stripped, kept))
-            assertTrue("$name stripped twice", MediaMetadata.withoutMetadata(stripped.copyOf()).contentEquals(stripped))
-            assertEquals("$name's orientation", about.optInt("orientation", 1), MediaMetadata.orientationOf(stripped))
+            assertTrue("$name stripped twice", sent(name, file.mime, stripped.copyOf()).bytes.contentEquals(stripped))
+            if (mime.startsWith("image/")) assertEquals("$name's orientation", about.optInt("orientation", 1), orientation(stripped))
 
-            if (mime.startsWith("image/")) {
+            // (Of one whose file was damaged Android may have shown nothing, or shown more black.)
+            if (about.optBoolean("damaged")) {
+                val after = drawn(stripped)
+                assertEquals("$name's size", about.getInt("width") to about.getInt("height"), after?.let { it.first to it.second })
+                assertEquals("$name's frames", about.getInt("frames"), frames(stripped, file.mime))
+                if (about.has("anew")) {
+                    assertEquals("$name's size, said", about.getInt("width") to about.getInt("height"), file.width?.toInt() to file.height?.toInt())
+                }
+            } else if (mime.startsWith("image/")) {
                 assertEquals("$name's frames", about.getInt("frames"), frames(stripped, mime))
                 assertEquals("$name's frames as before", frames(original, mime), frames(stripped, mime))
                 val before = drawn(original)

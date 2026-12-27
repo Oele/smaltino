@@ -15,9 +15,9 @@ func localpart(_ userId: String) -> String {
 /// same few forms every time; what a person wrote is left as it is.
 func oneLine(_ text: String) -> String {
     switch text {
-    case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
+    case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Verification request", "Unsupported message": return t(text)
     // What a notification says of a sticker, a poll, or a message this device cannot read yet.
-    case "Sticker", "Poll", "New message": return t(text)
+    case "Sticker", "Poll", "New message", "Message with a spoiler": return t(text)
     case "[Location]": return "[\(t("Location"))]"
     case "[Live location]": return "[\(t("Live location"))]"
     default: break
@@ -26,7 +26,7 @@ func oneLine(_ text: String) -> String {
         if text.hasPrefix("[\(kind)] ") { return "[\(t(name))] \(text.dropFirst(kind.count + 3))" }
     }
     // A message with something hidden in it, and why, in its writer's words.
-    if text.hasPrefix("New message (") { return t("New message") + text.dropFirst(11) }
+    if text.hasPrefix("Message with a spoiler (") { return t("Message with a spoiler") + text.dropFirst(22) }
     if text.hasPrefix("[Location] ") { return "[\(t("Location"))] \(text.dropFirst(11))" }
     if text.hasPrefix("Poll: ") { return t("Poll: {question}", ["question": String(text.dropFirst(6))]) }
     return text
@@ -122,6 +122,16 @@ func ringWording(_ ring: Ring) -> String {
     case (true, false): t("{name} is calling", ["name": name])
     case (false, true): t("{name} started a call in {room}", ["name": name, "room": room])
     case (false, false): t("{name} started a call", ["name": name])
+    }
+}
+
+/// Whether a ring is for a voice or a video call, said under who is calling; not where the
+/// caller's app does not say.
+func ringKind(_ ring: Ring) -> String {
+    switch ring.video {
+    case true?: t("Incoming video call")
+    case false?: t("Incoming voice call")
+    case nil: t("Incoming call")
     }
 }
 

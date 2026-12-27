@@ -28,7 +28,7 @@ a prompt shows its title, was 1.7:1 to 2.4:1 on a form's row. A system alert's f
 iOS's own. The rows of a form on a sheet of its own (`Asked`) are solid in smaltino's own
 theme too, iOS's row colour (`solidRows`, Looks.swift): at half height iOS draws the sheet
 as glass, and its rows there let through what lies under it, the prompt 4.5:1 in dark over
-the account's screen.
+the settings.
 
 Destructive actions use the theme's error colour on all three apps. On iOS that
 includes `role: .destructive` buttons the app draws (`DangerWords`); iOS's own red
@@ -199,6 +199,10 @@ At those sizes:
   theirs; held, the name is shown large and whole. (The name and the line under it wrapped,
   in a band under the bar on iOS and Android and on a line of their own in the bar on the
   web: bar and band took a third of a device's screen.) Other bars' titles keep one line.
+  On iOS, where a sheet's bar also holds its answer, a title that has no room beside it
+  (“Add packs from a link” beside “Join and add”; in Dutch at the usual size already) stands
+  whole at the head of the page instead (`HeadTitle`), as the question over leaving a space
+  does.
 - A conversation of two has two buttons for a call, by voice (the receiver) and by video (the
   camera), in the place of the one: in its bar, in its “More” and at the head of its info, and
   the same two on a person's page. Where the bar has no room for them beside the picture and

@@ -13,12 +13,12 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onParent
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -28,13 +28,16 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLEncoder
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -104,6 +107,115 @@ class UnreadAwayTest : AppTest() {
         val nextAt = top("in the night 1")
         assertTrue("the line under what she read last: $readAt, $lineAt", readAt < lineAt)
         assertTrue("and over what is new: $lineAt, $nextAt", lineAt < nextAt)
+    }
+
+    /**
+     * That she left is told once the server has it, and on a slow connection that is after she
+     * is back: by then she has seen the line above what is new, and it has gone up out of sight
+     * under what came since. No button offers it as new once more then; what comes while she is
+     * away the next time is offered. The lab proxy keeps from the server where she left. (As the
+     * web's "what was seen after coming back is not offered as new once the server has heard":
+     * there it was offered, until 26 December 2026.)
+     */
+    @Test
+    fun whatWasSeenAfterComingBackIsNotOfferedOnceTheServerHasHeard() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("through the lab proxy, named in smaltinoProxy", proxy != null)
+        val umb = register("umb$run", "umb-secret-1")
+        register("bos$run", "bos-secret-1")
+        val umbToken = token("umb$run", "umb-secret-1")
+        val bosToken = token("bos$run", "bos-secret-1")
+        val room = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", "Slow road").put("preset", "private_chat").put("invite", JSONArray().put(umb)),
+                bosToken,
+            ),
+        ).getString("room_id")
+        fun says(text: String): String = JSONObject(
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", text),
+                bosToken,
+            ),
+        ).getString("event_id")
+        says("the glaze is mixed")
+        signIn("umb$run", "umb-secret-1", server = proxy!!)
+        waitFor("the invitation", hasText("Slow road"))
+
+        // Up to where she has read waits at the proxy, this device's alone.
+        val here = JSONObject(account.everyone().single().session()).getString("access_token")
+        val rule = JSONObject(
+            send(
+                "POST",
+                "/_proxy/rules",
+                JSONObject().put("action", "stall").put("path", "/receipt/m[.]fully_read/").put("token", here),
+                null,
+                to = proxy,
+            ),
+        ).getInt("id")
+        fun waiting(): Int {
+            val rules = JSONArray(send("GET", "/_proxy/rules", "", null, to = proxy))
+            return (0 until rules.length()).map { rules.getJSONObject(it) }.first { it.getInt("id") == rule }.getInt("holding")
+        }
+        val jump = hasTestTag("jump-unread")
+        fun offered() = app.onAllNodes(jump).fetchSemanticsNodes().isNotEmpty()
+        try {
+            app.onNodeWithText("Slow road").performClick()
+            waitFor("the offer to join", hasTestTag("accept"))
+            app.onNodeWithTag("accept").performClick()
+            waitFor("the first message", hasText("the glaze is mixed"))
+            // (Come in before her eyes: nothing here is new to her as she leaves.)
+            // (The app has a moment to say that she looks: what is there by then did not come in
+            // before her eyes.)
+            Thread.sleep(2_000)
+            says("before the break")
+            waitFor("what came before her eyes", hasText("before the break"))
+            waitUntil("that she saw it, on its way") { waiting() > 0 }
+            // (That she left there is the same place: it may go in a request of its own, or wait
+            // for the one that is under way.)
+            app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+            for (n in 1..3) says("during $n of three")
+            // (What came before she looks again is told from what comes after it by their times: the
+            // server's and this device's, and an emulator's clock was half a second behind.)
+            Thread.sleep(2_000)
+            app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+
+            // Back, she sees the line with the three under it; then forty more come before her
+            // eyes, and the line goes up out of sight. No button leads to it.
+            waitFor("what came meanwhile", hasText("during 3 of three"))
+            waitUntil("the line, in sight over the three") {
+                inSight(t("New")) && inSight("during 1 of three") && top(t("New")) < top("during 1 of three")
+            }
+            for (n in 1..40) says("after $n of forty")
+            waitUntil("the last of the forty, in sight") { inSight("after 40 of forty") }
+            waitUntil("the line, out of sight") { !inSight(t("New")) }
+            assertTrue("nothing offered of what she saw", !offered())
+            assertTrue("where she left, still on its way", waiting() > 0)
+        } finally {
+            send("DELETE", "/_proxy/rules/$rule", "", null, to = proxy)
+        }
+        // Nor once the server has it: that, and up to where she has read since, right after it.
+        // (What comes after that has the conversation look anew.)
+        waitUntil("where she left, at the server") { leftAt(umbToken, room) != null }
+        val last = says("and one more")
+        waitUntil("one more, in sight") { inSight("and one more") }
+        Thread.sleep(2_000)
+        shot("seen-not-offered")
+        assertTrue("nothing offered of what she saw, once the server knows where she left", !offered())
+
+        // Left again: what comes meanwhile is new, and offered.
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        waitUntil("where she left the second time, at the server") { leftAt(umbToken, room) == last }
+        for (n in 1..40) says("later $n of forty")
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("what came the second time", hasText("later 40 of forty"))
+        waitFor("the way to what is new", jump)
+        app.onNodeWithTag("jump-unread").performClick()
+        waitUntil("the line and what came under it, in sight") { inSight(t("New")) && inSight("later 1 of forty") }
+        waitUntil("the way up, gone") { !offered() }
     }
 
     /**
@@ -186,6 +298,18 @@ class UnreadAwayTest : AppTest() {
         Thread.sleep(3_000)
         assertTrue("no way up, opened again", app.onAllNodes(hasTestTag("jump-unread")).fetchSemanticsNodes().isEmpty())
         assertTrue("no line, opened again", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
+
+        // What he says while she looks at the end she sees come in: no line comes over it.
+        send(
+            "PUT",
+            "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+            JSONObject().put("msgtype", "m.text").put("body", "lovely"),
+            benToken,
+        )
+        waitFor("his answer", hasText("lovely"))
+        Thread.sleep(3_000)
+        shot("seen-come-in")
+        assertTrue("no line over what she saw come in", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
     }
 
     /**
@@ -311,7 +435,7 @@ class UnreadAwayTest : AppTest() {
             )
             dayUnder("going back at twice the size")
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
         assertTrue(over.joinToString("; "), over.isEmpty())
     }
@@ -366,7 +490,8 @@ class UnreadAwayTest : AppTest() {
 
     /** Whether a node with exactly `text` is on the screen. */
     private fun inSight(text: String): Boolean {
-        val screen = app.onRoot().fetchSemanticsNode().boundsInRoot
+        // (The tallest: a button's name, shown beside it, is a root of its own.)
+        val screen = app.onAllNodes(isRoot()).fetchSemanticsNodes().map { it.boundsInRoot }.maxBy { it.height }
         return app.onAllNodes(hasText(text)).fetchSemanticsNodes().any {
             it.boundsInRoot.height > 0 && it.boundsInRoot.top >= screen.top && it.boundsInRoot.bottom <= screen.bottom
         }

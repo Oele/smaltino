@@ -14,7 +14,8 @@
 //
 // Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
 // holds puts no gap before its events; and on 2026-12-24: a gap right before another one, or
-// right before the thread's root, is taken away instead of paged back over. See
+// right before the thread's root, is taken away instead of paged back over; and on 2026-12-26: the
+// replies that only the server knows of are counted (thread_count.rs). See
 // vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::iter::empty;
@@ -62,6 +63,7 @@ use super::{
             MaybeReceiptEventContent, ThreadReadReceiptEventFilter, compute_unread_counts,
         },
         subscriber::SubscribersHandle,
+        thread_count,
     },
     ThreadEventCacheUpdateSender,
 };
@@ -623,11 +625,17 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
         // field, and that field can only be present on room messages, we
         // don't have to worry about filtering out aggregation events (like
         // reactions/edits/etc.). Pretty neat, huh?
-        let num_replies = self
+        let held = self
             .store
             .find_event_relations(&self.room_id, &self.thread_id, Some(&[RelationType::Thread]))
+            .await?;
+        // (smaltino) With those that only the server knows of (thread_count.rs).
+        let known = self
+            .store
+            .load_thread_info(&self.room_id, &self.thread_id, true)
             .await?
-            .len();
+            .unwrap_or_default();
+        let (num_replies, latest_from_server) = thread_count::count(&known, &held);
 
         // Find the latest event ID, if and only if we consider there is at
         // least 1 reply.
@@ -692,7 +700,8 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
             None
         };
 
-        let thread_summary = ThreadSummary::new(latest_event_id, num_replies);
+        let thread_summary =
+            ThreadSummary::new(latest_event_id.or(latest_from_server), num_replies);
 
         self.update_thread_info(|thread_info| {
             thread_info.latest_event = thread_summary.latest_reply.clone();
@@ -710,9 +719,22 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
     where
         F: FnOnce(&mut ThreadInfo),
     {
+        // (smaltino) The room's cache keeps what the server says of the thread, and with it
+        // how many replies there are and which is the latest, in the store alone.
+        let kept = self
+            .store
+            .load_thread_info(&self.state.room_id, &self.state.thread_id, true)
+            .await?;
         let mut thread_info = self.state.thread_info.write().await;
 
-        ObservableWriteGuard::update(&mut thread_info, update);
+        ObservableWriteGuard::update(&mut thread_info, |thread_info| {
+            if let Some(kept) = kept {
+                thread_info.number_of_replies = kept.number_of_replies;
+                thread_info.latest_event = kept.latest_event;
+                thread_info.from_server = kept.from_server;
+            }
+            update(thread_info);
+        });
 
         Ok(self
             .store

@@ -115,6 +115,10 @@ final class RoomStay {
     /// Whether the reader is going to an older part of the room, or is in one: that is not
     /// leaving the conversation, and what they had read up to stays as it was noted.
     var inOlderPart = false
+    /// Which of the pinned messages the bar over the conversation shows.
+    let pinWalk: PinWalk
+
+    init(pinWalk: PinWalk) { self.pinWalk = pinWalk }
 }
 
 private struct RoomStayKey: EnvironmentKey {
@@ -139,6 +143,10 @@ final class Furniture {
     /// Whether the conversation has been laid out, at its latest message: before that, what
     /// is said to be in sight may be what stood there for a moment as it was laid out.
     private(set) var settled = false
+    /// The message under the line above what is new now, and the one under it when that line was
+    /// seen, by their event IDs.
+    @ObservationIgnored var underLine: (() -> String?)?
+    @ObservationIgnored private var seenUnder: String?
     /// Goes to the room's first message from a moment on (milliseconds), for a day's line;
     /// with none, has a day chosen first.
     @ObservationIgnored var toDate: ((UInt64?) -> Void)?
@@ -155,18 +163,39 @@ final class Furniture {
 
     func sight(ofLine inSight: Bool) {
         if lineInSight != inSight { lineInSight = inSight }
-        if settled && inSight && !seenLine { seenLine = true }
+        if inSight { saw() }
     }
 
     func settle() {
         settled = true
-        if lineInSight { seenLine = true }
+        if lineInSight { saw() }
     }
 
-    /// The reader left the conversation without closing it (the app was put away with it
-    /// open): the line they come back to is a new one, not yet seen.
-    func leftAgain() {
+    private func saw() {
+        guard settled else { return }
+        seenUnder = underLine?()
+        if !seenLine { seenLine = true }
+    }
+
+    /// The line stands over another message than it did, `message`. The reader left the
+    /// conversation without closing it (the app was put away with it open): the line they come
+    /// back to is a new one, not yet seen.
+    func line(over message: String?) {
+        guard let message, message != seenUnder, seenLine else { return }
         seenLine = false
+        // (In sight where it stands now too, it is seen: nothing else tells that.)
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            if lineInSight { saw() }
+        }
+    }
+
+    /// The reader left the conversation without closing it, and the server has that now. On a
+    /// slow connection that is long after they came back: by then they may have seen the line
+    /// where it is, and it may have gone up out of sight. So which line was seen goes by the
+    /// message under it (`line`), and by this only where there is no line.
+    func leftAgain() {
+        if underLine?() == nil { seenLine = false }
     }
 }
 
@@ -193,6 +222,8 @@ struct ConversationFurniture: ViewModifier {
     @State private var furniture = Furniture()
     @Environment(\.scenePhase) private var phase
     @Environment(\.roomStay) private var stay
+    /// (Where the conversation is not part of a stay in the room.)
+    @State private var pinWalk = PinWalk()
     @Environment(\.dynamicTypeSize) private var size
     /// Whether the system is asked for less motion: the ways to the line above what is new and
     /// to a day then lead there at once.
@@ -218,8 +249,9 @@ struct ConversationFurniture: ViewModifier {
             // Keep the day and unread button below the pin bar, even when it arrives
             // after the conversation opens or grows with the size of the text.
             .safeAreaInset(edge: .top, spacing: 0) {
-                BarOf(.top, work.pins.map(\.messages.count).flatMap { $0 > 0 ? $0 : nil }) { count in
-                    PinnedBar(count: count) { work.showingPinned = true }
+                let walk = stay?.pinWalk ?? pinWalk
+                BarOf(.top, work.pins.flatMap { walk.next(in: $0) == nil ? nil : $0 }) { pins in
+                    PinnedBar(pins: pins, walk: walk, go: { work.go(to: $0) }, viewAll: { work.showingPinned = true })
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { SharingHereBar(session: session, roomId: roomId) }
@@ -233,7 +265,9 @@ struct ConversationFurniture: ViewModifier {
                 if !Task.isCancelled { furniture.settle() }
             }
             .task { await LiveSharing.shared.follow(session) }
+            .onChange(of: conversation.underLine) { furniture.line(over: conversation.underLine) }
             .onAppear {
+                furniture.underLine = { [weak conversation] in conversation?.underLine }
                 furniture.toDate = { from in
                     if let from {
                         go(from: from)
@@ -272,12 +306,13 @@ struct ConversationFurniture: ViewModifier {
     private func messages(_ content: Content) -> some View {
         VStack(spacing: 0) {
             if !looking {
-                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: leftAt, around: around,
+                UnreadAbove(conversation: conversation, furniture: furniture, leftAt: $leftAt, around: around,
                             fullWidth: size.isAccessibilitySize, go: toUnread)
                     .zIndex(1)
             }
             content
                 .modifier(ScrollWatched(furniture: furniture, conversation: conversation))
+                .modifier(SeesWhatComes(furniture: furniture, conversation: conversation, around: around))
                 .environment(furniture)
                 .environment(conversation)
                 .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
@@ -339,7 +374,7 @@ struct ConversationFurniture: ViewModifier {
               let last = conversation.lastWithServer, last != noted else { return }
         noted = last
         Task {
-            // (Not told: then the line stays where it was.)
+            // (Not told: then the server has the place they left before.)
             guard (try? await timeline.markLeftAt(eventId: last)) != nil else { return }
             // Put away with the conversation open, it is come back to: what is new begins
             // where it was left now, and the way to it leads there, as in a conversation
@@ -358,8 +393,8 @@ struct ConversationFurniture: ViewModifier {
     /// latest message; none where that day's own line is at the top.
     private func dayAtTop() -> UInt64? {
         let items = conversation.items
-        let inSight = Set(furniture.inSight)
-        guard let last = items.last, !inSight.contains(last.id),
+        let inSight = Set(furniture.inSight.map(RoomChanges.item))
+        guard let last = items.last, !furniture.inSight.contains(conversation.changes.row(of: last.id, in: items)),
               let top = items.firstIndex(where: { inSight.contains($0.id) }) else { return nil }
         if case .dateDivider = items[top] { return nil }
         // (A line that is not a message belongs to the day of what comes under it.)
@@ -399,6 +434,11 @@ struct ConversationFurniture: ViewModifier {
                     return
                 }
                 if let atHand = conversation.items.first(where: { $0.message?.eventId == found }) {
+                    // (A change of the room among others in one line: open, and laid out.)
+                    if conversation.changes.row(of: atHand.id, in: conversation.items) != atHand.id {
+                        conversation.changes.reveal(atHand)
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
                     withAnimation(reduced ? nil : .default) { scroller.scrollTo(atHand.id, anchor: UnitPoint(x: 0.5, y: 0.2)) }
                 } else {
                     onAt(found)
@@ -420,8 +460,8 @@ struct ConversationFurniture: ViewModifier {
         guard let at = events.firstIndex(where: { $0.id == before }) else { return }
         let now = Date().timeIntervalSince1970 * 1000
         let asked = events[(at + 1)...].last { item in
-            guard item.effect != nil, let message = item.message else { return false }
-            return now - Double(message.timestamp) < Effects.fresh
+            guard item.effect != nil, let until = item.effectUntil else { return false }
+            return now < Double(until)
         }?.effect
         if let asked, Effects.wanted { playing = Playing(effect: asked) }
     }
@@ -433,8 +473,12 @@ struct ConversationFurniture: ViewModifier {
 private struct UnreadAbove: View {
     let conversation: Conversation
     let furniture: Furniture
-    /// Where the reader left the room the last time, by event ID; it need not be loaded.
-    let leftAt: String?
+    /// Where the reader left the room the last time, by event ID; it need not be loaded. It moves
+    /// with what they see come in (`SeesWhatComes`), which the core does not say here: where it is
+    /// not among the messages at hand, the core is asked for it once more.
+    @Binding var leftAt: String?
+    /// The place the core said once more then: it lies further back than what is loaded.
+    @State private var far: String?
     /// Whether this is a part of the room around an older message.
     let around: Bool
     /// At accessibility sizes the button takes the full width of the conversation.
@@ -446,9 +490,13 @@ private struct UnreadAbove: View {
     /// loaded: the core puts no line then, and all the more reason for the button. (As on
     /// Android, which looks for it among the events that are not drawn too; those are
     /// gone from here, but where one of them is the place, the core's line stands after it.)
-    private var notLoaded: Bool {
-        guard let leftAt, !around, !conversation.isEmpty, conversation.newLine == nil else { return false }
-        return !conversation.items.contains { $0.message?.eventId == leftAt }
+    private var notLoaded: Bool { lost != nil && lost == far }
+
+    /// The place the reader left at, where it is not among the messages at hand.
+    private var lost: String? {
+        guard let leftAt, !around, !conversation.isEmpty, conversation.newLine == nil,
+              !conversation.items.contains(where: { $0.message?.eventId == leftAt }) else { return nil }
+        return leftAt
     }
 
     /// Whether the line above what is new lies further up than what is on screen (where
@@ -456,7 +504,7 @@ private struct UnreadAbove: View {
     private var lineAbove: Bool {
         guard let line = conversation.newLine else { return false }
         let items = conversation.items
-        let inSight = Set(furniture.inSight)
+        let inSight = Set(furniture.inSight.map(RoomChanges.item))
         guard let top = items.firstIndex(where: { inSight.contains($0.id) }),
               let at = items.firstIndex(where: { $0.id == line }) else { return true }
         return at < top
@@ -496,6 +544,15 @@ private struct UnreadAbove: View {
         VStack(spacing: 0) {
             if offered && somewhere && furniture.settled && !furniture.seenLine && !furniture.lineInSight {
                 button
+            }
+        }
+        .task(id: lost) {
+            guard let lost, let timeline = conversation.timeline else { return }
+            let now = timeline.leftAt()
+            if now != lost {
+                leftAt = now
+            } else if !conversation.holds(eventId: lost) {
+                far = lost
             }
         }
         .onChange(of: unreadAbove, initial: true) { _, wanted in
@@ -542,6 +599,31 @@ private struct UnreadAbove: View {
         .padding(.vertical, fullWidth ? 0 : Space.s)
         .transition(.identity)
     }
+}
+
+/// Tells the core while the reader has the end of the conversation before them with the app in
+/// front: what comes in then is seen as it comes, and no line is drawn above it as new. One that
+/// was there when they came stays. (From iOS 18 on, which says how far up they are: `away`.) As
+/// on Android and the web.
+private struct SeesWhatComes: ViewModifier {
+    let furniture: Furniture
+    let conversation: Conversation
+    let around: Bool
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            let sees = !around && !furniture.away && phase == .active
+            content
+                .onChange(of: sees ? conversation.timeline.map(ObjectIdentifier.init) : nil) { tell(sees) }
+                .onAppear { tell(sees) }
+                .onDisappear { tell(false) }
+        } else {
+            content
+        }
+    }
+
+    private func tell(_ sees: Bool) { conversation.timeline?.watching(watching: sees) }
 }
 
 /// How far from the end, in points, the reader is taken to have moved away from it (as on

@@ -18,7 +18,7 @@ export const NOT_KNOWN_YET: PictureRules = { ...NOTHING_CHOSEN, media_chosen: tr
 export const PictureRulesContext = createContext<PictureRules>(NOT_KNOWN_YET);
 
 /**
- * The way to the setting of when pictures and videos show (the account's dialog, at it),
+ * The way to the setting of when pictures and videos show (the settings' page of conversations, at it),
  * given by the chat (Chat.tsx); none outside one.
  */
 export const PictureSettingOpener = createContext<(() => void) | undefined>(undefined);
@@ -67,7 +67,9 @@ export function useMediaHidden(roomId: string | undefined, own: boolean): boolea
 export function waitsInMessage(item: Extract<TimelineItem, { kind: "event" }>, asked: ReadonlySet<string>): boolean {
   if (item.is_own) return false;
   const body = item.body;
-  if (body.type === "media") return (body.media === "image" || body.media === "video") && !asked.has(body.source);
+  const waits = (file: typeof body) => file.type === "media" && (file.media === "image" || file.media === "video") && !asked.has(file.source);
+  if (body.type === "media") return waits(body);
+  if (body.type === "gallery") return body.files.some(waits);
   const bundled = item.link_preview;
   return bundled.type === "given" && !!bundled.preview.image && !asked.has(bundled.preview.image);
 }

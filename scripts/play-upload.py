@@ -14,12 +14,13 @@ Otherwise it goes to the Google Play Developer API (androidpublisher v3), as a s
 account (FILE, by default ~/.config/smaltino/play-service-account.json): an edit is opened,
 the bundle uploaded into it, the track given a release of that one version with the status
 asked for, and the edit committed. Anything that fails on the way takes the edit back, and
-nothing changes on Play.
+nothing changes on Play. The release says what is new since the version that was on the track
+(docs/changes, through scripts/changes.py), as far as Play's 500 characters go.
 
   --track    internal (the default), alpha, beta, production, or a track of one's own
   --status   draft (the default: Play Console holds it until someone rolls it out) or
-             completed (out to the track's testers or users at once). A new app that Play has
-             not yet reviewed takes drafts only.
+             completed (out to the track's testers or users at once; on the internal track
+             also for an app that Play has not reviewed yet)
 
 The service account's key never leaves this process except to `openssl`, which signs the
 request for a token with it through a pipe; nothing of the file is written or said. Plain
@@ -28,6 +29,7 @@ REST and the standard library, so that nothing needs installing: the API's calls
 
 import argparse
 import base64
+import importlib.util
 import json
 import os
 import pathlib
@@ -44,6 +46,15 @@ CREDENTIALS = pathlib.Path.home() / ".config" / "smaltino" / "play-service-accou
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 UPLOAD = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
 SCOPE = "https://www.googleapis.com/auth/androidpublisher"
+# Each language of a release's notes in Play, and that of the entries it gets.
+LOCALES = {"en-US": "en", "nl-NL": "nl", "es-ES": "es"}
+# What Play takes for the notes of a release in one language.
+LONGEST = 500
+MORE = {
+    "en": "And {n} more.",
+    "nl": "En nog {n} andere.",
+    "es": "Y {n} más.",
+}
 # What only the website build may ask for: Play forbids an app to install others (it updates
 # its apps itself), limits services of the "special use" kind, and lets an app read the
 # device's photos and videos only where Android's photo picker cannot do.
@@ -211,6 +222,33 @@ def call(method: str, url: str, body: bytes | None = None, headers: dict | None 
     return json.loads(text) if text.strip() else {}
 
 
+def notes(placed: list, code: int, previous: int, small: dict[str, str]) -> list[dict]:
+    """A release's notes: the entries for Android ([placed], newest first) after build [previous]
+    and up to [code], a line each for as long as they fit, then how many more there are; the
+    line for small things ([small]) where there are none."""
+    chosen = [e for e in placed if "android" in e.platforms and previous < e.first <= code]
+    told = []
+    for locale, language in LOCALES.items():
+        lines = ["• " + e.words[language] for e in chosen]
+        kept = len(lines)
+        while True:
+            left = len(lines) - kept
+            text = "\n".join(lines[:kept] + ([MORE[language].format(n=left)] if left else []))
+            if len(text) <= LONGEST or kept == 0:
+                break
+            kept -= 1
+        told.append({"language": locale, "text": text or small[language]})
+    return told
+
+
+def notes_since(code: int, previous: int) -> list[dict]:
+    """[notes] from this checkout's docs/changes."""
+    spec = importlib.util.spec_from_file_location("changes", pathlib.Path(__file__).resolve().parent / "changes.py")
+    changes = sys.modules["changes"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(changes)
+    return notes(changes.History().place(changes.entries()), code, previous, changes.SMALL_FIXES)
+
+
 def upload(bundle: pathlib.Path, code: int, name: str, track: str, status: str, said: dict) -> None:
     bearer = token(said)
     auth = {"Authorization": f"Bearer {bearer}"}
@@ -224,9 +262,11 @@ def upload(bundle: pathlib.Path, code: int, name: str, track: str, status: str, 
         if int(sent.get("versionCode", -1)) != code:
             raise Refused(f"Play read the bundle as version {sent.get('versionCode')}, not {code}")
         print(f"publish-play: bundle {code} uploaded (sha256 {sent.get('sha256', '?')})", flush=True)
-        release = {"name": name, "versionCodes": [str(code)], "status": status}
-        call("PUT", f"{API}/{PACKAGE}/edits/{edit}/tracks/{urllib.parse.quote(track)}",
-             json.dumps({"track": track, "releases": [release]}).encode(), json_auth)
+        there = f"{API}/{PACKAGE}/edits/{edit}/tracks/{urllib.parse.quote(track)}"
+        before = [int(v) for r in call("GET", there, None, auth).get("releases", []) for v in r.get("versionCodes", [])]
+        release = {"name": name, "versionCodes": [str(code)], "status": status,
+                   "releaseNotes": notes_since(code, max(before, default=0))}
+        call("PUT", there, json.dumps({"track": track, "releases": [release]}).encode(), json_auth)
         call("POST", f"{API}/{PACKAGE}/edits/{edit}:commit", b"", auth)
         done = True
     finally:

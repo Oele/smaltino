@@ -360,8 +360,10 @@ final class AuditScene {
     private lazy var heldInNavigation: [CGRect] = Self.frames(in: app.navigationBars.allElementsBoundByIndex)
     /// Where what the bars hold stands: the navigation bars, the box under a conversation and
     /// the card of a call that rings.
-    private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : [])
-        + (ring.exists ? Self.frames(in: [ring]) : [])
+    private lazy var held: [CGRect] = heldInNavigation + (box.exists ? Self.frames(in: [box]) : []) + heldInRing
+    /// Where that card stands, and what it holds.
+    private lazy var ringing: CGRect? = ring.exists ? ring.frame : nil
+    private lazy var heldInRing: [CGRect] = ring.exists ? Self.frames(in: [ring]) : []
     /// The bars over the page (iOS's navigation bars, the box under a conversation, and the card of a call that rings, which at an accessibility size of text
     /// covers rows whole): what
     /// scrolls under one is cut off there; under a bar at the top, also all the way up to the
@@ -443,6 +445,9 @@ final class AuditScene {
             }
             if item.identifier == "preview" {
                 return "a preview of what was said: three lines at the accessibility sizes (LargeText.swift), the whole a touch away"
+            }
+            if item.identifier == "pinned-words" {
+                return "what a pinned message says, in the bar over a conversation (PinnedPage.swift): one line, two at the accessibility sizes, as on Android and the web; whole to VoiceOver in the bar's label, the message a touch away"
             }
             if isNarration(item.frame) {
                 return "a line of who came and went: no limit of lines at any size (MessageLook.swift), found cut off at AX5 where the pictures show it whole; its lines measured by ActionsLookTests"
@@ -529,21 +534,28 @@ final class AuditScene {
         ("dismiss ", "a banner's action (touchArea)"),
         ("choosing-cancel", "a banner's action (touchArea)"),
         ("join-requests-view", "a banner's action (touchArea)"),
+        // (Over the settings' list: LookTests touches the first above its words.)
+        ("settings-advice-act", "a banner's action (touchArea)"),
+        ("settings-silent-act", "a banner's action (touchArea)"),
         // A message that was not sent (Unsent.swift), an invitation (RoomsView.swift, Invitation.swift), who
         // asks to join (Knocking.swift), the stickers' packs (ComposerPicker.swift).
         ("send-again", "touchArea"),
         ("send-delete", "touchArea"),
-        ("decline-ignore ", "touchArea"),
+        ("invitation-more ", "touchArea"),
         ("invitation-decline", "touchArea"),
         ("invitation-decline-ignore", "touchArea"),
         ("refuse", "touchArea"),
         ("add-openmoji", "touchArea"),
         ("pack-everywhere", "touchArea"),
+        ("stickers-from-signal", "touchArea"),
         // Unpinning (PinnedPage.swift), a file's way to its message (RoomFilesPage.swift), the
         // room's picture (RoomInfo.swift).
         ("pinned-unpin", "touchArea"),
         ("file-in-conversation", "touchArea"),
         ("change-picture", "touchArea"),
+        // The line that stands for several changes of the room (RoomChanges.swift).
+        ("room-changes", "touchArea"),
+        ("room-changes-open", "touchArea"),
         // The cross that empties a search ("search-clear", "<id>-clear"), or takes a file or a
         // person away (Fields.swift, Attachments.swift, NewChat.swift).
         ("-clear", "touchArea"),
@@ -559,10 +571,12 @@ final class AuditScene {
     ]
 
     /// Whether `frame` stands wholly on the screen, clear of the bars over the page (half
-    /// under one, where the page scrolls under it) and of the keyboard.
+    /// under one, where the page scrolls under it) and of the keyboard; and, where it is the
+    /// bar's own, not under the card of a call that rings, which lies over that too.
     func inSight(_ frame: CGRect) -> Bool {
         window.insetBy(dx: -0.5, dy: -0.5).contains(frame) && !(keyboard?.intersects(frame) ?? false)
             && (Self.matches(frame, held) || !bars.contains { $0.band.intersects(frame) })
+            && (Self.matches(frame, heldInRing) || !(ringing?.intersects(frame) ?? false))
     }
 
     /// Where `elements` and all they hold stand.

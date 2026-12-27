@@ -4,6 +4,7 @@ import type { Client, NotSent, RoomSummary, SentTo } from "./core";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { t } from "./i18n";
+import { pictureId } from "./hue";
 import { ListRow } from "./ListRow";
 import { SearchField } from "./TextInput";
 
@@ -73,7 +74,7 @@ export function ChooseRooms({
               <ListRow
                 density="compact"
                 headline={name}
-                leading={{ avatar: { client, id: r.id, url: r.avatar_url, name } }}
+                leading={{ avatar: { client, id: pictureId(r), url: r.avatar_url, name } }}
                 trailing={{ check: { checked: chosen.has(r.id), onChange: (on) => choose(r.id, on), label: name } }}
               />
             </li>
@@ -111,8 +112,14 @@ export function notSentWords(why: NotSent | null): string {
       return t("Not sent: the conversation is gone or was replaced.");
     case "suspended":
       return t("Not sent: your account is suspended.");
+    case "identity_changed":
+      return t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.");
     case "unreadable":
       return t("What was shared could not be read.");
+    case "not_fetched":
+      return t("Not sent: the file could not be fetched.");
+    case "too_large_here":
+      return t("Not sent: too large to forward from this device.");
     default:
       return t("Could not be sent.");
   }
@@ -154,7 +161,7 @@ export function SentSummary({
       <ul className="forward-to outset sent-to" aria-label={title} aria-live="polite">
         {sending.rooms.map((r) => {
           const name = nameOf(r);
-          const leading = { avatar: { client, id: r.id, url: r.avatar_url, name } };
+          const leading = { avatar: { client, id: pictureId(r), url: r.avatar_url, name } };
           const outcome = sending.outcomes.get(r.id);
           if (outcome && !outcome.sent) {
             return (
@@ -162,7 +169,7 @@ export function SentSummary({
                 <ListRow
                   headline={name}
                   supporting={notSentWords(outcome.why)}
-                  supportingLines={2}
+                  wrap
                   leading={leading}
                   trailing={{
                     control: (

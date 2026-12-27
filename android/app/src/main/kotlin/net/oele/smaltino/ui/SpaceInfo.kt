@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +94,7 @@ private enum class SpacePage(val title: String) {
     SECURITY(t("Security & privacy")),
     ROLES(t("Roles & permissions")),
     ROOMS(t("Rooms in this space")),
+    PACKS(t("Emoji and stickers")),
     ADD(t("Add a room")),
 }
 
@@ -338,6 +338,7 @@ private fun SpacePages(
             SpacePage.PEOPLE -> PeoplePage(client, joined, details, problem, onOpenRoom, onVerifying, onSaid, modifier)
             SpacePage.SETTINGS -> SettingsPage(client, joined, details, mayAdd, onGo, modifier)
             SpacePage.ROOMS -> RoomsPage(client, joined, reading, mayAdd, onGo, onChanged, onSaid, modifier)
+            SpacePage.PACKS -> RoomPacks(client, id, joined = true, onShare = {}, modifier, isSpace = true)
             else -> AddRoomPage(
                 client,
                 joined,
@@ -399,6 +400,8 @@ private fun HomePage(
         }
         onDispose { listening?.cancel() }
     }
+    // Its emoji and stickers, for the row that leads to them: asked again each time this page shows.
+    val packs = if (isIn) rememberRoomPacks(client, id) else null
     val home = reading.home
     val seen = home?.space ?: known
     val name = joined?.name?.ifEmpty { null } ?: seen?.name ?: seen?.alias ?: t("Unnamed space")
@@ -434,7 +437,7 @@ private fun HomePage(
     val ids = remember(home) { home?.rooms.orEmpty().map { it.id } }
     val standing = if (ids.isEmpty()) null else key(ids) { rememberStanding(client, ids) }
 
-    LazyColumn(modifier.testTag("space-home"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-home")) {
         item(key = "head") {
             SpaceHead(client, id, picture, name, topic) {
                 address?.let { words ->
@@ -501,6 +504,11 @@ private fun HomePage(
             if (mayLetIn) {
                 PageRow(Drawing.Invite, t("Requests to join"), t("Show who asks to join"), "join-requests-row", aside = requests.size.takeIf { it > 0 }?.toString()) {
                     requestsOpen = true
+                }
+            }
+            if (packs != null && (packs.packs.isNotEmpty() || packs.mayChange)) {
+                PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "space-packs", aside = packs.packs.size.toString()) {
+                    onGo(SpacePage.PACKS)
                 }
             }
             PageRow(Drawing.Settings, t("Space settings"), null, "space-settings") { onGo(SpacePage.SETTINGS) }
@@ -616,7 +624,9 @@ private fun SpaceRoomRow(
                     // (By its ID, for which the core has the ways in: its address is what the room
                     // says of itself, and may lead elsewhere.)
                     onClick = { join.join(name, ask = { client.join(room.id) }, onFailed = onFailed, onJoined = onJoined) },
-                    modifier = Modifier.semantics { contentDescription = t("Join: {name}", "name" to name) }.testTag("space-join"),
+                    modifier = Modifier.semantics {
+                        contentDescription = if (join.joining) t("Joining…") else t("Join: {name}", "name" to name)
+                    }.testTag("space-join"),
                 ) { Text(if (join.joining) t("Joining…") else t("Join")) }
             }
         },
@@ -656,7 +666,7 @@ private fun PeoplePage(
     var looking by rememberSaveable { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     val settled = filled(details != null)
-    LazyColumn(modifier.testTag("space-people"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-people")) {
         people(client, details, space.memberCount, sought, { sought = it }, t("Find someone"), failed ?: problem, settled) { looking = it }
     }
     looking?.let { userId ->
@@ -704,7 +714,7 @@ private fun SettingsPage(client: Client, space: RoomSummary, details: RoomDetail
             }
         }
     }
-    LazyColumn(modifier.testTag("space-settings-page"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-settings-page")) {
         item {
             SpaceHead(
                 client,
@@ -756,7 +766,7 @@ private fun RoomsPage(
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val home = reading.home
-    LazyColumn(modifier.testTag("space-rooms"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.testTag("space-rooms")) {
         if (mayAdd) item(key = "add") { PageRow(Drawing.Plus, t("Add a room"), null, "space-add") { onGo(SpacePage.ADD) } }
         for ((title, held) in listOf(t("Spaces") to home?.subspaces.orEmpty(), t("Rooms") to home?.rooms.orEmpty())) {
             if (held.isEmpty()) continue
@@ -856,7 +866,7 @@ private fun AddRoomPage(client: Client, space: RoomSummary, onAdded: () -> Unit,
     val choices = if (there == null || now == null) null else now.rooms.filter {
         it.membership == Membership.JOINED && !it.isDirect && !it.isSpace && it.replacedBy == null && it.id !in there
     }
-    LazyColumn(modifier.imePadding().testTag("space-add-rooms"), contentPadding = PaddingValues(bottom = Space.xl)) {
+    PageList(modifier.imePadding().testTag("space-add-rooms")) {
         item(key = "search") {
             SearchField(rooms.sought, rooms::find, t("Search rooms"), "space-add-search", Modifier.padding(horizontal = Space.l, vertical = Space.xs))
         }
@@ -880,7 +890,7 @@ private fun AddRoomPage(client: Client, space: RoomSummary, onAdded: () -> Unit,
                         name,
                         Modifier.testTag("space-add-choice"),
                         supporting = if (room.memberCount == 1uL) t("1 person") else t("{n} people", "n" to room.memberCount),
-                        leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+                        leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
                         onClick = {
                             problem = null
                             chosen = room

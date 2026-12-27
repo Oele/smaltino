@@ -131,6 +131,71 @@ final class UnreadAwayTests: FurnitureTest {
         XCTAssertTrue(inSight(message("read before the night")), "still where she stopped, a moment later")
     }
 
+    /// That she left is told once the server has it, and on a slow connection that is after she
+    /// is back: by then she has seen the line above what is new, and it has gone up out of sight
+    /// under what came since. No button offers it as new once more then; what comes while she is
+    /// away the next time is offered. The lab proxy keeps from the server where she left. (As on
+    /// Android and the web: on the web it was offered, until 26 December 2026.)
+    func testWhatWasSeenAfterComingBackIsNotOfferedOnceTheServerHasHeard() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "umb\(run)"
+        let umb = try await lab.register(me, "umb-secret-1", signedIn: true)
+        let bos = try await lab.register("bos\(run)", "bos-secret-1", signedIn: true)
+        let room = "Slow \(run)"
+        let roomId = try await bos.createRoom(named: room, invite: [umb.userId])
+        try await bos.send("the glaze is mixed", to: roomId)
+
+        // Up to where she has read waits at the proxy, this device's alone.
+        signIn(Lab(through: proxy), me, "umb-secret-1")
+        expandSection("Invites")
+        XCTAssertTrue(app.buttons["accept \(room)"].waitForExistence(timeout: 60), "the invitation")
+        let held = try await HeldSends.start(proxy, signedInAs: me, "POST", path: "/receipt/m[.]fully_read/")
+        addTeardownBlock { try? await held.release() }
+        accept(room, saying: "the glaze is mixed")
+        // (Come in before her eyes: nothing here is new to her as she leaves.)
+        try await bos.send("before the break", to: roomId)
+        XCTAssertTrue(message("before the break").waitForExistence(timeout: 30), "what came before her eyes")
+        try await eventually("that she saw it, on its way") { try await held.holding() }
+        // (That she left there is the same place: it may go in a request of its own, or wait for
+        // the one that is under way.)
+        try await putAway()
+        for n in 1...3 { try await bos.send("during \(n) of three", to: roomId) }
+        app.activate()
+
+        // Back, she sees the line with the three under it; then forty more come before her eyes,
+        // and the line goes up out of sight. No button leads to it.
+        let line = element("new-line"), jump = app.buttons["jump-unread"]
+        try await eventually("the line, in sight over the three") { inSight(line) && inSight(message("during 1 of three")) }
+        XCTAssertLessThan(line.frame.midY, message("during 1 of three").frame.midY, "the line over what came meanwhile")
+        var last = ""
+        for n in 1...40 { last = try await bos.send("after \(n) of forty", to: roomId) }
+        try await eventually("the last of the forty, in sight") { inSight(message("after 40 of forty")) }
+        try await eventually("the line, out of sight") { !inSight(line) }
+        XCTAssertFalse(jump.exists, "nothing offered of what she saw")
+        let waiting = try await held.holding()
+        XCTAssertTrue(waiting, "where she left, still on its way")
+
+        // Nor once the server has it: that, and up to where she has read since, right after it.
+        try await held.release()
+        try await eventually("where she left, at the server") { await umb.leftAt(in: roomId) != nil }
+        try await Task.sleep(for: .seconds(3))
+        shot("seen-not-offered")
+        XCTAssertFalse(jump.exists, "nothing offered of what she saw, once the server knows where she left")
+
+        // Left again: what comes meanwhile is new, and offered.
+        try await putAway()
+        try await eventually("where she left the second time, at the server") { await umb.leftAt(in: roomId) == last }
+        for n in 1...40 { try await bos.send("later \(n) of forty", to: roomId) }
+        app.activate()
+        XCTAssertTrue(message("later 40 of forty").waitForExistence(timeout: 60), "what came the second time")
+        XCTAssertTrue(jump.waitForExistence(timeout: 30), "the way to what is new")
+        jump.tap()
+        try await eventually("the line and what came under it, in sight") { inSight(line) && inSight(message("later 1 of forty")) }
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 10), "the way up, gone")
+    }
+
     /// Of what came after where she left, much was not drawn as a message (reactions), so
     /// that the part of the room opened there holds little under it, and reaches the latest
     /// with its first look further down. She stays where the button led her: the room as it
@@ -250,6 +315,13 @@ final class UnreadAwayTests: FurnitureTest {
         try await Task.sleep(for: .seconds(3))
         XCTAssertFalse(app.buttons["jump-unread"].exists, "no way up, opened again")
         XCTAssertFalse(element("new-line").exists, "no line, opened again")
+
+        // What he says while she looks at the end she sees come in: no line comes over it.
+        try await ben.send("lovely", to: roomId)
+        XCTAssertTrue(message("lovely").waitForExistence(timeout: 30), "his answer")
+        try await Task.sleep(for: .seconds(3))
+        shot("seen-come-in")
+        XCTAssertFalse(element("new-line").exists, "no line over what she saw come in")
     }
 
     /// Waits until `element` says `text`, as a row of the list does with what is unread.

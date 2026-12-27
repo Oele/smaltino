@@ -122,6 +122,8 @@ async function keepWords(): Promise<void> {
     missedCalls: t("{n} missed calls"),
     nameIn: t("{name} in {room}"),
     incoming: t("Incoming call"),
+    incomingVoice: t("Incoming voice call"),
+    incomingVideo: t("Incoming video call"),
     // What a message is, in one line, where the core words it (format.ts, `oneLine`).
     lines: {
       "Voice message": t("Voice message"),
@@ -129,10 +131,12 @@ async function keepWords(): Promise<void> {
       "Waiting for this message": t("Waiting for this message"),
       "Room updated": t("Room updated"),
       Call: t("Call"),
+      "Verification request": t("Verification request"),
       "Unsupported message": t("Unsupported message"),
       Sticker: t("Sticker"),
       Poll: t("Poll"),
       "New message": t("New message"),
+      "Message with a spoiler": t("Message with a spoiler"),
       "[Live location]": `[${t("Live location")}]`,
     },
     kinds: { image: t("picture"), video: t("video"), audio: t("sound"), file: t("file") },

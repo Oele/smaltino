@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.MainScope
 import net.oele.smaltino.core.Ring
+import net.oele.smaltino.ui.ringKind
 import net.oele.smaltino.ui.wording
 
 /** A call the user is being rung for or told of, and for which of the accounts signed in here. */
@@ -100,7 +101,7 @@ object Ringing {
                             app?.notifier?.ringsAgain(ring, account)
                             // A ring is the notice of its call, not a message the core
                             // announces: a push that woke the app for it is done now (Push).
-                            app?.notifier?.announced?.tryEmit(ring.eventId)
+                            app?.notifier?.announced?.add(ring.eventId)
                         }
                         if (wereOn.size > 32) wereOn.removeFirst()
                     }
@@ -323,6 +324,7 @@ object Ringing {
         val notification = bare(app)
             // Who is calling, also with names only; where a notification shows nothing, that someone is.
             .setContentTitle(if (hideNames) t("Incoming call") else wording(ring))
+            .setContentText(if (hideNames) null else ringKind(ring.video))
             // Where Android is to hide what notifications say on the lock screen.
             .setPublicVersion(bare(app).setContentTitle(t("Incoming call")).build())
             .setPriority(NotificationCompat.PRIORITY_MAX)

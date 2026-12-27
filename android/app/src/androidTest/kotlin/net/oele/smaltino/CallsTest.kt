@@ -1,6 +1,10 @@
 package net.oele.smaltino
 
 import androidx.test.platform.app.InstrumentationRegistry
+import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReset
+import net.oele.smaltino.core.Security
+import net.oele.smaltino.core.Verification
 import net.oele.smaltino.ui.callPermissions
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
@@ -287,7 +291,7 @@ class CallsTest : AppTest() {
             bob.openTimeline(group, object : TimelineListener {
                 override fun onUpdate(items: List<net.oele.smaltino.core.TimelineItem>) = Unit
             })
-        }
+        }.kept()
         try {
             runBlocking { bobs.sendText("the kiln is hot") }
             waitFor("Bob's message", hasText("the kiln is hot"))
@@ -542,7 +546,7 @@ class CallsTest : AppTest() {
             assertTrue("asked for the call: $asked", asked.length() == 0)
         } finally {
             rule?.let { runCatching { send("DELETE", "/_proxy/rules/$it", "", null, to = proxy!!) } }
-            allowPlainHttp(BuildConfig.DEBUG)
+            allowPlainHttp(BuildConfig.TESTED)
         }
     }
 
@@ -704,7 +708,7 @@ class CallsTest : AppTest() {
             assertTrue("nothing said of anyone", app.onAllNodes(hasTestTag("call-unreachable")).fetchSemanticsNodes().isEmpty())
             app.onNodeWithTag("call-leave").performClick()
         } finally {
-            allowPlainHttp(BuildConfig.DEBUG)
+            allowPlainHttp(BuildConfig.TESTED)
             runCatching { inCall(cy, cyToken, cyDevice, null) }
         }
     }
@@ -896,14 +900,19 @@ class CallsTest : AppTest() {
         inCall(false)
         waitFor("the call, over, with how long it lasted", hasText(t("Call ended · {length}").substringBefore("{length}"), substring = true))
         waitUntil("the way into it gone") { joins() == 0 }
+        // With when it was, as a message has; and nothing to call back.
+        waitFor("when it was", hasTestTag("call-item-time"))
+        fun backs() = app.onAllNodes(hasTestTag("call-item-back")).fetchSemanticsNodes().size
+        assertEquals("a call that was had, called back", 0, backs())
 
-        // He rings, and gives up before ann answers: a missed call.
+        // He rings, and gives up before ann answers: a missed call, with the way to call back.
         inCall(true)
         tell("ring")
         waitUntil("the way into the ring") { joins() == 1 }
         inCall(false)
         waitFor("the ring, missed", hasText(t("Missed call")))
         waitUntil("the way into it gone") { joins() == 0 }
+        waitFor("the way to call back", hasTestTag("call-item-back") and hasText(t("Call back")))
         shot("call-word-over")
 
         // Once more, and ann goes in by the word: she is in the call (or told why not, where
@@ -911,6 +920,7 @@ class CallsTest : AppTest() {
         inCall(true)
         tell("notification")
         waitUntil("the way into the call") { joins() == 1 }
+        waitUntil("nobody called back while a call goes on") { backs() == 0 }
         app.onNodeWithTag("call-item-join").performClick()
         waitUntil("ann in the call, or told why not") { Calls.state.value?.roomId == room }
         instrumentation.runOnMainSync { Calls.leave() }
@@ -1328,6 +1338,91 @@ class CallsTest : AppTest() {
             instrumentation.runOnMainSync {
                 Calls.leave()
                 bobs.leave()
+            }
+        }
+    }
+
+    /**
+     * In a call that goes on, a device of somebody the user had verified that comes in with
+     * another identity gets no key to our sound (the core's held.rs). The call's screen says so,
+     * by name, with the two ways to settle it that the notice in the conversation has. Verified
+     * again, which is under Security with the call in its bar meanwhile, he hears at once, and it
+     * is said no more. (Withdrawing it, and what is said of several: LargeTextTest.) As the web's
+     * test of the same (chat.spec.ts) and iOS's (CallTests).
+     */
+    @Test
+    fun someoneVerifiedWhoComesInWithAnotherIdentityIsSaidNotToHearUntilVerifiedAgain() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ida = register("ida$run", "ida-secret-1")
+        register("jan$run", "jan-secret-1")
+        val jan = peer("jan$run", "jan-secret-1")
+        val hisSecurity = AtomicReference<Security?>(null)
+        val hisVerification = AtomicReference<Verification>(Verification.Idle)
+        listOf(
+            jan.subscribeSecurity(object : SecurityListener {
+                override fun onChange(security: Security) = hisSecurity.set(security)
+            }),
+            jan.subscribeVerification(object : VerificationListener {
+                override fun onChange(verification: Verification) = hisVerification.set(verification)
+            }),
+        ).kept()
+        waitUntil("jan's device to vouch for itself") { hisSecurity.get()?.device == DeviceTrust.VERIFIED }
+        val talk = runBlocking { jan.startDirectChat(ida) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("this device vouching for itself", hasText(t("If you lose this device now, your message history is lost with it.")))
+        val invitation = hasText(t("Invitation from {name}", "name" to "jan$run"), substring = true)
+        waitFor("the invitation", invitation)
+        app.onNode(invitation).performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // The two compare emoji, once from the conversation's info and once from the call.
+        fun compare() {
+            waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
+            runBlocking { jan.acceptVerification() }
+            toTheEmoji()
+            waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
+            app.onNodeWithText(t("They match")).performScrollTo().performClick()
+            runBlocking { jan.confirmVerification() }
+            waitFor("the outcome", hasText(t("Done: you and {name} have verified each other.", "name" to "jan$run")))
+            app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        }
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the way to verify jan", hasTestTag("verify-direct"))
+        app.onNodeWithTag("verify-direct").performClick()
+        compare()
+        waitFor("the conversation again", hasTestTag("voice-call"))
+
+        // Ida calls; jan starts over, and then comes into the call.
+        val atJan = AtomicReference<CallState?>(null)
+        val jans = CallSession(context, jan, talk, "ida$run", true) { atJan.set(it) }
+        try {
+            app.onNodeWithTag("voice-call").performClick()
+            waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+            runBlocking { if (jan.resetIdentity() == IdentityReset.Password) jan.confirmIdentityReset("jan-secret-1") }
+            assertTrue("nothing said yet", app.onAllNodes(hasTestTag("call-unheard")).fetchSemanticsNodes().isEmpty())
+            instrumentation.runOnMainSync { jans.start() }
+            val words = t("{name} can't hear or see you: their identity changed.", "name" to "jan$run")
+            waitFor("that jan hears nothing", hasText(words) and hasAnyAncestor(hasTestTag("call-unheard")))
+            waitUntil("jan heard, at ida") { Calls.state.value?.heard?.isNotEmpty() == true }
+            shot("call-unheard")
+            assertTrue("ida not heard, at jan", atJan.get()?.heard?.isEmpty() == true)
+            app.onNodeWithTag("call-identity-settle").assertIsDisplayed()
+
+            app.onNodeWithTag("call-identity-verify").performClick()
+            compare()
+            waitUntil("ida heard, at jan") { atJan.get()?.heard?.isNotEmpty() == true }
+            waitFor("the conversation, with the call in its bar", hasTestTag("call-show"))
+            app.onNodeWithTag("call-show").performClick()
+            waitFor("the call's screen", hasTestTag("call-screen"))
+            assertTrue("said no more", app.onAllNodes(hasTestTag("call-unheard")).fetchSemanticsNodes().isEmpty())
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                jans.leave()
             }
         }
     }

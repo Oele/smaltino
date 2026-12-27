@@ -35,7 +35,8 @@ final class RoomListExtrasTests: RoomListTest {
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(kiln)")
         XCTAssertEqual(accept.label, "Accept: \(kiln)")
         XCTAssertEqual(app.buttons["decline \(kiln)"].label, "Decline: \(kiln)")
-        XCTAssertEqual(app.buttons["decline-ignore \(kiln)"].label, "Decline and ignore: \(kiln)")
+        XCTAssertFalse(app.buttons["decline-ignore \(kiln)"].exists, "the other answers are in a menu")
+        XCTAssertEqual(app.buttons["invitation-more \(kiln)"].label, "More about \(kiln)")
         XCTAssertTrue(app.buttons["accept \(spare)"].waitForExistence(timeout: 60), "the invitation to \(spare)")
         shot("extras-invitation-rows")
 

@@ -17,11 +17,8 @@ import SwiftUI
 /// or the picture of a link's preview sent along with it (LinkCard.swift).
 @MainActor func waitsInMessage(_ message: Message, roomIsPublic: Bool) -> Bool {
     guard !message.isOwn, mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: false) else { return false }
-    if case let .media(kind, _, _, _, source, thumbnail, mime, _, _, _, _, _, _) = message.body {
-        // (An SVG drawing that could not be drawn is a file here, shown by its name: Svg.swift.)
-        return (kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video)
-            && !Shown.shared.asked.contains(source)
-    }
+    let files = filesOf(message)
+    if !files.isEmpty { return files.contains { MediaWaiting($0.body, own: false, roomIsPublic: roomIsPublic) != nil } }
     guard case let .given(preview) = message.linkPreview, let image = preview.image else { return false }
     return !Shown.shared.asked.contains(image)
 }

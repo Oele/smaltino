@@ -14,6 +14,8 @@ private let callInk = Color(red: 0xF1 / 255, green: 0xE8 / 255, blue: 0xDE / 255
 struct CallScreen: View {
     let session: Session
     let state: CallState
+    /// Whether somebody was asked to verify again from here, and the comparing is followed.
+    @State private var verifying = false
 
     /// The room as the list knows it, for its picture and its people.
     private var room: RoomSummary? { session.rooms.first { $0.id == state.roomId } }
@@ -41,7 +43,7 @@ struct CallScreen: View {
             ZStack(alignment: .bottomTrailing) {
                 if theirs.isEmpty {
                     VStack(spacing: Space.m) {
-                        Avatar(session: session, id: room?.id ?? state.roomId, name: state.roomName, mxc: room?.avatarUrl, size: 128)
+                        Avatar(session: session, id: room?.pictureId ?? state.roomId, name: state.roomName, mxc: room?.avatarUrl, size: 128)
                         Text(state.roomName)
                             .font(.headlineSmall)
                             .foregroundStyle(callInk)
@@ -87,27 +89,38 @@ struct CallScreen: View {
                         .id(ours.id)
                 }
             }
-            // Over the top of the call, as on Android and the web.
-            .overlay(alignment: .top) {
-                VStack(spacing: Space.m) {
-                    if !unreachable.isEmpty {
-                        VStack(spacing: Space.xs) {
-                            ForEach(unreachable, id: \.self) { why in
-                                Text(why)
-                                    .font(.bodyMedium)
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(Theme.onErrorContainer)
-                                    .padding(.horizontal, Space.m)
-                                    .padding(.vertical, Space.xs)
-                                    .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+            // Over the top of the call, as on Android and the web. They scroll where there is no
+            // room for all of them, with large text or on a device on its side: those further
+            // down lay under the call's bar, where nobody saw them. (Nothing under them on the
+            // screen is touched.)
+            .overlay {
+                ScrollView {
+                    VStack(spacing: Space.m) {
+                        if !unreachable.isEmpty {
+                            VStack(spacing: Space.xs) {
+                                ForEach(unreachable, id: \.self) { why in
+                                    Text(why)
+                                        .font(.bodyMedium)
+                                        .multilineTextAlignment(.center)
+                                        .foregroundStyle(Theme.onErrorContainer)
+                                        .padding(.horizontal, Space.m)
+                                        .padding(.vertical, Space.xs)
+                                        .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+                                }
                             }
+                            .frame(maxWidth: .infinity)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("call-unreachable")
                         }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("call-unreachable")
+                        if !state.over, let first = state.unheard.first {
+                            CallUnheard(session: session, unheard: state.unheard, verifying: $verifying)
+                                .id(first.userId)
+                        }
+                        CallGestures(state: state, name: name)
                     }
-                    CallGestures(state: state, name: name)
+                    .frame(maxWidth: .infinity)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .padding(Space.m)
             CallBar(state: state, people: people, ownId: session.userId, onBack: back)
@@ -117,6 +130,8 @@ struct CallScreen: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("call-screen")
+        // (Over the call, which goes on.)
+        .comparing(session, $verifying)
     }
 
     /// Back to the conversation the call is in, where its bar leads here again.
@@ -128,6 +143,87 @@ struct CallScreen: View {
     private func name(of member: String) -> String {
         guard let member = state.members.first(where: { $0.memberId == member }) else { return t("Someone") }
         return callMemberName(state, people, member.userId)
+    }
+}
+
+/// That whoever is `unheard` hears and sees nothing of us, for as long as it is so; with the two
+/// ways to settle it that the notice in the conversation has (`IdentityBar`), for the one who is
+/// named: the next is named then. Once it is settled they hear and see us at once. As Android's
+/// (ui/Calls.kt) and the web's (CallBar.tsx).
+private struct CallUnheard: View {
+    let session: Session
+    let unheard: [Person]
+    @Binding var verifying: Bool
+    @State private var settling = Settling()
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var words: String { callUnheard(unheard) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(words)
+                .font(.bodyMedium)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("call-unheard-words")
+            if let problem = settling.problem {
+                Text(problem)
+                    .font(.bodyMedium)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, Space.xs)
+                    .accessibilityIdentifier("call-unheard-problem")
+            }
+            // (Side by side; under each other, over as many lines as they take, in the largest text.)
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 0) { ways }
+            } else {
+                Flow(spacing: Space.s) { ways }
+            }
+        }
+        .foregroundStyle(Theme.onErrorContainer)
+        .padding(.horizontal, Space.m)
+        .padding(.top, Space.xs)
+        .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("call-unheard")
+        // Told to who cannot see it, as it comes and when it is said of somebody else.
+        .onChange(of: words, initial: true) { tell(words) }
+        .onChange(of: settling.problem) { _, now in
+            if let now { tell(now) }
+        }
+    }
+
+    @ViewBuilder private var ways: some View {
+        way(t("Withdraw verification"), id: "call-identity-settle") { client, who in
+            try await client.withdrawVerification(userId: who)
+        }
+        way(t("Verify again"), id: "call-identity-verify") { client, who in
+            try await client.requestVerificationOfPerson(userId: who)
+            verifying = true
+        }
+    }
+
+    private func way(_ words: String, id: String, _ how: @escaping @MainActor (Client, String) async throws -> Void) -> some View {
+        Button {
+            guard let who = unheard.first?.userId else { return }
+            settling.by { try await how(session.client, who) }
+        } label: {
+            Text(words)
+                .font(.labelLarge)
+                .opacity(settling.busy ? 0.38 : 1)
+                .padding(Space.s)
+                .touchArea()
+        }
+        .buttonStyle(.borderless)
+        .disabled(settling.busy)
+        .accessibilityIdentifier(id)
+    }
+
+    private func tell(_ words: String) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        var said = AttributedString(words)
+        said.accessibilitySpeechAnnouncementPriority = .low
+        AccessibilityNotification.Announcement(said).post()
     }
 }
 

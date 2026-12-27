@@ -52,7 +52,7 @@ final class LockTests: AppTest {
 
     /// Switches the lock on in the settings, with `code`; the settings are open after it.
     private func switchLockOn(with code: String) {
-        openSettings()
+        openSettings("security")
         let lock = lockSwitch()
         XCTAssertFalse(isOn(lock), "no lock to begin with")
         XCTAssertTrue(showing("Off: whoever has this device unlocked can read your conversations.").exists, "what that means")
@@ -79,7 +79,7 @@ final class LockTests: AppTest {
         let name = "lou\(Lab.run)"
         try await lab.register(name, "lou-secret-1")
         signIn(lab, name, "lou-secret-1")
-        openSettings()
+        openSettings("security")
         let lock = lockSwitch()
         XCTAssertFalse(isOn(lock), "no lock to begin with")
         turn(lock)
@@ -130,7 +130,7 @@ final class LockTests: AppTest {
         XCTAssertTrue(locked.waitForNonExistence(timeout: 15), "open")
 
         // Taken away again, after the code.
-        openSettings()
+        openSettings("security")
         let again = lockSwitch()
         XCTAssertTrue(isOn(again), "the lock, still on")
         turn(again)
@@ -225,7 +225,7 @@ final class LockTests: AppTest {
         XCTAssertFalse(app.switches["app-lock-biometry"].exists, "no face to open it with")
         closeAccount()
         Face.enrol(true)
-        openSettings()
+        openSettings("security")
         let face = toggle("app-lock-biometry")
         XCTAssertTrue(face.label.contains("Open it with Face ID too") || face.label.contains("Open it with Touch ID too"),
                       "what the device knows its owner by: \(face.label)")
@@ -266,7 +266,7 @@ final class LockTests: AppTest {
         XCTAssertTrue(locked.waitForNonExistence(timeout: 15), "opened by the code")
 
         // The lock taken away, with the face's row beside it: both go.
-        openSettings()
+        openSettings("security")
         let lock = lockSwitch()
         turn(lock)
         enter("1357", in: "lock-remove-code")
@@ -309,7 +309,7 @@ final class LockTests: AppTest {
         XCTAssertFalse(app.buttons["lock-biometry"].exists, "no way to ask for the face")
         enter("2580", in: "lock-code")
         XCTAssertTrue(locked.waitForNonExistence(timeout: 15), "opened by the code")
-        openSettings()
+        openSettings("security")
         let again = toggle("app-lock-biometry")
         clearOfTheFoot(again)
         XCTAssertFalse(isOn(again), "the face, to be chosen again")

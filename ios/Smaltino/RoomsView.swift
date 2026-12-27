@@ -39,12 +39,15 @@ struct RoomsView: View {
     /// accepted invitation in about twenty-five in the UI tests, 2 December 2026).
     @State private var stack: [Opened] = []
     @State private var securing = false
-    /// Whether the account's screen is open (AccountView.swift).
+    /// Whether that was opened to answer who asks to verify: it goes with the verification.
+    @State private var answering = false
+    /// Whether the settings are open (AccountView.swift).
     @State private var accounting = false
     /// Whether it opened at the choice of when pictures show (MediaOffer.swift).
     @State private var accountAtPictures = false
-    /// Whether it opens at the devices: the account's new identity is not the user's (ReplacedView.swift).
-    @State private var accountAtDevices = false
+    /// The page it opens at: that of conversations for the choice of pictures, the devices where the
+    /// account's new identity is not the user's (ReplacedView.swift); nil for its list.
+    @State private var accountAt: SettingsPage?
     /// What is being started from the "+", while its form is open.
     @State private var starting: Starting?
     /// A room that a link from outside leads to and the user is not in, while joining it is
@@ -140,6 +143,10 @@ struct RoomsView: View {
                             switch opened {
                             case let .room(roomId):
                                 conversation(roomId) { stack.append(.page($0)) }
+                                    // (The list is out of sight; who asks to verify waits.)
+                                    .modifier(FoldedNotices(session: session, shown: true, connection: false) {
+                                        verificationNotice(.top)
+                                    })
                             case .search:
                                 SearchView(session: session, pages: { stack.append(.page($0)) })
                             case let .page(page):
@@ -165,6 +172,7 @@ struct RoomsView: View {
         // choice (MediaOffer.swift).
         .environment(\.pictureSetting) {
             accountAtPictures = true
+            accountAt = .conversations
             accounting = true
         }
         // What lies over either: it stays where a large iPhone is turned, from one to the other.
@@ -173,13 +181,18 @@ struct RoomsView: View {
             if let state = Calls.shared.state { CallScreen(session: session, state: state) }
         }
         // (Behind parental control's code, while that holds: Parental.swift.)
-        .sheet(isPresented: $securing) { ParentalGate(session: session) { SecurityView(session: session) } }
+        .sheet(isPresented: $securing, onDismiss: { answering = false }) {
+            ParentalGate(session: session) { SecurityView(session: session) }
+        }
+        .onChange(of: session.verification) { before, now in
+            if answering && now == .idle && before != .idle { securing = false }
+        }
         .sheet(isPresented: $accounting, onDismiss: {
             accountAtPictures = false
-            accountAtDevices = false
+            accountAt = nil
         }) {
             ParentalGate(session: session) {
-                AccountView(session: session, atPictures: accountAtPictures, atDevices: accountAtDevices)
+                AccountView(session: session, at: accountAt, atPictures: accountAtPictures)
             }
         }
         .sheet(item: $starting) { kind in
@@ -275,7 +288,7 @@ struct RoomsView: View {
     }
 
     /// Follows a link the app was opened at (OutsideLinks.swift). What lay over the list goes
-    /// first: the account's screen, the security, a form for something new.
+    /// first: the settings, the security, a form for something new.
     private func followOutside(_ link: String) async {
         let target = try? await session.client.linkTarget(link: link)
         let covered = securing || accounting || starting != nil || session.listState.covered || linkJoining != nil || linkedPerson != nil || nowhere
@@ -383,7 +396,7 @@ struct RoomsView: View {
             if !compact {
                 ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
                 ToolbarItem(placement: .topBarLeading) {
-                    // The account's screen: who is signed in, the settings (notifications
+                    // The settings: who is signed in, and a page a subject (notifications
                     // among them), security, the devices, and signing out. (The user's own
                     // picture and name, as on Android: AccountPicture.swift.)
                     AccountPicture(session: session, again: accounting) { accounting = true }
@@ -480,17 +493,12 @@ struct RoomsView: View {
     /// "Not now" first and the main one last; over the list as cards, rows of it (`.card`), or
     /// under the bar beside a list that is compact or hidden (`.top`), never in both.
     @ViewBuilder private func notices(_ placement: BannerPlacement) -> some View {
-        if case let .requested(userId, userName, isSelf, _, _) = session.verification {
-            notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
-                   : session.security?.device == .verified ? t("Another device asks to be verified.")
-                   : t("Another device offers to verify this one."),
-                   symbol: "checkmark.shield", action: t("Respond"), placement: placement) { securing = true }
-        }
+        verificationNotice(placement)
         // What the safety of the account asks for: something to act on, in amber.
         // (The account's identity replaced on another device: first whether that was the user.)
         if let replaced = session.security?.replaced {
             let banner = ReplacedBanner(replaced: replaced, placement: placement, yes: { securing = true }, no: {
-                accountAtDevices = true
+                accountAt = .devices
                 accounting = true
             })
             if placement == .card { banner.bannerRow() } else { banner }
@@ -501,6 +509,20 @@ struct RoomsView: View {
         if Push.shared.asks {
             notice(.info, t("Hear of new messages while Smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
                    placement: placement, dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
+        }
+    }
+
+    /// That someone wants to compare emoji: over the list with the rest of `notices`, and by itself
+    /// over a conversation where the screen is narrow, and the list out of sight.
+    @ViewBuilder private func verificationNotice(_ placement: BannerPlacement) -> some View {
+        if case let .requested(userId, userName, isSelf, _, _) = session.verification {
+            notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
+                   : session.security?.device == .verified ? t("Another device asks to be verified.")
+                   : t("Another device offers to verify this one."),
+                   symbol: "checkmark.shield", action: t("Respond"), placement: placement) {
+                answering = true
+                securing = true
+            }
         }
     }
 
@@ -547,12 +569,19 @@ struct FoldedNotices<Notices: View>: ViewModifier {
 private struct UnreadOnIcon: ViewModifier {
     let session: Session
 
-    private var unread: Int {
-        session.rooms.filter { $0.membership == .invited || $0.unreadNotifications > 0 || $0.markedUnread }.count
+    /// With whose it is: another account on screen may have as many.
+    private struct News: Equatable {
+        let of: String
+        let count: Int
+    }
+
+    private var news: News {
+        News(of: session.userId,
+             count: session.rooms.filter { $0.membership == .invited || $0.unreadNotifications > 0 || $0.markedUnread }.count)
     }
 
     func body(content: Content) -> some View {
-        content.onChange(of: unread, initial: true) { _, unread in Push.shared.count(unread) }
+        content.onChange(of: news, initial: true) { _, news in Push.shared.count(news.count, of: news.of) }
     }
 }
 
@@ -574,7 +603,7 @@ struct RoomRow: View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
         // (Two lines high whether anything was said in it yet or not: a row keeps its height
         // as its first message comes.)
-        ListRow(name, supporting: latestLine, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+        ListRow(name, supporting: latestLine, leading: .picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl),
                 trailing: trailing, density: .twoLine, emphasized: waiting, selected: chosen, preview: true, action: open)
     }
 
@@ -617,9 +646,13 @@ struct RoomRow: View {
     private var latestLine: String? {
         if room.membership == .knocked { return t("Asked to join") }
         guard let latest = room.latest else { return nil }
-        let sender = latest.isOwn ? t("You") : latest.sender
-        let prefix = latest.isFailed ? t("Not sent") : sender
-        return "\(prefix): \(oneLine(latest.text))"
+        let words = oneLine(latest.text)
+        if latest.isFailed { return "\(t("Not sent")): \(words)" }
+        if latest.isOwn { return "\(t("You")): \(words)" }
+        // In a conversation of two the row's name says whose words they are. (Who called is
+        // still said: "Call" has no words of theirs.)
+        if room.directWith != nil, room.memberCount <= 2, latest.text != "Call" { return words }
+        return "\(latest.sender): \(words)"
     }
 }
 
@@ -662,8 +695,10 @@ struct Badge: View {
 /// A room the user is invited to: a row (`ListRow`), its name in weight 600 and who the
 /// invitation is from under it, as Android's and the web's list has it; under that, their
 /// Matrix ID, which a look-alike name cannot borrow, cut short in its middle where it is long;
-/// and under its words the choice to join or not, as Element X has it (each answer named with
-/// the room's name to VoiceOver). A touch on the row does `open`: the invitation, with what
+/// and under its words the choice to join or not as two buttons, as Element X has it (each
+/// answer named with the room's name to VoiceOver), and at the start of their line three dots,
+/// with a menu of what else there is: declining with who sent it ignored, or with the room
+/// reported, each asked once more. A touch on the row does `open`: the invitation, with what
 /// the room is and who invited (`InvitationView`), as on Android and the web.
 struct InvitationRow: View {
     let session: Session
@@ -675,6 +710,8 @@ struct InvitationRow: View {
     @State private var problem: String?
     /// Whether declining and ignoring was chosen, and is asked once more.
     @State private var ignoring = false
+    /// Whether declining and reporting was chosen, and is asked (`DeclineAndReport`).
+    @State private var reporting = false
 
     var body: some View {
         let name = room.name.isEmpty ? t("Unnamed room") : room.name
@@ -683,7 +720,7 @@ struct InvitationRow: View {
             // A button that opens the invitation, so its words are not chosen as text: who
             // invited is copied from its menu, after a long press, as a room's row has one.)
             ListRow(name, supporting: from, thirdLine: room.inviter?.userId, thirdLineCut: .middle,
-                    leading: .picture(session, id: room.id, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
+                    leading: .picture(session, id: room.pictureId, name: name, mxc: Shown.shared.invitationPicture(room.avatarUrl)),
                     density: .twoLine, emphasized: true, selectable: open == nil, action: open)
                 .accessibilityIdentifier("invitation \(room.name)")
                 .contentShape(.contextMenuPreview, InsetRow())
@@ -699,10 +736,8 @@ struct InvitationRow: View {
                 }
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
-                DeclineAndReport(session: session, room: room, inList: true)
+                DeclineAndReport(session: session, room: room, asked: $reporting)
                     .id([room.id, room.inviter?.userId ?? ""])
-                    .font(.bodySmall)
-                    .disabled(busy)
                 // Suspended: accepting is joining, which is refused; declining still works. (In
                 // place of the refusal itself, which says the same.)
                 if session.account == .suspended {
@@ -728,31 +763,41 @@ struct InvitationRow: View {
     }
 
     /// Declining and accepting at the end, as the answers of the rooms left are (and as a
-    /// dialog's are); declining with who sent it ignored at the start, in line with the words.
+    /// dialog's are); the lesser answers in a menu at the start, its dots in line with the words.
     private var answers: some View {
         HStack(spacing: Space.s) {
-            // As Element's "decline and block", and as on the web and Android: declined,
-            // and who sent it ignored from then on; asked once more.
-            if room.inviter != nil {
-                Button(role: .destructive) { ignoring = true } label: { DangerWords(t("Decline and ignore")).touchArea() }
-                    .buttonStyle(.borderless)
-                    .font(.bodySmall)
-                    .lines(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityLabel(t("Decline and ignore: {name}", ["name": named]))
-                    .accessibilityIdentifier("decline-ignore \(room.name)")
+            let reportable = DeclineAndReport.offered(room, in: session)
+            if room.inviter != nil || reportable {
+                Menu {
+                    // As Element's "decline and block", and as on the web and Android: declined,
+                    // and who sent it ignored from then on; asked once more.
+                    if room.inviter != nil {
+                        Button(role: .destructive) { ignoring = true } label: { Label(t("Decline and ignore"), systemImage: "person.slash") }
+                            .accessibilityIdentifier("decline-ignore \(room.name)")
+                    }
+                    if reportable {
+                        Button(role: .destructive) { reporting = true } label: { Label(t("Decline and report"), systemImage: "exclamationmark.bubble") }
+                            .accessibilityIdentifier("decline-report \(room.name)")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.titleMedium).foregroundStyle(Theme.onSurfaceVariant).touchArea()
+                }
+                .accessibilityLabel(t("More about {name}", ["name": named]))
+                .accessibilityIdentifier("invitation-more \(room.name)")
             }
-            Spacer(minLength: 0)
-            // (Not danger: the room can invite again. The way out, in words, before the answer.)
-            Button { answer(join: false) } label: { Text(t("Decline")).touchArea() }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(t("Decline: {name}", ["name": named]))
-                .accessibilityIdentifier("decline \(room.name)")
-            Button(t("Accept")) { answer(join: true) }
-                .buttonStyle(.filledPrimary)
-                .disabled(session.account == .suspended)
-                .accessibilityLabel(t("Accept: {name}", ["name": named]))
-                .accessibilityIdentifier("accept \(room.name)")
+            // (One under the other where they do not fit side by side, in large text.)
+            WrappingAnswers {
+                // (Not danger: the room can invite again. The way out before the answer.)
+                Button(t("Decline")) { answer(join: false) }
+                    .buttonStyle(.borderedPrimary)
+                    .accessibilityLabel(t("Decline: {name}", ["name": named]))
+                    .accessibilityIdentifier("decline \(room.name)")
+                Button(t("Accept")) { answer(join: true) }
+                    .buttonStyle(.filledPrimary)
+                    .disabled(session.account == .suspended)
+                    .accessibilityLabel(t("Accept: {name}", ["name": named]))
+                    .accessibilityIdentifier("accept \(room.name)")
+            }
         }
         .disabled(busy || session.watch(room.id).decliningWithReport)
     }

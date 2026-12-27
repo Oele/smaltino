@@ -1,0 +1,4 @@
+en = "While the app is locked, no dialog, menu or page that was open stays in sight above the lock."
+nl = "Zolang de app op slot is, blijft geen venster, menu of pagina die open stond nog boven het slot in beeld."
+es = "Mientras la aplicación está bloqueada, ningún diálogo, menú o página que estuviera abierto queda a la vista por encima del bloqueo."
+platforms = ["android"]

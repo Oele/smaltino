@@ -17,7 +17,7 @@ import {
 import type { RemoteParticipant, RemoteTrack } from "livekit-client";
 // LiveKit's worker for the keys, built into the page by the bundler.
 import KeysWorker from "livekit-client/e2ee-worker?worker";
-import type { Client, JoinedCall } from "./core";
+import type { Client, JoinedCall, Person } from "./core";
 import { t } from "./i18n";
 import { localpart } from "./format";
 import type { CallAway } from "./core/generated/CallAway";
@@ -52,6 +52,11 @@ export interface CallState {
    * it, that they left is said, not that they are being called.
    */
   left: CallLeaver | null;
+  /**
+   * Whoever of them hears and sees nothing of us, longest in it first: their identity changed since
+   * the user verified them, and they get no key until that is settled. Said beside the call.
+   */
+  unheard: Person[];
   /** Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the members go by. */
   hands: string[];
   emoji: CallEmoji[];
@@ -70,6 +75,8 @@ export interface CallState {
   heard: string[];
   /** Why it is not going as it should, if it is not: said to the user as it is. */
   problem?: string;
+  /** It was not begun at all, somebody's changed identity being in the way: `problem` is all there is to say of it. */
+  notBegun?: boolean;
   /**
    * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
    * device may not use (on plain HTTP elsewhere). Each with the core's words for who and why,
@@ -171,7 +178,7 @@ export class Call {
     private readonly encrypted: boolean,
     private readonly onChange: (state: CallState) => void,
   ) {
-    this.state = { roomId, status: "connecting", members: [], away: [], left: null, hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
+    this.state = { roomId, status: "connecting", members: [], away: [], left: null, unheard: [], hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
   }
 
   private change(more: Partial<CallState>) {
@@ -217,7 +224,7 @@ export class Call {
     } catch (e) {
       // (Left while its SFU was being reached, which LiveKit's library then gives up as
       // "Client initiated disconnect": simply left.)
-      this.finish(this.left ? undefined : e instanceof Error ? e.message : String(e));
+      this.finish(this.left ? undefined : e instanceof Error ? e.message : String(e), e instanceof Error && e.name === "CallNotBegun");
     }
   }
 
@@ -246,6 +253,7 @@ export class Call {
           members: update.members,
           away: update.away,
           left: update.left,
+          unheard: update.unheard,
           heard: this.state.heard.filter((id) => update.members.some((m) => m.member_id === id)),
           pictures,
           unreachable: Object.fromEntries(Object.entries(this.state.unreachable).filter(([id]) => update.members.some((m) => m.member_id === id))),
@@ -701,12 +709,12 @@ export class Call {
     if (this.state.pictures.length > 0 || this.state.camera || this.state.screen) this.change({ pictures: [], camera: false, screen: false });
   }
 
-  private finish(problem?: string) {
+  private finish(problem?: string, notBegun = false) {
     if (this.ended) return;
     this.ended = true;
     this.hangUp();
     this.joined?.close();
-    this.change({ status: "left", over: true, problem: problem ?? this.reason });
+    this.change({ status: "left", over: true, problem: problem ?? this.reason, notBegun: notBegun && problem !== undefined });
   }
 }
 

@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-26: nothing is sent in an encrypted room where someone the
+// user had verified has another identity since, but what settles that and what ends a call. See
+// vendor/README.md and vendor/matrix-sdk.patch.
 
 //! Named futures returned from methods on types in [the `room` module][super].
 
@@ -402,7 +406,18 @@ async fn prepare_message_like_event<'a>(
         Span::current().record("is_room_encrypted", true);
         // Reactions are currently famously not encrypted, skip encrypting
         // them until they are.
-        if MessageLikeEventType::from(event_type) == MessageLikeEventType::Reaction {
+        let encrypted =
+            MessageLikeEventType::from(event_type) != MessageLikeEventType::Reaction;
+        let held_back = !goes_all_the_same(event_type, &content);
+        if encrypted || held_back {
+            // (The keys of the members first: it is in these that the identity of one of them
+            // turns out to be another.)
+            know_members_and_their_keys(room).await?;
+        }
+        if held_back {
+            room.refuse_for_changed_identities().await?;
+        }
+        if !encrypted {
             trace!("Sending plaintext event because of the event type.");
         } else {
             trace!(
@@ -410,7 +425,7 @@ async fn prepare_message_like_event<'a>(
                 "Sending encrypted event because the room is encrypted.",
             );
 
-            ensure_room_encryption_ready(room).await?;
+            room.preshare_room_key().await?;
 
             let olm = room.client.olm_machine().await;
             let olm = olm.as_ref().expect("Olm machine wasn't started");
@@ -795,8 +810,18 @@ impl<'a> IntoFuture for SendStateEvent<'a> {
 }
 
 /// Ensures the room is ready for encrypted events to be sent.
-#[cfg(feature = "e2e-encryption")]
+#[cfg(all(feature = "e2e-encryption", feature = "experimental-encrypted-state-events"))]
 async fn ensure_room_encryption_ready(room: &Room) -> Result<()> {
+    know_members_and_their_keys(room).await?;
+
+    room.preshare_room_key().await?;
+
+    Ok(())
+}
+
+/// Ensures that who is in the room is known here, and their keys.
+#[cfg(feature = "e2e-encryption")]
+pub(super) async fn know_members_and_their_keys(room: &Room) -> Result<()> {
     if !room.are_members_synced() {
         room.sync_members().await?;
     }
@@ -808,7 +833,25 @@ async fn ensure_room_encryption_ready(room: &Room) -> Result<()> {
     // query their keys ever.
     room.query_keys_for_untracked_or_dirty_users().await?;
 
-    room.preshare_room_key().await?;
-
     Ok(())
+}
+
+/// (smaltino) Whether an event goes out in an encrypted room also while somebody there whom the
+/// user had verified has another identity since ([`Room::refuse_for_changed_identities`]): what
+/// verifies them again, which goes by messages in the room, and what a call says of who is in it
+/// and that a ring is declined, without which a call could not be left. Whether a call may begin
+/// is for the application to ask.
+#[cfg(feature = "e2e-encryption")]
+fn goes_all_the_same(event_type: &str, content: &Raw<AnyMessageLikeEventContent>) -> bool {
+    const OF_A_CALL: [&str; 4] = [
+        "m.rtc.member",
+        "org.matrix.msc4143.rtc.member",
+        "m.rtc.decline",
+        "org.matrix.msc4310.rtc.decline",
+    ];
+    event_type.starts_with("m.key.verification.")
+        || OF_A_CALL.contains(&event_type)
+        || (event_type == "m.room.message"
+            && content.get_field::<String>("msgtype").ok().flatten().as_deref()
+                == Some("m.key.verification.request"))
 }

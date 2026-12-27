@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The safety of the account, as on Android (ui/Account.kt, its security tab): verifying this
+/// The safety of the account, as on Android (ui/Account.kt, its page Security): verifying this
 /// device with the recovery key or with another device, comparing emoji, making a recovery
 /// key, and starting over with a new identity when nothing else is left. What can be done
 /// besides the one thing a step is for is a row with its drawing (`ListRow`), the drawing where
@@ -132,10 +132,17 @@ struct Quiet: View {
     var body: some View { Text(text).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant) }
 }
 
+extension Security {
+    /// Whether nothing can confirm this device: no recovery key, and no other device that could.
+    var nothingConfirms: Bool { recovery == .disabled && otherDevice == false }
+}
+
 /// Verifying this device with the account's recovery key, or asking another device. In the step
 /// after signing in (`onTry`, told as the key is tried: DeviceCheckView.swift), without the way
 /// of starting over: that is not a way to sign in, and the account's own screen has it. With
 /// `startOver` that is asked about at once, for who comes from an identity that is not theirs.
+/// An account without a recovery key is not asked for one, and one without another device that
+/// could confirm this one is not sent to it.
 struct RecoverView: View {
     let session: Session
     let busy: Bool
@@ -154,6 +161,28 @@ struct RecoverView: View {
         Text(onTry != nil
              ? t("Confirm it is you to read your message history on this device.")
              : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."))
+        if noKey {
+            Text(nothing
+                 ? t("This account has no recovery key, and no other device that can confirm this one.")
+                 : t("This account has no recovery key. Confirm this device with another one you are signed in on."))
+                .accessibilityIdentifier(nothing ? "nothing-confirms" : "no-recovery-key")
+        } else {
+            withKey
+        }
+        if !nothing {
+            ListRow(t("Verify with another device"), leading: .icon("laptopcomputer.and.iphone"), density: .oneLine) {
+                attempt { try await session.client.requestVerification() }
+            }
+            .pageRow()
+            .accessibilityIdentifier("verify-with-device")
+        }
+        if onTry == nil { anotherIdentity }
+    }
+
+    private var noKey: Bool { session.security?.recovery == .disabled }
+    private var nothing: Bool { session.security?.nothingConfirms == true }
+
+    @ViewBuilder private var withKey: some View {
         // As a password is typed: no capitals, no corrections, hidden; readable over three lines
         // once its eye shows it.
         Field(t("Recovery key"), text: $key, prompt: "EsTc 5oNy …", id: "recovery-key-entry", kind: .key(lines: 3))
@@ -168,16 +197,10 @@ struct RecoverView: View {
         .disabled(busy || key.trimmed.isEmpty)
         .accessibilityIdentifier("verify-with-key")
         Quiet(t("No recovery key at hand, but signed in somewhere else?"))
-        ListRow(t("Verify with another device"), leading: .icon("laptopcomputer.and.iphone"), density: .oneLine) {
-            attempt { try await session.client.requestVerification() }
-        }
-        .pageRow()
-        .accessibilityIdentifier("verify-with-device")
-        if onTry == nil { anotherIdentity }
     }
 
     @ViewBuilder private var anotherIdentity: some View {
-        Quiet(t("Neither of those?"))
+        if !nothing { Quiet(noKey ? t("No other device left?") : t("Neither of those?")) }
         ListRow(t("Start over with a new identity"), leading: .icon("arrow.counterclockwise"), density: .oneLine, danger: true) {
             notTheirs = false
             asking = true
@@ -384,7 +407,9 @@ struct ComparisonView: View {
             LoadingInline(words: party.map { t("Waiting for {name}'s device…", ["name": $0.name]) } ?? t("Waiting for your other device…"), inset: false)
             cancel
         case .starting:
-            LoadingInline(words: t("Getting ready to compare…"), inset: false)
+            // (The other side may have to begin: Element X asks for that once more after accepting.)
+            LoadingInline(words: party.map { t("Waiting for {name}. Their app may ask them to start comparing first.", ["name": $0.name]) }
+                          ?? t("Waiting for your other device. It may ask you to start comparing first."), inset: false)
             cancel
         case let .comparing(emoji, numbers):
             Text(party.map { t("Do you and {name} see these, in the same order? Compare over a call, or in person.", ["name": $0.name]) }
@@ -393,10 +418,10 @@ struct ComparisonView: View {
             if emoji.isEmpty {
                 Secret(text: numbers.map(String.init).joined(separator: " · "))
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: Space.m)], spacing: Space.m) {
+                EmojiLines {
                     ForEach(Array(emoji.enumerated()), id: \.offset) { _, one in
                         VStack(spacing: Space.xs) {
-                            Text(one.symbol).font(.emoji(drawnAt: 34))
+                            Text(one.symbol).font(.emoji(drawnAt: 44))
                             Text(one.description).font(.bodySmall).multilineTextAlignment(.center)
                         }
                         .accessibilityElement(children: .combine)
@@ -416,6 +441,7 @@ struct ComparisonView: View {
         case .confirmed:
             Text(party.map { t("Waiting for {name} to confirm on their side…", ["name": $0.name]) }
                  ?? t("Waiting for you to confirm on the other device…"))
+            cancel
         case .done:
             Text(party.map { t("Done: you and {name} have verified each other.", ["name": $0.name]) }
                  ?? t("Done: the two devices have verified each other."))
@@ -427,7 +453,7 @@ struct ComparisonView: View {
             let calledOff = byUs ? t("The verification was called off here.")
                 : party.map { t("The verification was called off by {name}.", ["name": $0.name]) }
                 ?? t("The verification was called off on the other device.")
-            Text("\(calledOff) \(reason).")
+            Text(reason.isEmpty ? calledOff : "\(calledOff) \(reason).")
             Button(t("Close")) { attempt { await client.endVerification() } }
                 .buttonStyle(.filledPrimary)
         case .idle:
@@ -450,6 +476,39 @@ struct ComparisonView: View {
         }
         return t("A verified device of your account offers to verify this one: {device} ({id}). Accept if you asked for that there just now.",
                  ["device": deviceName ?? "unnamed", "id": deviceId])
+    }
+}
+
+/// The seven emoji to compare: four and three under them, in the middle, each a quarter of the
+/// line; fewer to a line where the name of one is wider than that, on a narrow screen or in
+/// large text.
+private struct EmojiLines: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 4 * widest(subviews), height: 0)).width
+        let lines = lines(subviews, within: width)
+        return CGSize(width: width, height: lines.map { height($0) }.reduce(0, +) + Space.m * CGFloat(max(lines.count - 1, 0)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let lines = lines(subviews, within: bounds.width)
+        let share = bounds.width / CGFloat(lines.first?.count ?? 1)
+        var y = bounds.minY
+        for line in lines {
+            var x = bounds.midX - share * CGFloat(line.count - 1) / 2
+            for one in line {
+                one.place(at: CGPoint(x: x, y: y), anchor: .top, proposal: .unspecified)
+                x += share
+            }
+            y += height(line) + Space.m
+        }
+    }
+
+    private func widest(_ subviews: Subviews) -> CGFloat { subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0 }
+    private func height(_ line: Subviews) -> CGFloat { line.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0 }
+
+    private func lines(_ subviews: Subviews, within width: CGFloat) -> [Subviews] {
+        let each = max(1, Int(min(4, width / max(1, widest(subviews)))))
+        return stride(from: 0, to: subviews.count, by: each).map { subviews[$0..<min($0 + each, subviews.count)] }
     }
 }
 

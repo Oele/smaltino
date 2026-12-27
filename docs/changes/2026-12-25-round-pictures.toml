@@ -1,0 +1,4 @@
+en = "With large text or in a narrow window, your picture under Account stays round, and the two lines of a title no longer touch."
+nl = "Met grote tekst of in een smal venster blijft je foto onder Account rond, en raken de twee regels van een titel elkaar niet meer."
+es = "Con texto grande o en una ventana estrecha, tu foto en Cuenta sigue siendo redonda y las dos líneas de un título ya no se tocan."
+platforms = ["web"]

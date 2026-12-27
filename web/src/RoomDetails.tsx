@@ -8,8 +8,9 @@ import type { RoomCallAction } from "./CallBar";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
-import { dayLabel, fileTitle, localpart, oneLine } from "./format";
+import { dayLabel, fileTitle, localpart, monthOf, oneLine } from "./format";
 import { copyWhenReady } from "./clipboard";
+import { pictureId } from "./hue";
 import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
@@ -20,7 +21,9 @@ import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
+import { LostMark, useLostVerification } from "./LostVerification";
 import { LoadingInline, LoadingRows } from "./Loading";
+import { MessageText } from "./MessageText";
 import { type HearingChoice, hear, hearingChoices, hearingOf, onHeard, ReportRoomDialog, unmute } from "./RoomMenu";
 import { SearchField, TextInput } from "./TextInput";
 import { DeveloperPage } from "./Sources";
@@ -92,6 +95,7 @@ export function RoomInfoPanel({
   callActions,
   onLeave,
   onJump,
+  onForward,
   onPerson,
   onThread,
   onOpenRoom,
@@ -115,6 +119,8 @@ export function RoomInfoPanel({
   onPerson: (userId: string) => void;
   /** Called to go to the message a file came with, in the conversation. */
   onJump: (eventId: string) => void;
+  /** Asks where a picture or video of the room's files is to be forwarded to. */
+  onForward: (file: GalleryItem) => void;
   /** Called to open a thread of the room, by the message it hangs under. */
   onThread?: (eventId: string) => void;
   /** Opens another room: the one an upgrade made. */
@@ -175,6 +181,7 @@ export function RoomInfoPanel({
   // under the name, where a room has its address, and a row to them.
   const other = room.is_direct ? (room.direct_with ?? undefined) : undefined;
   const otherMember = other ? details?.members.find((m) => m.user_id === other) : undefined;
+  const lost = useLostVerification(client, room.id, other);
   const under = other ?? details?.address ?? undefined;
   // Whether it is among the favourites: as chosen here, until the list says the same.
   const [favouriteNow, setFavouriteNow] = useState<boolean>();
@@ -279,7 +286,7 @@ export function RoomInfoPanel({
           {/* As on Android: the picture with the way to change it, the name and topic, and
               under them Edit, Invite and Copy link. */}
           <div className="room-info-head">
-            <OwnPicture client={client} id={room.id} url={room.avatar_url} name={name} />
+            <OwnPicture client={client} id={pictureId(room)} url={room.avatar_url} name={name} />
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
             {/* The address the room goes by, under its name, as Element X has it (in a
@@ -322,11 +329,13 @@ export function RoomInfoPanel({
                 </span>
               )}
               {/* In a conversation of two, whether the other person is verified, as Element X's
-                  profile has it under their name. */}
-              {otherMember?.verified && (
+                  profile has it under their name; or that they were, until an identity changed. */}
+              {otherMember?.verified ? (
                 <span className="mark good">
                   <Icon name="verified" /> {t("Verified")}
                 </span>
+              ) : (
+                lost && <LostMark change={lost} />
               )}
             </span>
           </div>
@@ -371,7 +380,7 @@ export function RoomInfoPanel({
                 here, compared in a dialog of its own (Security.tsx), as from their page. */}
             {other && otherMember?.verified === false && otherMember.membership === "joined" && (
               <ListRow
-                headline={verifying ? t("Asking…") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
+                headline={verifying ? t("Asking…") : lost ? t("Verify again") : t("Verify {name}", { name: otherMember.display_name ?? localpart(other) })}
                 leading={{ icon: "unverified" }}
                 disabled={verifying}
                 onClick={() => {
@@ -470,7 +479,7 @@ export function RoomInfoPanel({
               ID, which a click copies, as Element's advanced settings have it. */}
           <div className="room-info-rows">
             <SectionHeader title={t("Advanced")} level={4} />
-            <ListRow title={t("Copy")} headline={t("Room ID")} supporting={room.id} leading={{ icon: "hash" }} onClick={() => copy(room.id, t("Room ID copied."))} />
+            <ListRow title={t("Copy")} headline={t("Room ID")} supporting={<span className="room-id">{room.id}</span>} leading={{ icon: "hash" }} onClick={() => copy(room.id, t("Room ID copied."))} />
           </div>
           {requestsOpen && mayLetIn && <JoinRequestsDialog client={client} roomId={room.id} requests={requests} keptWhenEmpty onClose={() => setRequestsOpen(false)} />}
           {exporting && <ExportDialog client={client} roomId={room.id} roomName={room.name || t("Unnamed room")} onClose={() => setExporting(false)} />}
@@ -484,7 +493,7 @@ export function RoomInfoPanel({
         <LoadingRows className="outset" count={Math.min(Math.max(room.member_count, 1), PEOPLE_WAITING)} words={t("Loading people…")} />
       )}
       {page === "people" && details && <PeoplePage client={client} details={details} onPerson={onPerson} />}
-      {page === "files" && <FilesPage client={client} room={room} onJump={onJump} />}
+      {page === "files" && <FilesPage client={client} room={room} onJump={onJump} onForward={onForward} />}
       {page === "polls" && <PollsPage client={client} room={room} onJump={onJump} />}
       {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
@@ -732,8 +741,14 @@ export function FoldedTopic({ topic }: { topic: string }) {
   }, [topic, unfolded]);
   return (
     <>
-      <p ref={shown} className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}>
-        {topic}
+      {/* The addresses in it are links, as in a message: each shows where it leads. (The keys
+          can reach one below the fold: then all of it is shown.) */}
+      <p
+        ref={shown}
+        className={unfolded ? "muted room-info-topic" : "muted room-info-topic folded"}
+        onFocus={(e) => long && e.target.matches(":focus-visible") && setUnfolded(true)}
+      >
+        <MessageText text={topic} />
       </p>
       {long && (
         <button type="button" className="link room-info-topic-fold" aria-expanded={unfolded} onClick={() => setUnfolded((now) => !now)}>
@@ -838,13 +853,30 @@ function PollsPage({ client, room, onJump }: { client: Client; room: RoomSummary
 }
 
 type MediaBody = Extract<EventBody, { type: "media" }>;
+
+/** The files of a list the other way round: the oldest message first, and several of one message in the order they were sent in. */
+function oldestFirst(files: RoomFile[]): RoomFile[] {
+  const messages: RoomFile[][] = [];
+  for (const file of files) {
+    const last = messages.at(-1);
+    if (last?.[0]?.event_id === file.event_id) last.push(file);
+    else messages.push([file]);
+  }
+  return messages.reverse().flat();
+}
+
 const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: t("File") };
 
 /**
  * Every picture, video, sound and file sent into the room, latest first, as the core finds
- * them: a page of history at a time, and further back when asked.
+ * them: a page of history at a time, and further back when asked. By the month they were sent
+ * in; all of them in a list, or the pictures and videos alone in a grid.
  */
-function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+function FilesPage({ client, room, onJump, onForward }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void; onForward: (file: GalleryItem) => void }) {
+  const [grid, setGrid] = useState(false);
+  const panel = useId();
+  const allTab = useId();
+  const mediaTab = useId();
   const [viewing, setViewing] = useState<string>();
   // Others' pictures and videos that wait to be asked for: listed without their small picture
   // until asked for, here or in the conversation (one list for the account, pictures.ts).
@@ -887,16 +919,21 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
     setMore(null);
     load();
   }, [load]);
+  // (Both tabs show what was found so far: a page may hold no picture or video at all.)
+  const media = files?.filter(({ body }) => body.type === "media" && (body.media === "image" || body.media === "video"));
+  const shown = grid ? media : files;
   // Files are listed newest first. In the viewer, left always goes to newer media.
   const gallery: GalleryItem[] = [];
-  if (viewing && files) {
-    for (const file of files) {
+  if (viewing && media) {
+    for (const file of oldestFirst(media)) {
       const body = file.body as MediaBody;
-      if ((body.media !== "image" && body.media !== "video") || hidden(file)) continue;
+      if (hidden(file)) continue;
       gallery.push({
-        id: file.event_id,
+        id: file.id,
+        eventId: file.event_id,
         body,
         label: fileTitle(body, file.words),
+        caption: body.text ? fileTitle(body, file.words) : file.together === null ? undefined : oneLine(file.together),
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),
@@ -905,75 +942,132 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
         },
       });
     }
-    gallery.reverse();
   }
-  const offerBy = offered
-    ? files?.find((file) => {
-        const media = (file.body as MediaBody).media;
-        return (media === "image" || media === "video") && hidden(file);
-      })?.event_id
-    : undefined;
+  const offerBy = offered ? media?.find(hidden)?.id : undefined;
   const name = room.name || t("Unnamed room");
   // What is found further back comes in under what was there (motion.ts).
   const listed = useRef<HTMLUListElement>(null);
   useListMotion(listed);
+  // Each month once, over all that was found, also where a message reached the server late;
+  // within it, as the server has them.
+  const months = new Map<string, RoomFile[]>();
+  for (const file of shown ?? []) {
+    const month = monthOf(file.timestamp);
+    const sent = months.get(month);
+    if (sent) sent.push(file);
+    else months.set(month, [file]);
+  }
   return (
     <>
-      {/* (What could not be had at first is asked for again; further back, from where it was.) */}
-      {problem && <ErrorText text={problem} assertive onRetry={!busy && (!files || more) ? () => load(files ? (more ?? undefined) : undefined) : undefined} />}
-      {!files && !problem && <LoadingRows className="outset" shape="thumbnail" count={LIST_WAITING} words={t("Looking for files…")} />}
-      {files && files.length === 0 && (
-        <EmptyState
-          size="page"
-          icon="file"
-          text={more ? t("No files among the latest messages.") : t("Nothing has been shared here yet.")}
-          action={more ? { label: busy ? t("Looking…") : t("Look further back"), disabled: busy, onClick: () => load(more) } : undefined}
-        />
-      )}
-      {files && files.length > 0 && (
-        // (Reaching over the panel's padding, as the people's list does.)
-        <ul className="room-files outset" aria-label={t("Files")} ref={listed}>
-          {files.map((file) => (
-            <Fragment key={file.event_id}>
-              <li data-flip={file.event_id}>
-                <FileEntry
-                  client={client}
-                  file={file}
-                  hidden={hidden(file)}
-                  onView={() => {
-                    if (hidden(file)) ask((file.body as MediaBody).source);
-                    setViewing(file.event_id);
-                  }}
-                  onJump={onJump}
-                />
-              </li>
-              {file.event_id === offerBy && (
-                <li className="media-offer-row">
-                  <MediaOffer client={client} focusAfter={() => listed.current?.querySelector<HTMLElement>(`:scope > [data-flip="${CSS.escape(file.event_id)}"] .list-row`)} />
-                </li>
-              )}
-            </Fragment>
-          ))}
-        </ul>
-      )}
-      {viewing && <Gallery client={client} items={gallery} current={viewing} onChange={setViewing} backTo={name} />}
-      {files && files.length > 0 && more && (
-        <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
-          {busy ? t("Looking…") : t("Look further back")}
+      <div
+        className="tabs files-tabs outset"
+        role="tablist"
+        aria-label={t("Files")}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
+          event.preventDefault();
+          const next = event.key === "Home" ? false : event.key === "End" ? true : !grid;
+          setGrid(next);
+          document.getElementById(next ? mediaTab : allTab)?.focus();
+        }}
+      >
+        <button type="button" role="tab" id={allTab} aria-controls={panel} aria-selected={!grid} tabIndex={grid ? -1 : 0} onClick={() => setGrid(false)}>
+          {t("All")}
         </button>
+        <button type="button" role="tab" id={mediaTab} aria-controls={panel} aria-selected={grid} tabIndex={grid ? 0 : -1} onClick={() => setGrid(true)}>
+          {t("Pictures and videos")}
+        </button>
+      </div>
+      <div role="tabpanel" className="files-panel" id={panel} aria-labelledby={grid ? mediaTab : allTab}>
+        {/* (What could not be had at first is asked for again; further back, from where it was.) */}
+        {problem && <ErrorText text={problem} assertive onRetry={!busy && (!files || more) ? () => load(files ? (more ?? undefined) : undefined) : undefined} />}
+        {!files && !problem && (
+          <div className="outset">
+            {/* (The first month's place, so that the rows do not move as they come.) */}
+            <div className="section-header" aria-hidden="true">&nbsp;</div>
+            <LoadingRows shape="thumbnail" count={LIST_WAITING} words={t("Looking for files…")} />
+          </div>
+        )}
+        {shown && shown.length === 0 && (
+          <EmptyState
+            size="page"
+            icon={grid ? "gallery" : "file"}
+            text={
+              !more && files?.length === 0 ? t("Nothing has been shared here yet.")
+                : grid ? t("No pictures or videos among the latest messages.")
+                : t("No files among the latest messages.")
+            }
+            action={more ? { label: busy ? t("Looking…") : t("Look further back"), disabled: busy, onClick: () => load(more) } : undefined}
+          />
+        )}
+        {shown && shown.length > 0 && (
+          // (Reaching over the panel's padding, as the people's list does.)
+          <ul className={grid ? "room-files media-grid" : "room-files outset"} aria-label={grid ? t("Pictures and videos") : t("Files")} ref={listed}>
+            {Array.from(months, ([month, sent]) => (
+              <Fragment key={month}>
+                <li className="file-month">
+                  <SectionHeader title={month} level={4} />
+                </li>
+                {sent.map((file) => (
+                  <Fragment key={file.id}>
+                    <li data-flip={`${grid ? "tile" : "row"} ${file.id}`}>
+                      <FileEntry
+                        client={client}
+                        file={file}
+                        grid={grid}
+                        hidden={hidden(file)}
+                        onView={() => {
+                          if (hidden(file)) ask((file.body as MediaBody).source);
+                          setViewing(file.id);
+                        }}
+                        onJump={onJump}
+                      />
+                    </li>
+                    {file.id === offerBy && (
+                      <li className="media-offer-row">
+                        <MediaOffer
+                          client={client}
+                          focusAfter={() => listed.current?.querySelector<HTMLElement>(`:scope > [data-flip$="${CSS.escape(file.id)}"] :is(.list-row, .room-file-tile)`)}
+                        />
+                      </li>
+                    )}
+                  </Fragment>
+                ))}
+              </Fragment>
+            ))}
+          </ul>
+        )}
+        {shown && shown.length > 0 && more && (
+          <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
+            {busy ? t("Looking…") : t("Look further back")}
+          </button>
+        )}
+      </div>
+      {viewing && (
+        <Gallery
+          client={client}
+          roomId={room.id}
+          items={gallery}
+          current={viewing}
+          onChange={setViewing}
+          backTo={name}
+          onMessage={(eventId, forward) => (forward ? onForward(forward) : onJump(eventId))}
+        />
       )}
     </>
   );
 }
 
 /**
- * One file, as on Android: a row of two lines with its thumbnail (or a drawing of what it is),
- * its name, and what it is, who sent it and when. A click opens a picture or video and saves
- * anything else. Under its words, the way to its message.
+ * One file, as on Android: in the grid a square of what it shows, with a mark on a video; in
+ * the list a row of two lines with its thumbnail (or a drawing of what it is), its name, and
+ * what it is, who sent it and when, and under its words the way to its message. A click opens a
+ * picture or video and saves anything else.
  */
-function FileEntry({ client, file, hidden, onView, onJump }: {
+function FileEntry({ client, file, grid, hidden, onView, onJump }: {
   client: Client;
   file: RoomFile;
+  grid: boolean;
   hidden: boolean;
   onView: () => void;
   onJump: (eventId: string) => void;
@@ -991,8 +1085,18 @@ function FileEntry({ client, file, hidden, onView, onJump }: {
   const label = picture ? t("Show picture: {label}", { label: body.filename })
     : body.media === "video" ? t("Show video: {label}", { label: body.filename })
     : t("Save: {name}", { name: body.filename });
+  const thumbnail = !hidden && small && small !== "failed" ? <img src={small} alt="" /> : undefined;
+  if (grid) {
+    const words = `${label} · ${sender} · ${dayLabel(file.timestamp)}`;
+    return (
+      <button type="button" className="room-file-tile" aria-label={words} title={words} onClick={open}>
+        {hidden ? <Icon name="eye-off" /> : (thumbnail ?? (picture && <Icon name="gallery" />))}
+        {!hidden && !picture && <span className="file-play"><Icon name="play" /></span>}
+      </button>
+    );
+  }
   return (
-    <>
+    <div className="room-file-row">
       <ListRow
         title={label}
         headline={body.filename}
@@ -1004,18 +1108,14 @@ function FileEntry({ client, file, hidden, onView, onJump }: {
         leading={{
           thumbnail: (
             <span className="room-file-thumb">
-              {small && small !== "failed" ? <img src={small} alt="" /> : <Icon name={body.media === "audio" ? "speaker" : "file"} />}
+              {thumbnail ?? <Icon name={body.media === "audio" ? "speaker" : "file"} />}
             </span>
           ),
         }}
         onClick={open}
       />
-      <div className="list-row-under thumbnail">
-        <button type="button" className="link" onClick={() => onJump(file.event_id)}>
-          {t("Show in conversation")}
-        </button>
-      </div>
-    </>
+      <IconButton icon="thread" label={t("Show in conversation")} onClick={() => onJump(file.event_id)} />
+    </div>
   );
 }
 
@@ -1031,7 +1131,7 @@ export function ChangePicture({ client, roomId }: { client: Client; roomId: stri
     setBusy(true);
     setProblem(undefined);
     try {
-      const { mime, bytes } = await readFile(file);
+      const { mime, bytes } = await readFile(client, file);
       await client.setRoomPicture(roomId, mime, bytes);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));

@@ -29,6 +29,7 @@ final class ComposerTests: RoomTest {
 
         tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus")
         tap(element("attach-formatting"), until: element("format-bar"), "the formatting bar")
+        XCTAssertTrue(element("format-close").isHittable, "its cross in sight, beside the marks")
         composer.tap()
         composer.typeText("glaze the kiln")
         // The bar stands between the box and the keyboard.
@@ -47,6 +48,9 @@ final class ComposerTests: RoomTest {
         element("format-strike").tap()
         try await eventually("struck through") { typed() == "~~glaze~~ the kiln" }
         element("format-strike").tap()
+        element("format-underline").tap()
+        try await eventually("underlined") { typed() == "<u>glaze</u> the kiln" }
+        element("format-underline").tap()
         element("format-code").tap()
         try await eventually("code") { typed() == "`glaze` the kiln" }
         element("format-code").tap()
@@ -73,6 +77,27 @@ final class ComposerTests: RoomTest {
             try await cal.events(in: roomId).contains { formattedBody($0).contains("fire it <strong>slowly</strong>") }
         }
         XCTAssertTrue(message("fire it slowly").waitForExistence(timeout: 30), "and shown formatted here: the marks gone")
+
+        // Underlined: not in the plain text; to correct it, there again with its marks.
+        composer.tap()
+        composer.typeText("quench it")
+        selectFirstWord(of: composer)
+        element("format-underline").tap()
+        try await eventually("underlined again") { typed() == "<u>quench</u> it" }
+        app.buttons["send"].tap()
+        try await eventually("sent underlined, in words without marks") {
+            try await cal.events(in: roomId).contains {
+                formattedBody($0) == "<u>quench</u> it" && ($0["content"] as? [String: Any])?["body"] as? String == "quench it"
+            }
+        }
+        let quench = message("quench it")
+        XCTAssertTrue(quench.waitForExistence(timeout: 30), "and here")
+        shot("underlined")
+        press(quench, until: app.buttons["Edit"], "what can be done with it")
+        app.buttons["Edit"].tap()
+        try await eventually("its words with the marks") { typed() == "<u>quench</u> it" }
+        element("draft-cancel").tap()
+        try await eventually("an empty box") { typed().isEmpty || typed() == composer.placeholderValue }
 
         // Lists and a quotation are made of lines: the line the cursor is on, or every line
         // that what is selected touches.
@@ -103,6 +128,84 @@ final class ComposerTests: RoomTest {
         XCTAssertTrue(element("attach-formatting").isSelected, "Formatting, lit while the bar is up")
         element("attach-formatting").tap()
         XCTAssertTrue(element("format-bar").waitForNonExistence(timeout: 10), "the bar gone")
+    }
+
+    /// Something hidden (a spoiler) that is written here: `||` around words, from the formatting
+    /// bar or typed, or `/spoiler` for all of a message. Its words are not in the plain text,
+    /// which other apps show; it is covered in the conversation; and it is corrected with its
+    /// marks. As on the web and Android.
+    func testWhatIsHiddenAsItIsWrittenIsHiddenOnceItIsSent() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eva\(run)"
+        let mine = try await lab.register(me, "eva-secret-1", signedIn: true)
+        let fay = try await lab.register("fay\(run)", "fay-secret-1", signedIn: true)
+        let room = "Twists \(run)"
+        let roomId = try await fay.createRoom(named: room, invite: [mine.userId])
+        try await fay.send("how does it end?", to: roomId)
+
+        signIn(lab, me, "eva-secret-1")
+        accept(room, saying: "how does it end?")
+        let composer = element("composer")
+        let typed = { composer.value as? String ?? "" }
+        /// What the other gets: a message with this plain text, and this formatting.
+        func got(_ what: String, _ plain: String, _ html: String) async throws {
+            try await eventually(what) {
+                try await fay.events(in: roomId).contains {
+                    formattedBody($0) == html && ($0["content"] as? [String: Any])?["body"] as? String == plain
+                }
+            }
+        }
+
+        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus")
+        tap(element("attach-formatting"), until: element("format-bar"), "the formatting bar")
+        composer.tap()
+        composer.typeText("Oskar did it")
+        selectFirstWord(of: composer)
+        let mark = element("format-spoiler")
+        XCTAssertEqual(mark.label, "Spoiler")
+        mark.tap()
+        try await eventually("hidden") { typed() == "||Oskar|| did it" }
+        XCTAssertTrue(element("format-close").isHittable, "the bar's cross in sight, beside the marks")
+        shot("spoiler-bar")
+        mark.tap()
+        try await eventually("hidden no more") { typed() == "Oskar did it" }
+        mark.tap()
+        try await eventually("hidden again") { typed() == "||Oskar|| did it" }
+        app.buttons["send"].tap()
+        try await got("the words in the formatting alone", "[Spoiler] did it", "<span data-mx-spoiler>Oskar</span> did it")
+        let sent = message("did it")
+        XCTAssertTrue(sent.waitForExistence(timeout: 30), "and here")
+        XCTAssertTrue(sent.label.contains("hidden text did it"), "covered here too: \(sent.label)")
+        XCTAssertFalse(sent.label.contains("Oskar"), "its words read out: \(sent.label)")
+        shot("spoiler-sent")
+
+        // Corrected with its marks, and hidden again.
+        press(sent, until: element("action-edit"), "what can be done with it")
+        element("action-edit").tap()
+        composerHolds("||Oskar|| did it", "its words with the marks")
+        composer.typeText(" after all")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("hidden text did it after all").waitForExistence(timeout: 30), "corrected, and hidden still")
+
+        // Whole lines: marks on lines of their own, which leave a list one.
+        composer.tap()
+        composer.typeText("cobalt\npotash")
+        selectAll(of: composer)
+        mark.tap()
+        try await eventually("both lines hidden") { typed() == "||\ncobalt\npotash\n||" }
+        // (With the marks among what is selected they are taken away as well.)
+        selectAll(of: composer)
+        mark.tap()
+        try await eventually("as they were") { typed() == "cobalt\npotash" }
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("potash").waitForExistence(timeout: 30), "sent as it was")
+
+        // The command, for all of a message.
+        composer.tap()
+        composer.typeText("/spoiler if a || b, it breaks")
+        app.buttons["send"].tap()
+        try await got("all of it hidden", "[Spoiler]", "<span data-mx-spoiler>if a || b, it breaks</span>")
     }
 
     /// Someone named in the message being written stands as a pill there too, as in the
@@ -448,7 +551,7 @@ final class ComposerTests: RoomTest {
         let heic = try XCTUnwrap(sidewaysHeic(), "a HEIC photo, made here")
 
         signIn(lab, me, "kai-secret-1")
-        openSettings()
+        openSettings("conversations")
         flip("send-smaller")
         XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
         closeAccount()
@@ -596,18 +699,26 @@ final class ComposerTests: RoomTest {
         // Made smaller: a new JPEG, which has nothing of the camera's notes.
         _ = try await send("exif.jpg", .jpeg)
         back()
-        openSettings()
+        openSettings("conversations")
         flip("send-smaller")
         XCTAssertFalse(isOn(toggle("send-smaller")), "pictures go as they are")
         closeAccount()
         tap(row, until: message("any samples?"), "Lena's message")
         for (name, type) in [("exif.jpg", UTType.jpeg), ("comment.gif", .gif), ("timed.mov", .quickTimeMovie)] {
             let (_, bytes) = try await send(name, type)
-            XCTAssertEqual(bytes, MediaMetadata.withoutMetadata(try MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
+            XCTAssertEqual(bytes, try MediaMetadataTests.clean(MediaSamples.data(name)), "\(name) as sent: as it was, but for its metadata")
         }
+        // One whose file is damaged goes in a new one; one that moves is not sent, and why is said.
+        _ = try await send("stray.jpg", .jpeg)
+        UIPasteboard.general.setData(try MediaSamples.data("cut.webp"), forPasteboardType: UTType.webP.identifier)
+        paste()
+        let toast = element("toast")
+        XCTAssertTrue(toast.waitForExistence(timeout: 30), "word that it is not sent")
+        XCTAssertTrue(toast.label.contains("can't be sent: the file is damaged"), toast.label)
+        XCTAssertFalse(element("picked").exists, "it does not lie ready")
         // A turned photo goes upright, as it is shown, without even its orientation note.
         let (info, bytes) = try await send("turned.jpg", .jpeg)
-        XCTAssertEqual(MediaMetadata.orientationOf(bytes), 1)
+        XCTAssertEqual(MediaMetadataTests.orientation(bytes), 1)
         XCTAssertFalse(MediaSamples.holds(bytes, "Exif\0\0"), "no EXIF left")
         XCTAssertEqual(info["w"] as? Int, 48)
         XCTAssertEqual(info["h"] as? Int, 64)

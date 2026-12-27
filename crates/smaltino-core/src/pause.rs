@@ -313,6 +313,18 @@ impl Pausing {
         self.stage() == Stage::Awake
     }
 
+    /// Whether the app is put away for good ([`App::put_away`]).
+    pub(crate) fn is_put_away(&self) -> bool {
+        self.stage() == Stage::PutAway
+    }
+
+    /// Returns once a pause is on or under way.
+    pub(crate) async fn begins(&self) {
+        let mut stage = self.stage.subscribe();
+        // (An error would say that there is no more of this app.)
+        let _ = stage.wait_for(|stage| *stage != Stage::Awake).await;
+    }
+
     /// Returns once no pause is on or under way: at once, most of the time. And once the app
     /// is put away ([`App::put_away`]): what waited then fails, with the stores closed.
     pub(crate) async fn over(&self) {
@@ -446,10 +458,23 @@ pub(crate) struct Pausing;
 
 #[cfg(target_family = "wasm")]
 // The same calls as elsewhere, so that the core is written once.
-#[allow(clippy::unused_async)]
+#[allow(clippy::unused_async, clippy::unused_self)]
 impl Pausing {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self)
+    }
+
+    pub(crate) fn is_awake(&self) -> bool {
+        true
+    }
+
+    pub(crate) fn is_put_away(&self) -> bool {
+        false
+    }
+
+    /// There are none.
+    pub(crate) async fn begins(&self) {
+        std::future::pending::<()>().await;
     }
 
     pub(crate) async fn over(&self) {}

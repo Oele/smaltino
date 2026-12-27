@@ -1,7 +1,7 @@
 import XCTest
 
 /// Several accounts on one device, as Android's AccountsTest has them: a second one added
-/// from the account's screen (and the way back without one), each with its own rooms, one
+/// from the account's page (and the way back without one), each with its own rooms, one
 /// on screen at a time and switched between, all of them still signed in (an account put
 /// aside hears what was sent to it meanwhile once it is shown again), the one shown last
 /// coming back at a new start, and one signed out while the other stays. Their homeservers
@@ -29,7 +29,7 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room")
 
         // The way to a further account, and back from it without one: Ada as she was.
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         shot("accounts-one")
@@ -48,7 +48,7 @@ final class AccountsTests: AppTest {
         shot("accounts-second")
 
         // Ada among the accounts on Bea's screen; switched to, her rooms are on screen.
-        openAccount()
+        openSettings("account")
         XCTAssertEqual(element("own-name-shown").label, "bea\(run)", "Bea's own account screen")
         let toAda = element("switch-account \(ada.userId)")
         reach(element("add-account"), "the accounts, whole")
@@ -83,12 +83,12 @@ final class AccountsTests: AppTest {
         // screen in her place, not the sign-in form.
         let before = try await deviceIds(of: ada)
         XCTAssertEqual(before.count, 2, "Ada's devices: the lab's and the app's")
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, once Ada has signed out")
         XCTAssertFalse(app.textFields["server"].exists, "the sign-in form, with Bea still signed in")
         try await eventually("Ada's device of the app, gone") { try await self.deviceIds(of: ada).count == 1 }
-        openAccount()
+        openSettings("account")
         XCTAssertFalse(element("switch-account \(ada.userId)").exists, "Ada, among the accounts after signing out")
         shot("accounts-one-left")
         closeAccount()
@@ -97,7 +97,7 @@ final class AccountsTests: AppTest {
         app.terminate()
         app.launch()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, after a new start")
-        openAccount()
+        openSettings("account")
         XCTAssertFalse(element("switch-account \(ada.userId)").exists, "Ada, after a new start")
         signOutHere()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form, with nobody signed in")
@@ -209,14 +209,14 @@ final class AccountsTests: AppTest {
         XCTAssertFalse(adaRow.exists, "Ada's room, with Bea on screen")
 
         // Off in the settings: neither homeserver wakes the device. On again: both.
-        openSettings()
+        openSettings("notifications")
         flip("notify")
         closeAccount()
         try await eventually("no pusher for either, switched off") {
             let (adas, beas) = (try await self.pushkeys(of: ada), try await self.pushkeys(of: bea))
             return adas.isEmpty && beas.isEmpty
         }
-        openSettings()
+        openSettings("notifications")
         flip("notify")
         closeAccount()
         try await eventually("the pushers of both, switched on again") {
@@ -227,7 +227,7 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(tagsAgain == (adaTag, beaTag), "the same tags, switched on again")
 
         // Bea signed out: her homeserver forgets the device, Ada's still wakes it.
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room, once Bea has signed out")
         try await eventually("no pusher for Bea after signing out") { try await self.pushkeys(of: bea).isEmpty }
@@ -297,7 +297,7 @@ final class AccountsTests: AppTest {
 
         // Ada signed out: Bea on screen in her place.
         switchAccount(to: ada.userId, until: adaRow)
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, once Ada has signed out")
         // Her account keeps none any more (another device of hers emptied the list), and she
@@ -471,11 +471,115 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(adaRow.waitForExistence(timeout: 30), "Ada's rooms, once touched")
     }
 
+    /// Read on another device while the app is out of sight: a homeserver says so with a push
+    /// of how much is still unread, which names no event. iOS wakes the app for it, and the
+    /// notification of what was read goes without the app being opened; that of the other
+    /// account stays. And the number on the icon is that of both accounts together, whichever
+    /// of them a push was for. With Apple in it, as above. (The test asks the gateway itself for
+    /// the push, as a homeserver does: Synapse sends such a push, Asaroton did not yet in
+    /// December 2026.)
+    func testWhatWasReadElsewhereGoesWhileTheAppIsOutOfSight() async throws {
+        guard let real = ProcessInfo.processInfo.environment["SMALTINO_APPLE"], !real.isEmpty else {
+            throw XCTSkip("with Apple in it only when asked for: SMALTINO_IOS_APPLE")
+        }
+        let lab = try Lab()
+        let run = Lab.run
+        let ada = try await lab.register("ada\(run)", "ada-secret-1", signedIn: true)
+        let bea = try await lab.register("bea\(run)", "bea-secret-1", signedIn: true)
+        let wim = try await lab.register("wim\(run)", "wim-secret-1", signedIn: true)
+        let (adas, beas) = ("Kiln \(run)", "Glaze \(run)")
+        let adaRoom = try await wim.createRoom(named: adas, invite: [ada.userId])
+        try await ada.join(adaRoom)
+        let beaRoom = try await wim.createRoom(named: beas, invite: [bea.userId])
+        try await bea.join(beaRoom)
+        let adaRow = app.buttons["room \(adas)"]
+
+        app.launchArguments += ["--push-gateway", real]
+        signIn(lab, "ada\(run)", "ada-secret-1")
+        XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room")
+        notifyFromTheNotice()
+        try await allowing("Apple's token at Ada's homeserver") {
+            try await self.pushkeys(of: ada).contains { $0.count >= 64 && $0.allSatisfy(\.isHexDigit) }
+        }
+        addAccount(lab, "bea\(run)", "bea-secret-1")
+        XCTAssertTrue(app.buttons["room \(beas)"].waitForExistence(timeout: 60), "Bea's room")
+        try await eventually("a tag for each at their homeserver") {
+            let (one, other) = (try await self.pushTag(of: ada), try await self.pushTag(of: bea))
+            return one != nil && other != nil && one != other
+        }
+        // Each says that it is not alone here, Ada's too, which was when she signed in: iOS is
+        // not to put one's number on the icon, and at nothing take the other's notifications.
+        try await eventually("both say there are several") {
+            for someone in [ada, bea] {
+                guard (try await someone.pushers().first?["data"] as? [String: Any])?["several"] as? Bool == true else { return false }
+            }
+            return true
+        }
+        switchAccount(to: ada.userId, until: adaRow)
+
+        // One message for each, out of sight: two on the icon.
+        try await leaveTheScreenForApple()
+        let said = try await wim.send("Cone six, for Ada.", to: adaRoom)
+        XCTAssertTrue(notified("Cone six, for Ada.", ada.userId).waitForExistence(timeout: 90), "the notification of Ada's message")
+        try await wim.send("Celadon, for Bea.", to: beaRoom)
+        XCTAssertTrue(notified("Celadon, for Bea.", bea.userId).waitForExistence(timeout: 90), "the notification of Bea's message")
+        try await eventually("two on the icon, one of each account", seconds: 20) { self.onIcon() == 2 }
+
+        // Ada reads hers on another device: it goes here, unopened, and Bea's stays.
+        let event = said.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let room = adaRoom.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(room)/receipt/m.read/\(event)", [:], token: ada.token)
+        try await sayUnread(0, for: ada, through: real)
+        try await eventually("Bea's one on the icon", seconds: 60) { self.onIcon() == 1 }
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertNotEqual(app.state, .runningForeground, "the app, still out of sight")
+        // (Not while its banner is still there, which would be taken hold of instead.)
+        let hers = notified("Celadon, for Bea.", bea.userId)
+        XCTAssertTrue(hers.waitForNonExistence(timeout: 30), "the banner gone by itself")
+        for _ in 0..<3 where !hers.exists {
+            pullDownNotifications()
+            _ = hers.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(hers.exists, "Bea's notification, which stays")
+        XCTAssertFalse(notified("Cone six, for Ada.", ada.userId).exists, "Ada's, read on another device")
+        shot("accounts-read-elsewhere")
+    }
+
     // MARK: - Helpers of this class
 
-    /// Adds an account from the account's screen, through the sign-in form.
+    /// The number on the app's icon, as iOS says it of the icon ("2 new items"); none is 0.
+    private func onIcon() -> Int? {
+        let icon = springboard.icons["Smaltino"].firstMatch
+        guard icon.exists else { return nil }
+        let said = icon.value as? String ?? ""
+        return Int(said.prefix(while: \.isNumber)) ?? 0
+    }
+
+    /// Pulls the notifications down from the top of the screen.
+    private func pullDownNotifications() {
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.005))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.7)))
+    }
+
+    /// Has the gateway tell the device how much is unread for `someone` and nothing more, as a
+    /// homeserver does once they have read something elsewhere.
+    private func sayUnread(_ count: Int, for someone: Someone, through gateway: String) async throws {
+        let devices = try await someone.pushers().map { pusher in
+            ["app_id": pusher["app_id"] ?? "", "pushkey": pusher["pushkey"] ?? "", "data": pusher["data"] ?? [:]]
+        }
+        // (The lab homeserver reaches the gateway at 127.0.0.2, this Mac at localhost: PushStatusTests.)
+        let reached = gateway.replacingOccurrences(of: "//127.0.0.2:", with: "//localhost:")
+        var request = URLRequest(url: URL(string: reached)!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["notification": ["counts": ["unread": count], "devices": devices]])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "the gateway")
+    }
+
+    /// Adds an account from the account's page, through the sign-in form.
     private func addAccount(_ lab: Lab, _ name: String, _ password: String) {
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         add.tap()
@@ -519,9 +623,9 @@ final class AccountsTests: AppTest {
         app.buttons.matching(NSPredicate(format: "identifier == 'reaction' AND label == %@", label)).firstMatch
     }
 
-    /// Puts the account `userId` on screen from the account's screen, and waits for `then`.
+    /// Puts the account `userId` on screen from the account's page, and waits for `then`.
     private func switchAccount(to userId: String, until then: XCUIElement) {
-        openAccount()
+        openSettings("account")
         let button = element("switch-account \(userId)")
         reach(button, "the way to \(userId)")
         tap(button, until: then, "switching to \(userId)")

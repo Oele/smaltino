@@ -155,10 +155,13 @@ export function useKeyboardKept() {
  */
 export const ONE_PANE = 44;
 
-/** Whether the window is narrow, the picker then standing under the box; as it changes. */
-export function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => windowAtMost(ONE_PANE));
-  useEffect(() => watchWindowWidth(() => setNarrow(windowAtMost(ONE_PANE))), []);
+/**
+ * Whether the window is narrow, one pane at a time (the picker then standing under the box), or at
+ * most `rem` wide; as it changes.
+ */
+export function useNarrow(rem = ONE_PANE): boolean {
+  const [narrow, setNarrow] = useState(() => windowAtMost(rem));
+  useEffect(() => watchWindowWidth(() => setNarrow(windowAtMost(rem))), [rem]);
   return narrow;
 }
 

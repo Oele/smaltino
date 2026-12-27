@@ -15,6 +15,8 @@
 // Changed for smaltino on 2026-12-04: the event the send queue puts into the event cache once
 // the server has taken it carries the transaction ID it was sent under, as the server's own
 // copy of it does for this device, so that a timeline never shows it beside its local echo.
+// On 2026-12-26: `redact_correction`, and what it needs in the queue; and what cannot be sent
+// because of a verified member's changed identity waits.
 // See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! A send queue facility to serializing queuing and sending of messages.
@@ -197,7 +199,7 @@ use crate::{
     client::WeakClient,
     config::RequestConfig,
     error::RetryKind,
-    room::{WeakRoom, edit::EditedContent},
+    room::{WeakRoom, edit::EditedContent, redact_correction::CORRECTION_OF},
 };
 
 mod progress;
@@ -703,6 +705,27 @@ impl RoomSendQueue {
         redacts: OwnedEventId,
         reason: Option<&str>,
     ) -> Result<SendHandle, RoomSendQueueError> {
+        self.queue_redaction(redacts, reason, None).await
+    }
+
+    /// (smaltino) As [`Self::redact`], for a correction (`m.replace`) of the
+    /// message `corrects`, which is redacted along with that message: the
+    /// redaction says so ([`crate::room::redact_correction::CORRECTION_OF`]).
+    pub async fn redact_correction(
+        &self,
+        redacts: OwnedEventId,
+        reason: Option<&str>,
+        corrects: OwnedEventId,
+    ) -> Result<SendHandle, RoomSendQueueError> {
+        self.queue_redaction(redacts, reason, Some(corrects)).await
+    }
+
+    async fn queue_redaction(
+        &self,
+        redacts: OwnedEventId,
+        reason: Option<&str>,
+        corrects: Option<OwnedEventId>,
+    ) -> Result<SendHandle, RoomSendQueueError> {
         let Some(room) = self.inner.room.get() else {
             return Err(RoomSendQueueError::RoomDisappeared);
         };
@@ -713,6 +736,7 @@ impl RoomSendQueue {
         let request = QueuedRequestKind::Redaction {
             redacts: redacts.clone(),
             reason: reason.map(str::to_owned),
+            corrects,
         };
 
         let created_at = MilliSecondsSinceUnixEpoch::now();
@@ -1010,7 +1034,7 @@ impl RoomSendQueue {
                             });
                         }
 
-                        SentRequestKey::Redaction { event_id, redacts, reason } => {
+                        SentRequestKey::Redaction { event_id, redacts, reason, corrects } => {
                             send_update(
                                 &global_update_sender,
                                 &update_sender,
@@ -1035,7 +1059,7 @@ impl RoomSendQueue {
                                         .is_some_and(|rules| rules.redaction.content_field_redacts)
                                 });
 
-                                let event = build_redaction_event(
+                                let mut event = build_redaction_event(
                                     &event_id,
                                     MilliSecondsSinceUnixEpoch::now().get(),
                                     room.client().user_id().expect("Client must be logged-in"),
@@ -1043,6 +1067,9 @@ impl RoomSendQueue {
                                     reason.as_deref(),
                                     content_field_redacts,
                                 );
+                                if let Some(corrects) = corrects {
+                                    event["content"][CORRECTION_OF] = corrects.to_string().into();
+                                }
 
                                 let timeline_event = match serde_json::value::to_raw_value(&event)
                                     .map(Raw::from_json)
@@ -1140,6 +1167,20 @@ impl RoomSendQueue {
                         // we'll get the actual underlying error.
                         crate::Error::ConcurrentRequestFailed => true,
 
+                        // (smaltino) Somebody the user had verified has another identity: that
+                        // is settled by the user, and this waits for it, in its place.
+                        #[cfg(feature = "e2e-encryption")]
+                        crate::Error::OlmError(ref error)
+                            if matches!(
+                                **error,
+                                OlmError::SessionRecipientCollectionError(
+                                    SessionRecipientCollectionError::VerifiedUserChangedIdentity(_)
+                                )
+                            ) =>
+                        {
+                            true
+                        }
+
                         // As of 2024-06-27, all other error types are
                         // considered unrecoverable.
                         _ => false,
@@ -1215,6 +1256,22 @@ impl RoomSendQueue {
         cancel_upload_rx: Option<oneshot::Receiver<()>>,
         progress: Option<SharedObservable<TransmissionProgress>>,
     ) -> Result<(Option<SentRequestKey>, Option<EncryptionInfo>), crate::Error> {
+        // (smaltino) What waited here, for a connection mostly, does not go to somebody whose
+        // identity changed in that time without this device having heard of it. (An event is
+        // refused as it is encrypted, a file before it is sent up.)
+        #[cfg(feature = "e2e-encryption")]
+        if !matches!(request.kind, QueuedRequestKind::Redaction { .. })
+            && room.latest_encryption_state().await?.is_encrypted()
+        {
+            let (now, then) = (MilliSecondsSinceUnixEpoch::now(), request.created_at);
+            if u64::from(now.get()).saturating_sub(then.get().into()) >= ASK_AGAIN_AFTER_MS {
+                room.ask_for_the_keys_of_verified_members().await?;
+            }
+            if matches!(request.kind, QueuedRequestKind::MediaUpload { .. }) {
+                room.refuse_for_changed_identities().await?;
+            }
+        }
+
         match request.kind {
             QueuedRequestKind::Event {
                 content,
@@ -1362,15 +1419,24 @@ impl RoomSendQueue {
                 }
             }
 
-            QueuedRequestKind::Redaction { redacts, reason } => {
-                let result = room
-                    .redact(&redacts, reason.as_deref(), Some(request.transaction_id.clone()))
-                    .await?;
+            QueuedRequestKind::Redaction { redacts, reason, corrects } => {
+                let txn_id = request.transaction_id.clone();
+                let result = match corrects.clone() {
+                    Some(corrects) => {
+                        room.redact_correction(&redacts, reason.as_deref(), txn_id, corrects).await?
+                    }
+                    None => room.redact(&redacts, reason.as_deref(), Some(txn_id)).await?,
+                };
 
                 trace!(txn_id = %request.transaction_id, event_id = %result.event_id, "redaction successfully sent");
 
                 Ok((
-                    Some(SentRequestKey::Redaction { event_id: result.event_id, redacts, reason }),
+                    Some(SentRequestKey::Redaction {
+                        event_id: result.event_id,
+                        redacts,
+                        reason,
+                        corrects,
+                    }),
                     None,
                 ))
             }
@@ -1489,6 +1555,11 @@ impl From<&crate::Error> for QueueWedgeError {
         }
     }
 }
+
+/// (smaltino) After how long in the queue, in milliseconds, the keys of the members whom the user
+/// has verified are asked for again before something is sent to them.
+#[cfg(feature = "e2e-encryption")]
+const ASK_AGAIN_AFTER_MS: u64 = 30_000;
 
 struct RoomSendQueueInner {
     /// The room which this send queue relates to.
@@ -2326,7 +2397,7 @@ impl QueueStorage {
                         return None;
                     }
 
-                    QueuedRequestKind::Redaction { redacts, reason } => {
+                    QueuedRequestKind::Redaction { redacts, reason, corrects: _ } => {
                         LocalEchoContent::Redaction {
                             redacts,
                             reason,

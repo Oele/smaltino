@@ -4,7 +4,7 @@ import SwiftUI
 // Parental control: on this device and account, a code of five digits and the rooms and
 // people that are allowed. While it holds the core shows and announces only those and
 // refuses what would reach anyone else (parental.rs); here the ways to what it refuses are
-// left out, and the account's screen asks for the code. As on Android (ui/Account.kt:
+// left out, and the settings ask for the code. As on Android (ui/Account.kt:
 // `ParentalSettings`, `CodeWizard`, `AllowedDialog`, `ParentalCodeDialog`), with its words.
 
 /// Parental control as it stands for the account that is signed in, for whatever draws a
@@ -61,7 +61,7 @@ extension View {
     }
 }
 
-/// What stands before the account's screen while parental control holds: its code is asked
+/// What stands before the settings while parental control holds: its code is asked
 /// for, and with the right one the screen is open until it is left, which locks it again.
 struct ParentalGate<Content: View>: View {
     let session: Session
@@ -140,24 +140,22 @@ struct ParentalSettings: View {
             if let problem {
                 ErrorText(problem, id: "parental-settings-problem")
             }
-        } header: {
-            // (The sheets on what is always there, and on that alone: a section hands them
-            // to each of its rows, and two rows that show the same sheet close the
-            // account's screen.)
-            SettingsHeader(t("Parental control"), id: "parental")
+        } footer: {
+            // What it does: said as what would happen while it is off, as what happens while it is on.
+            Text(parental.enabled
+                ? t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code.")
+                : t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
+                .formNote()
+                .accessibilityIdentifier("parental-means")
+                // (The sheets on what is always there, and on that alone: a section hands them
+                // to each of its rows, and two rows that show the same sheet close the
+                // settings.)
                 .sheet(isPresented: $settingCode) {
                     ParentalCodeWizard(session: session) { settingCode = false }
                 }
                 .sheet(isPresented: $choosing) {
                     ParentalAllowed(session: session, parental: parental) { choosing = false }
                 }
-        } footer: {
-            // What it does: said as what would happen while it is off, as what happens while it is on.
-            Text(parental.enabled
-                ? t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.")
-                : t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
-                .formNote()
-                .accessibilityIdentifier("parental-means")
         }
     }
 
@@ -199,7 +197,7 @@ private struct ParentalCodeWizard: View {
     private var title: String {
         switch step {
         case 1: t("Choose a code")
-        case 2: t("Type the code again")
+        case 2: t("Confirm code")
         default: t("The code is set")
         }
     }

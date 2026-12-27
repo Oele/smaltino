@@ -30,10 +30,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -100,10 +98,13 @@ fun AttachPanel(
 ) {
     val part = Built.photos.rememberPart(canAttach)
     val photos = canAttach && part.fills
-    val sheet = rememberModalBottomSheetState()
+    // (On a low window all of it at once, with the strip: there is no room for the grid.)
+    val low = lowWindow()
+    val sheet = rememberSheetState()
     // With photos the panel reaches to the top of the screen: it opens half way, the strip
-    // and the buttons in sight, and drawn up the strip is a grid.
-    val grid = photos && sheet.targetValue == SheetValue.Expanded
+    // and the buttons in sight, and drawn up the strip is a grid, as it is at once on a wide window.
+    val high = photos && !low
+    val grid = high && sheet.targetValue == SheetValue.Expanded
     // Allowed while it was open, it was as high as it needed: back to half way.
     LaunchedEffect(photos) {
         if (photos && sheet.currentValue == SheetValue.Expanded && sheet.hasPartiallyExpandedState) {
@@ -120,7 +121,7 @@ fun AttachPanel(
         modifier = Modifier.semantics { paneTitle = t("Attach") }.testTag("attach-panel"),
     ) {
         Column(
-            (if (photos) Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState()))
+            (if (high) Modifier.fillMaxHeight() else Modifier.verticalScroll(rememberScrollState()))
                 .fillMaxWidth()
                 .padding(bottom = Space.l),
         ) {
@@ -170,13 +171,14 @@ fun AttachPanel(
                 Spacer(Modifier.height(Space.l))
             }
             RoundButtons(canAttach, formatting, onDismiss, onGallery, onCamera, onVideo, onFile, onPoll, onLocation, onFormatting)
-            if (photos && !grid) Spacer(Modifier.weight(1f))
+            if (high && !grid) Spacer(Modifier.weight(1f))
         }
     }
 }
 
 /**
- * The round buttons, four to a row, in the order of the spec; only Formatting when editing. At
+ * The round buttons, four to a row, in the order of the spec; only Formatting when editing. In
+ * one row where the panel is wide enough (a tablet, a device held sideways). At
  * an accessibility size of text (LargeText.kt) as many to a row as fit with their names whole,
  * and at least two, each then at most half of it: a quarter of the width broke their names
  * ("Formatt", "ing", "Galler", "y" at 2.0). As the web's panel has it.
@@ -231,7 +233,11 @@ internal fun ColumnScope.RoundButtons(
         }
     }
     if (!largeText) {
-        rows(PER_ROW)
+        // (All in one row where the panel is as wide as a sheet gets.)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val oneRow = all.size > PER_ROW && maxWidth >= ROUND_WIDE * all.size
+            Column { rows(if (oneRow) all.size else PER_ROW) }
+        }
         return
     }
     // At an accessibility size: as many to a row as the widest of their names, with the room
@@ -250,6 +256,9 @@ internal fun ColumnScope.RoundButtons(
 }
 
 private const val PER_ROW = 4
+
+/** What a round button with its name takes at least, where all of them stand in one row. */
+private val ROUND_WIDE = 88.dp
 
 /**
  * One round button: its drawing on a tonal circle, its name under it, the two one thing to
@@ -300,12 +309,43 @@ internal fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, mo
 }
 
 /**
- * A tile in the strip or the grid that is not a photo: the camera, the way to allow the
- * photos, the way to choose more. Its drawing alone with [label] as its name, or with
- * [words] its drawing over its label.
+ * Where there are no photos to show: the [camera]'s tile, and beside it what [label] says of
+ * them (none yet while Android asks). The camera's stays square; the other grows with its text.
  */
 @Composable
-internal fun PanelTile(drawing: Drawing, label: String, modifier: Modifier, words: Boolean = false, onClick: () -> Unit) {
+internal fun PhotoPromptRow(camera: @Composable (Modifier) -> Unit, label: String?, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        camera(Modifier.size(PANEL_TILE))
+        if (label != null) {
+            PanelTile(
+                Drawing.Gallery,
+                label,
+                Modifier.weight(1f).heightIn(min = PANEL_TILE).testTag(tag),
+                words = true,
+                maxLines = lines(3),
+                onClick = onClick,
+            )
+        }
+    }
+}
+
+/**
+ * A tile in the strip or the grid that is not a photo: the camera, the way to allow the
+ * photos, the way to choose more. Its drawing alone with [label] as its name, or with
+ * [words] its drawing over its label, on [maxLines] at most.
+ */
+@Composable
+internal fun PanelTile(
+    drawing: Drawing,
+    label: String,
+    modifier: Modifier,
+    words: Boolean = false,
+    maxLines: Int = 3,
+    onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier
@@ -319,7 +359,7 @@ internal fun PanelTile(drawing: Drawing, label: String, modifier: Modifier, word
     ) {
         Icon(drawing.image, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
         if (words) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurface, textAlign = TextAlign.Center, maxLines = 3)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurface, textAlign = TextAlign.Center, maxLines = maxLines)
         }
     }
 }

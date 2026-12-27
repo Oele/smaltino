@@ -131,7 +131,7 @@ fun ChooseRooms(
                         ListRow(
                             name,
                             Modifier.outset().testTag("choose-room"),
-                            leading = Leading.Picture(client, room.id, room.avatarUrl, name),
+                            leading = Leading.Picture(client, room.pictureId, room.avatarUrl, name),
                             trailing = Trailing.Check(room.id in chosen) { on -> chosen = if (on) chosen + room.id else chosen - room.id },
                             density = RowDensity.Compact,
                         )
@@ -175,9 +175,17 @@ fun notSentWords(why: NotSent?): String = when (why) {
     NotSent.NO_CONNECTION -> t("Not sent: no connection to the server.")
     NotSent.ROOM_GONE -> t("Not sent: the conversation is gone or was replaced.")
     NotSent.SUSPENDED -> t("Not sent: your account is suspended.")
+    NotSent.IDENTITY_CHANGED ->
+        t("Not sent: someone's identity there has changed since you verified them. Open the conversation to settle that.")
     NotSent.UNREADABLE -> t("What was shared could not be read.")
+    NotSent.NOT_FETCHED -> t("Not sent: the file could not be fetched.")
+    NotSent.TOO_LARGE_HERE -> t("Not sent: too large to forward from this device.")
     NotSent.OTHER, null -> t("Could not be sent.")
 }
+
+/** The same of how it went in one: why a picture is not to be sent is said in the core's words ([PictureNotSent]). */
+private fun notSentWords(outcome: SentTo): String =
+    outcome.detail?.takeIf { outcome.why == NotSent.UNREADABLE } ?: notSentWords(outcome.why)
 
 /**
  * What a message not sent says under it of why, in the same words as on the web and iOS: by
@@ -190,7 +198,14 @@ fun unsentWords(why: NotSent): String = when (why) {
     NotSent.TOO_MANY -> t("Too many at once. Try again in a moment.")
     NotSent.NO_CONNECTION -> t("No connection to the server.")
     NotSent.SUSPENDED -> t("Your account is suspended: you can read, but not send.")
-    NotSent.UNREADABLE, NotSent.OTHER -> t("Something went wrong while sending.")
+    NotSent.IDENTITY_CHANGED -> t("Someone's identity has changed since you verified them.")
+    NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> t("Something went wrong while sending.")
+}
+
+/** Whether [unsentWords] say no more of a failure than that there was one. */
+fun unexplained(why: NotSent): Boolean = when (why) {
+    NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> true
+    else -> false
 }
 
 /**
@@ -200,7 +215,7 @@ fun unsentWords(why: NotSent): String = when (why) {
  */
 fun unsentDetail(failure: SendState.Failed): String? =
     failure.serverSaid?.let { t("The server said: {words}", "words" to it) }
-        ?: failure.message.takeIf { it.isNotBlank() && (failure.why == NotSent.OTHER || failure.why == NotSent.UNREADABLE) }
+        ?: failure.message.takeIf { it.isNotBlank() && unexplained(failure.why) }
 
 /** What the dialog that says how it went is headed with. */
 private fun headed(sending: SendingTo): String {
@@ -230,7 +245,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
             LazyColumn(Modifier.semantics { contentDescription = title }) {
                 items(sending.rooms, key = { it.id }) { room ->
                     val name = nameOf(room)
-                    val picture = Leading.Picture(client, room.id, room.avatarUrl, name)
+                    val picture = Leading.Picture(client, room.pictureId, room.avatarUrl, name)
                     val outcome = sending.outcomes[room.id]
                     val progress = sending.sentFiles[room.id]?.let { sent ->
                         t("{sent} of {total} files sent", "sent" to sent, "total" to sending.files)
@@ -239,7 +254,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                         ListRow(
                             name,
                             Modifier.outset().testTag("sent-to-room"),
-                            supporting = listOfNotNull(progress, notSentWords(outcome.why)).joinToString("\n"),
+                            supporting = listOfNotNull(progress, notSentWords(outcome)).joinToString("\n"),
                             wrap = true,
                             leading = picture,
                             trailing = Trailing.Control {
@@ -321,17 +336,17 @@ private class ShareBatch(
     // one read is kept: not every video for as long as how it went is on screen.
     private val reading = Mutex()
     private var ready: Pair<Int, Outgoing>? = null
-    private val unreadable = mutableSetOf<Int>()
+    private val unreadable = mutableMapOf<Int, IOException>()
     private suspend fun prepared(index: Int, retry: Boolean): Outgoing = reading.withLock {
         ready?.takeIf { it.first == index }?.let { return@withLock it.second }
         // (One that could not be read is tried again by "Try again" alone, not for the next
         // conversation that comes to it: they all say the same.)
-        if (!retry && index in unreadable) throw IOException("could not read shared file")
+        if (!retry) unreadable[index]?.let { throw it }
         val text = if (index == 0) what.text else null
         val file = try {
             what.files.getOrNull(index)?.let { readShared(context, it) }
         } catch (e: IOException) {
-            unreadable.add(index)
+            unreadable[index] = e
             throw e
         }
         unreadable.remove(index)
@@ -353,7 +368,7 @@ private class ShareBatch(
                 if (waiting.isNotEmpty()) client.sendAgain(id, waiting)
                 else client.sendToRooms(listOf(id), prepared(index, retry), quiet).single()
             } catch (e: IOException) {
-                return SentTo(id, false, NotSent.UNREADABLE, e.message, emptyList())
+                return SentTo(id, false, NotSent.UNREADABLE, (e as? PictureNotSent)?.message, emptyList())
             } catch (e: ClientException) {
                 return SentTo(id, false, NotSent.OTHER, e.message, waiting)
             }

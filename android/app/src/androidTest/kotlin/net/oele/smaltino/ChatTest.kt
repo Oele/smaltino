@@ -101,6 +101,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 
 /** Rooms and messages: what two people do with each other. */
 @RunWith(AndroidJUnit4::class)
@@ -144,7 +145,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         runBlocking { bens.sendText("lunch at one?") }
         waitFor("ben's message", hasText("lunch at one?")) { "ben's own view: ${seen.get().filterIsInstance<TimelineItem.Event>().map { it.body to it.sendState }}" }
 
@@ -397,8 +398,6 @@ class ChatTest : AppTest() {
         assertTrue("no conversation open", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
 
         // One's own picture and name over the list lead to the account.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
         signOutHere()
         waitFor("the sign-in form", hasText(t("Sign in")))
         assertTrue(account.stage.value is Stage.SignedOut)
@@ -480,7 +479,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { jons.sendText("the kiln is lit") }
         // What it takes to write, put by Jon over the plain API as another client would.
         val token = JSONObject(jon.session()).getString("access_token")
@@ -728,7 +727,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun shared() = seen.get().filterIsInstance<TimelineItem.Event>().filter { (it.body as? EventBody.Media)?.filename == "plans.txt" }
         instrumentation.targetContext.startActivity(
             Intent()
@@ -887,7 +886,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atDee() = seen.get().filterIsInstance<TimelineItem.Event>()
         fun said(event: TimelineItem.Event) = (event.body as? EventBody.Text)?.text
         runBlocking { dees.sendText("lunch at one?") }
@@ -1345,7 +1344,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { for (n in 1..60) fays.sendText("line $n of the day") }
         waitFor("the last line", hasText("line 60 of the day"))
         // A slow pull down, towards what was said before, by a quarter of the screen.
@@ -1565,12 +1564,11 @@ class ChatTest : AppTest() {
             // Maps switched on for encrypted rooms: there is the map.
             app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
             waitFor("the list, with what it is", hasText("[${t("Location")}]", substring = true))
-            app.onNode(hasContentDescription(t("Account"))).performClick()
-            accountTab("settings")
+            openSettings(SettingsPage.PRIVACY)
             waitFor("the switch", hasTestTag("maps-on"))
             app.onNodeWithTag("maps-on").performScrollTo().performClick()
             waitFor("the switch, turned", hasTestTag("maps-off"))
-            app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+            leaveSettings()
             app.onNodeWithText("Kiln").performClick()
             waitFor("the map of the kiln", hasContentDescription(t("Map of {place}", "place" to "The kiln")))
             shot("place")
@@ -1606,7 +1604,7 @@ class ChatTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             fun shared() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.LiveLocation }
             waitFor("the room", hasText("Walk"))
             app.onNodeWithText("Walk").performClick()
@@ -1682,7 +1680,7 @@ class ChatTest : AppTest() {
                         override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                     },
                 )
-            }
+            }.kept()
             fun sent(text: String) = seen.get().filterIsInstance<TimelineItem.Event>()
                 .find { (it.body as? EventBody.Text)?.text == text && it.eventId != null }
             runBlocking { timeline.sendText("first coat thin") }
@@ -1864,7 +1862,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = Unit
                 },
             )
-        }
+        }.kept()
         runBlocking { for (n in 1..5) timeline.sendText("entry $n") }
         waitFor("the room", hasText("Dates"))
         app.onNodeWithText("Dates").performClick()
@@ -1906,7 +1904,7 @@ class ChatTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         waitFor("the room", hasText("Marks"))
         app.onNodeWithText("Marks").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -1917,34 +1915,52 @@ class ChatTest : AppTest() {
         fun typed() = app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         app.onNodeWithTag("composer").performTextReplacement("glaze the kiln")
         app.onNodeWithTag("composer").performTextInputSelection(TextRange(10, 14))
-        app.onNodeWithTag("format-bold").performClick()
+        app.onNodeWithTag("format-bold").performScrollTo().performClick()
         waitUntil("bold") { typed() == "glaze the **kiln**" }
+        app.onNodeWithTag("format-close").assertIsDisplayed()
         shot("formatting")
         // Chosen again: away again, the word still selected.
-        app.onNodeWithTag("format-bold").performClick()
+        app.onNodeWithTag("format-bold").performScrollTo().performClick()
         waitUntil("bold no more") { typed() == "glaze the kiln" }
         assertEquals(TextRange(10, 14), app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
 
         app.onNodeWithTag("composer").performTextReplacement("cobalt\npotash")
         app.onNodeWithTag("composer").performTextInputSelection(TextRange(0, "cobalt\npotash".length))
-        app.onNodeWithTag("format-bullets").performClick()
+        app.onNodeWithTag("format-bullets").performScrollTo().performClick()
         waitUntil("a list") { typed() == "- cobalt\n- potash" }
         app.onNodeWithTag("composer").performTextReplacement("the shop")
         app.onNodeWithTag("composer").performTextInputSelection(TextRange(4, 8))
-        app.onNodeWithTag("format-link").performClick()
+        app.onNodeWithTag("format-link").performScrollTo().performClick()
         waitUntil("a link") { typed() == "the [shop](https://)" }
 
         // Sent formatted.
         app.onNodeWithTag("composer").performTextReplacement("glaze the kiln")
         app.onNodeWithTag("composer").performTextInputSelection(TextRange(10, 14))
-        app.onNodeWithTag("format-bold").performClick()
+        app.onNodeWithTag("format-bold").performScrollTo().performClick()
         waitUntil("bold again") { typed() == "glaze the **kiln**" }
         send()
         waitUntil("sent formatted") {
             seen.get().filterIsInstance<TimelineItem.Event>().any { (it.body as? EventBody.Text)?.html?.contains("<strong>kiln</strong>") == true }
         }
+        // Underlined: not in the plain text; to correct it, there again with its marks.
+        app.onNodeWithTag("composer").performTextReplacement("fire it slowly")
+        app.onNodeWithTag("composer").performTextInputSelection(TextRange(8, 14))
+        app.onNodeWithTag("format-underline").performScrollTo().performClick()
+        waitUntil("underlined") { typed() == "fire it <u>slowly</u>" }
+        send()
+        waitUntil("sent underlined, in words without marks") {
+            seen.get().filterIsInstance<TimelineItem.Event>().any { one ->
+                (one.body as? EventBody.Text)?.let { it.text == "fire it slowly" && it.html == "fire it <u>slowly</u>" } == true
+            }
+        }
+        waitFor("it here", hasText("fire it slowly", substring = true))
+        shot("underlined")
         app.onNodeWithTag("format-close").performClick()
         waitUntil("the bar gone") { app.onAllNodes(hasTestTag("format-bar")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasText("fire it slowly", substring = true) and !hasTestTag("composer")).performTouchInput { longClick() }
+        waitFor("what can be done with it", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
+        waitUntil("its words with the marks") { typed() == "fire it <u>slowly</u>" }
         watching.hashCode()
     }
 
@@ -1970,6 +1986,7 @@ class ChatTest : AppTest() {
 
         // Ben is online, in his details.
         val line = hasText(t("{who} created the room", "who" to "ben$run"))
+        revealRoomChange(line)
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
         waitFor("ben online", hasTestTag("person-presence") and hasText(t("Online")))
@@ -1979,8 +1996,7 @@ class ChatTest : AppTest() {
 
         // Ann keeps both to herself.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         waitFor("the switches", hasTestTag("online-status-off"))
         app.onNodeWithTag("read-receipts-off").performScrollTo().performClick()
         waitFor("read receipts off", hasTestTag("read-receipts-on"))
@@ -2019,6 +2035,7 @@ class ChatTest : AppTest() {
         // Ben's status, in his details.
         runBlocking { ben.setStatus(Status("📅", "In a meeting")) }
         val line = hasText(t("{who} created the room", "who" to "ben$run"))
+        revealRoomChange(line)
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
         waitFor("ben's status", hasTestTag("person-status") and hasText("📅 In a meeting"))
@@ -2027,14 +2044,16 @@ class ChatTest : AppTest() {
 
         // Ann's own, from the suggestions.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("her status", hasTestTag("set-status"))
         app.onNodeWithTag("set-status").performScrollTo().performClick()
         waitFor("the suggestions", hasText("🌴 ${t("On holiday")}"))
         shot("status")
         app.onNodeWithText("🌴 ${t("On holiday")}").performClick()
         app.onNodeWithTag("save-status").performClick()
+        // (The suggestions say the same words. And Ben is not to ask before the server has it:
+        // that there is none is not asked about again for ten minutes, unless sync says more.)
+        waitUntil("it at the server") { app.onAllNodes(hasTestTag("save-status")).fetchSemanticsNodes().isEmpty() }
         waitFor("it set", hasText("🌴 ${t("On holiday")}"))
         waitUntil("ann's status at ben") { runBlocking { ben.statusOf(ann) } == Status("🌴", t("On holiday")) }
         app.onNodeWithTag("clear-status").performScrollTo().performClick()
@@ -2063,7 +2082,7 @@ class ChatTest : AppTest() {
             object : JoinRequestsListener {
                 override fun onUpdate(requests: List<JoinRequest>) = askedOfBen.set(requests)
             },
-        )
+        ).kept()
 
         app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-join"))

@@ -62,9 +62,9 @@ use vermiculatum::{
 };
 
 use crate::{
-    Subscription,
+    Subscription, clock,
     ring_again::goes_on_from,
-    rings::{self, now_ms},
+    rings,
     rooms::{in_call_as_read, sticky_memberships},
 };
 
@@ -101,6 +101,10 @@ const JOIN_SLACK_MS: u64 = 10_000;
 /// membership taken back stands in the room's state before its event is among the room's
 /// events, and the timeline is stirred again when it is.
 const SETTLE: Duration = Duration::from_millis(250);
+
+/// The longest wait at once for a membership to run out. How long one holds is for its
+/// sender to say, and a browser's timer of more than 24 days goes off at once.
+const LONGEST_WAIT: Duration = Duration::from_hours(24);
 
 /// Where a call that the memberships say is on is not on by the room's word: how soon it
 /// is looked at again, while its last membership is this recent (a leave can come just
@@ -246,6 +250,7 @@ impl CallChanges {
 /// Looks again at how the room's calls stand whenever a membership of its call comes, goes
 /// or runs out, or the timeline got something new; tells the timeline when that changed.
 async fn watch(room: Room, shared: Arc<Shared>) {
+    let clock = clock::of(&room.client());
     let mut info = room.subscribe_info();
     let mut sticky = room.sticky_events().subscribe();
     let mut hearing_sticky = true;
@@ -253,7 +258,8 @@ async fn watch(room: Room, shared: Arc<Shared>) {
     // (Looked at once to begin with: for when something changes by itself.)
     let mut first = true;
     loop {
-        let wait = next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+        let wait =
+            next.map(|at| Duration::from_millis(at.saturating_sub(clock.now())).min(LONGEST_WAIT));
         if !std::mem::take(&mut first) {
             tokio::select! {
                 Some(_) = info.next() => {}
@@ -302,10 +308,11 @@ async fn watch(room: Room, shared: Arc<Shared>) {
 }
 
 /// How the calls of the room stand that its events in memory tell of, and when to look
-/// again (milliseconds since 1970) where something will change by itself. `None` where the
-/// room cannot be read (the stores are closed for a pause).
+/// again (milliseconds since 1970, by the homeserver's clock, which all of this goes by)
+/// where something will change by itself. `None` where the room cannot be read (the stores are
+/// closed for a pause).
 async fn look(room: &Room) -> Option<(Standings, Option<u64>)> {
-    let now = now_ms();
+    let now = clock::of(&room.client()).now();
     let on_now = !in_call_as_read(room).await?.is_empty();
     // (The SDK keeps what the server said it offers. Where that cannot be told, sticky events
     // are taken to be kept, as they were before this was asked.)

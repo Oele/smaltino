@@ -1,0 +1,4 @@
+en = "With several accounts, reading everything in one no longer clears the other's notifications."
+nl = "Met meer accounts verdwijnen de meldingen van het ene niet meer als je in het andere alles hebt gelezen."
+es = "Con varias cuentas, leer todo en una ya no quita las notificaciones de la otra."
+platforms = ["ios"]

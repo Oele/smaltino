@@ -214,7 +214,7 @@ func callProblemWords(_ problem: CallProblem) -> String {
     case .camera(let why): t("The camera could not be used: {problem}", ["problem": why ?? t("iOS has not allowed it.")])
     case .screen(let why): t("The screen could not be shown: {problem}", ["problem": why])
     case let .declined(userId, name): t("{name} declined the call.", ["name": name ?? localpart(userId)])
-    case .ended(let words): words
+    case .ended(let words), .notBegun(let words): words
     }
 }
 
@@ -242,6 +242,18 @@ func callOnlyWaiting(_ state: CallState, _ others: [CallMember]) -> String? {
     return callWaiting(state)
 }
 
+/// That whoever is `unheard` hears and sees nothing of us, and why: the first by name, the others
+/// counted (as on Android and the web).
+func callUnheard(_ unheard: [Person]) -> String {
+    let name = unheard.first.map { $0.displayName ?? localpart($0.userId) } ?? ""
+    return switch unheard.count {
+    case 0: ""
+    case 1: t("{name} can't hear or see you: their identity changed.", ["name": name])
+    case 2: t("{name} and 1 other can't hear or see you: their identity changed.", ["name": name])
+    default: t("{name} and {n} others can't hear or see you: their identity changed.", ["name": name, "n": unheard.count - 1])
+    }
+}
+
 /// What a member goes by: as the room has them in its call (`people`), or, waited for, as the
 /// call has them.
 func callMemberName(_ state: CallState, _ people: [Person], _ userId: String) -> String {
@@ -252,6 +264,7 @@ func callMemberName(_ state: CallState, _ people: [Person], _ userId: String) ->
 /// for their names.
 func callStanding(_ state: CallState, people: [Person], ownId: String) -> String {
     if state.over {
+        if case .notBegun(let words) = state.problem { return words }
         return state.problem.map { t("The call ended: {problem}", ["problem": callProblemWords($0)]) } ?? t("You left the call.")
     }
     switch state.status {

@@ -82,6 +82,8 @@ final class OutsideLinkTests: RoomTest {
         try await eventually("their name, as their server has it") { self.element("linked-person-name").label == maxName }
         XCTAssertEqual(element("linked-person-id").label, max.userId, "and their address")
         XCTAssertFalse(element("linked-person-nobody").exists, "someone their server knows")
+        XCTAssertTrue(element("person-share").waitForExistence(timeout: 10))
+        XCTAssertEqual(element("person-copy-link").label, "Copy link")
         shot("outside-link-person")
         let write = app.buttons["linked-person-message"]
         try await eventually("the way to write to them") { write.exists && write.isEnabled }
@@ -97,6 +99,8 @@ final class OutsideLinkTests: RoomTest {
         open("matrix:u/nobody-\(run):\(server)")
         XCTAssertTrue(element("linked-person-nobody").waitForExistence(timeout: 60), "nobody by that address")
         XCTAssertFalse(app.buttons["linked-person-message"].exists, "no way to write to nobody")
+        XCTAssertFalse(element("person-share").exists)
+        XCTAssertFalse(element("person-copy-link").exists)
         shot("outside-link-nobody")
         app.buttons["linked-person-close"].tap()
         XCTAssertTrue(person.waitForNonExistence(timeout: 30), "closed")

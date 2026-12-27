@@ -396,7 +396,7 @@ final class FieldsLookTests: RoomTest {
         for look in Self.looks {
             app.launchArguments = base + ["-brightness", look] + lockArguments
             signIn(lab, name, "lia-secret-1", device: look == Self.looks.first ? .first : .later)
-            openSettings()
+            openSettings("security")
             let lock = toggle("app-lock")
             clearOfTheFoot(lock)
             lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -480,8 +480,8 @@ final class FieldsLookTests: RoomTest {
             app.buttons["cancel"].tap()
             XCTAssertTrue(inSpace.waitForNonExistence(timeout: 10), "\(look): the form, gone")
 
-            // The settings: what is heard of, each a row of choices.
-            openSettings()
+            // The settings' notifications: what is heard of, each a row of choices.
+            openSettings("notifications")
             let heardAll = app.buttons["hearing-one-to-one-all"]
             let heardMentions = app.buttons["hearing-one-to-one-mentions"]
             reach(app.buttons["hearing-groups-mentions"], "\(look): what is heard of")
@@ -506,15 +506,18 @@ final class FieldsLookTests: RoomTest {
             keyword.tap()
             XCTAssertTrue(keyword.waitForNonExistence(timeout: 30), "\(look): the keyword, taken out")
             // When pictures show, the language, and how the app looks.
+            openSettings("conversations")
             reach(app.segmentedControls["show-media"], "\(look): when pictures show")
             clear()
             shot("step8b-pictures-\(look)")
+            openSettings("language")
             let device = app.buttons["language-device"]
             reach(app.buttons["language-nl"], "\(look): the languages")
             clear()
             shot("step8b-language-\(look)")
             chip(device, look, chosen: true, "\(look): the device's language")
             chip(app.buttons["language-nl"], look, chosen: false, "\(look): Dutch")
+            openSettings("appearance")
             reach(app.segmentedControls["text-size"], "\(look): how the app looks")
             clear()
             shot("step8b-appearance-\(look)")
@@ -798,21 +801,17 @@ final class FieldsLookTests: RoomTest {
               "\(what): its words 16 in, not \(words.map { $0 - frame.minX } ?? -1)", file: file, line: line)
     }
 
-    /// The attachment panel may ask for Photos while Location asks where the device is.
-    /// Answer whichever SpringBoard is showing, including a prompt that appears after the map.
+    /// Location asks where the device is: answered whenever SpringBoard shows it, also after the
+    /// map came.
     private func openMap(in look: String) async throws {
         let location = element("attach-location")
         let map = element("map")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        var permissions = [springboard.buttons["Allow While Using App"]]
-        #if targetEnvironment(simulator)
-        // Restore the simulator's normal full Photos access for the tests that follow.
-        permissions.append(springboard.buttons.matching(identifier: "kTCCServicePhotos-allow-button").element(boundBy: 0))
-        #endif
+        let allow = springboard.buttons["Allow While Using App"]
 
         func answerPermission() -> Bool {
-            guard let button = permissions.first(where: { $0.exists && $0.isHittable }) else { return false }
-            button.tap()
+            guard allow.exists, allow.isHittable else { return false }
+            allow.tap()
             return true
         }
 

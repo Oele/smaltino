@@ -21,6 +21,7 @@ import java.io.File
 import java.net.URLEncoder
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -44,7 +45,7 @@ class RoomBarTest : AppTest() {
     private val dp get() = instrumentation.targetContext.resources.displayMetrics.density
 
     @After
-    fun usualFontScale() = fontScale(1f)
+    fun textAsItWas() = usualFontScale()
 
     private fun at(matcher: SemanticsMatcher): Rect =
         app.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().first().boundsInWindow
@@ -52,6 +53,17 @@ class RoomBarTest : AppTest() {
     /** Whether something is there: in the tree as a screen reader has it, or (`unmerged`) each part by itself. */
     private fun shown(matcher: SemanticsMatcher, unmerged: Boolean = false): Boolean =
         app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().isNotEmpty()
+
+    /**
+     * The app started again shows the conversation, or the list, and the conversation is opened
+     * from there. (Not by its name in its own bar, which may be there a moment before the box
+     * for a message is: that opens its info.)
+     */
+    private fun openAgain(name: SemanticsMatcher) {
+        val row = name and hasClickAction() and !hasTestTag("room-title")
+        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(row) }
+        if (!shown(hasTestTag("composer"))) app.onAllNodes(row).onFirst().performClick()
+    }
 
     private fun path(part: String): String = URLEncoder.encode(part, "UTF-8").replace("+", "%20")
 
@@ -110,8 +122,7 @@ class RoomBarTest : AppTest() {
         waitFor("the video button", hasTestTag("video-call"))
         fontScale(2f)
         startAgain()
-        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(name and hasClickAction()) }
-        if (!shown(hasTestTag("composer"))) app.onAllNodes(name and hasClickAction()).onFirst().performClick()
+        openAgain(name)
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("More", hasTestTag("room-more"))
         for (tag in listOf("voice-call", "video-call", "call-start")) {
@@ -171,8 +182,7 @@ class RoomBarTest : AppTest() {
         // list, and the room opened from there).
         fontScale(2f)
         startAgain()
-        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(hasText(name) and hasClickAction()) }
-        if (!shown(hasTestTag("composer"))) app.onAllNodes(hasText(name) and hasClickAction()).onFirst().performClick()
+        openAgain(hasText(name))
         waitFor("the conversation, at twice the size", hasTestTag("composer"))
         waitFor("More in the bar", hasTestTag("room-more"))
         waitFor("the room's name in the bar", hasTestTag("room-title") and hasText(name, substring = true))
@@ -232,8 +242,7 @@ class RoomBarTest : AppTest() {
         // the account's own page as in ListRowTest's rows (ListRow.kt).
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         waitFor("the rooms", hasContentDescription(t("Account")))
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PRIVACY)
         val receipts = hasTestTag("read-receipts-off") or hasTestTag("read-receipts-on")
         waitFor("the switch of read receipts", receipts)
         app.onNode(receipts).performScrollTo()

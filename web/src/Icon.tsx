@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, useState, type Ref } from "react";
 
 // One set of drawings for the buttons that are an action rather than an answer: lines of
 // one weight on a 24 by 24 grid, in the colour of the text around them. A button that asks
@@ -15,6 +15,7 @@ const DRAWINGS = {
   format: <path d="M5 6h14M12 6v13M8 19h8" />,
   bold: <path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" />,
   italic: <path d="M10 5h8M6 19h8M14 5l-4 14" />,
+  underline: <path d="M7 4v7a5 5 0 0 0 10 0V4M6 20h12" />,
   strike: <path d="M5 12h14M16 7.5C15.5 6 14 5 12 5c-2.5 0-4 1.3-4 3 0 1.5 1 2.4 3 3M8 16.5c.5 1.5 2 2.5 4 2.5 2.5 0 4-1.3 4-3 0-.8-.3-1.5-1-2" />,
   code: <path d="M9 8l-4 4 4 4M15 8l4 4-4 4" />,
   quote: <path d="M5 5v14M10 8h9M10 12h9M10 16h6" />,
@@ -169,6 +170,8 @@ const DRAWINGS = {
     </>
   ),
   "speaker-off": <path d="M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6" />,
+  // A painter's palette: how the app looks, in the settings.
+  palette: <path d="M12 3a9 9 0 0 0 0 18c1.4 0 2.2-1 2.2-2.1 0-1.5-1.2-1.8-1.2-3 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.2 17 3 12 3ZM7.5 12h.01M9.5 7.8h.01M14.5 7.5h.01" />,
   // A shield: the account vouches for it, or does not.
   verified: (
     <>
@@ -307,7 +310,7 @@ export function IconButton({
   className,
   swap,
   ...button
-}: { icon: IconName; label: string; swap?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: { icon: IconName; label: string; swap?: boolean; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
   const classes = ["icon-button", className].filter(Boolean).join(" ");
   return (
     <button type="button" {...button} className={classes} aria-label={label} title={label}>

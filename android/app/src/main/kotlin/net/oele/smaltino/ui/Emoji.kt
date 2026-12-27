@@ -12,6 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -69,7 +71,7 @@ import net.oele.smaltino.core.EmojiPermissions
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.PackUse
-import net.oele.smaltino.core.Attachment
+import net.oele.smaltino.core.EmojiFile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -370,10 +372,19 @@ fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String
  * which goes to it, and marks the group being looked at. A search in their names shows only
  * what it finds. Those picked most often are [user]'s account's (the account of [custom]'s
  * room, unless said otherwise), and what is picked counts for it. In a sheet ([inSheet]), each
- * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]).
+ * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]). Where it stands
+ * in the keyboard's place, a key beside the search takes away what is before the cursor
+ * ([onErase]), as the keyboard's does.
  */
 @Composable
-fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), inSheet: Boolean = false) {
+@OptIn(ExperimentalFoundationApi::class)
+fun ColumnScope.EmojiBody(
+    onPick: (String) -> Unit,
+    custom: CustomEmoji? = null,
+    user: String? = custom?.client?.userId(),
+    inSheet: Boolean = false,
+    onErase: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val groups by produceState<List<EmojiGroup>?>(null) { value = Emojis.groups(context) }
@@ -382,6 +393,9 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     var added by remember { mutableStateOf(0) }
     val save = if (custom != null) rememberPackZip(custom.client, custom.roomId, personal = true) else null
     var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
+    // One asked about, to take it out of its pack, and what went wrong with that.
+    var leaving by remember(custom?.client, custom?.roomId) { mutableStateOf<Pair<ImagePack, PackImage>?>(null) }
+    var problem by remember(custom?.client, custom?.roomId) { mutableStateOf<String?>(null) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
         val loaded = try {
@@ -402,7 +416,8 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         if (words.isEmpty() || all == null) null else all.flatMap { it.emoji }.filter { emoji -> words.all { it in emoji.sought } }
     }
     val foundOwn = remember(packs, sought) {
-        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in Emojis.folded(image.name) } }
+        // (Each once: a space's pack can hold the picture that the room's holds.)
+        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in Emojis.folded(image.name) } }.distinctBy { it.name to it.url }
     }
     // The groups in the order they are listed, and where in the list each begins (its name).
     val sections = remember(all, often) {
@@ -441,6 +456,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 modifier = Modifier.testTag("add-emoji"),
             )
         }
+        if (onErase != null) DrawnButton(Drawing.Backspace, t("Erase"), onClick = onErase, modifier = Modifier.testTag("erase"))
     }
     if (custom != null) {
         if (adding) {
@@ -462,6 +478,34 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 )
             }
         }
+    }
+    problem?.let { ErrorText(it) }
+    leaving?.let { (pack, image) ->
+        AlertDialog(
+            onDismissRequest = { leaving = null },
+            title = { Text(t("Take this emoji out of the pack?")) },
+            text = { Text(t("If the pack has it as a sticker too, that goes with it. Where it was sent before, it stays.")) },
+            confirmButton = {
+                DangerTextButton(onClick = {
+                    leaving = null
+                    problem = null
+                    val client = custom?.client ?: return@DangerTextButton
+                    scope.launch {
+                        val failed = try {
+                            pack.roomId?.let { client.removeFromPack(it, pack.key, image.name) } ?: client.removeFromOwnPack(image.name)
+                            null
+                        } catch (e: ClientException) {
+                            errorWords(e)
+                        }
+                        backOnMain {
+                            problem = failed
+                            if (failed == null) added++
+                        }
+                    }
+                }) { Text(t("Take out")) }
+            },
+            dismissButton = { TextButton(onClick = { leaving = null }) { Text(t("Cancel")) } },
+        )
     }
     if (found == null) {
         // Each wide enough to touch; with more of them than fit, the row moves sideways.
@@ -522,19 +566,31 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
             Text(emoji.symbol, fontSize = 24.sp)
         }
     }
-    // One of the room's own, by its name as it is written.
-    val ownTile: @Composable (PackImage) -> Unit = { image ->
+    // One of the room's own, by its name as it is written; taken out by a long press where it
+    // is told of a pack that the user may change here.
+    val ownTile: @Composable (PackImage, ImagePack?) -> Unit = { image, pack ->
         val (kept, cut) = if (inSheet) keptFromEdge() else Modifier to false
         Box(
             kept
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Radius.s))
-                .then(if (cut) Modifier else Modifier.clickable { custom?.onPick?.invoke(image) })
+                .then(
+                    if (cut) {
+                        Modifier
+                    } else {
+                        Modifier.combinedClickable(
+                            onLongClickLabel = pack?.let { t("Take out of the pack") },
+                            onLongClick = pack?.let { { leaving = it to image } },
+                            onClick = { custom?.onPick?.invoke(image) },
+                        )
+                    },
+                )
+                // (Before what clears: a tag after it would be cleared as well.)
+                .testTag("own-emoji")
                 .clearAndSetSemantics {
                     contentDescription = ":${image.name}:"
                     role = Role.Button
-                }
-                .testTag("own-emoji"),
+                },
             contentAlignment = Alignment.Center,
         ) {
             custom?.client?.let { PackPicture(it, image, Modifier.size(28.dp)) }
@@ -544,23 +600,28 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         all == null -> Text(t("Fetching the emoji…"), modifier = Modifier.padding(top = Space.m))
         found != null && found.isEmpty() && foundOwn.isEmpty() -> Text(t("No emoji by that name."), modifier = Modifier.padding(top = Space.m))
         found != null -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs)) {
-            items(foundOwn, key = { "own:${it.name}:${it.url}" }) { ownTile(it) }
+            items(foundOwn, key = { "own:${it.name}:${it.url}" }) { ownTile(it, null) }
             items(found, key = { it.symbol }) { tile(it) }
         }
         else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
             packs.forEachIndexed { index, pack ->
                 item(key = "pack:$index", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            pack.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
-                        )
-                        if (pack.roomId == null) save?.Personal()
+                    // (One item with where it comes from: `starts` counts one before the pictures.)
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                pack.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                            )
+                            if (pack.roomId == null) save?.Personal()
+                        }
+                        PackOrigin(pack, Modifier.padding(start = Space.xs, bottom = Space.xxs))
                     }
                 }
-                items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }
+                val changed = pack.takeIf { custom != null && it.editableIn(custom.roomId) }
+                items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it, changed) }
             }
             for (group in sections) {
                 item(key = "group:${group.name}", span = { GridItemSpan(maxLineSpan) }) {
@@ -597,7 +658,7 @@ internal fun AddEmoji(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var picture by remember { mutableStateOf<Attachment?>(null) }
+    var picture by remember { mutableStateOf<EmojiFile?>(null) }
     var name by remember { mutableStateOf("") }
     var mine by remember { mutableStateOf(true) }
     var usage by remember { mutableStateOf(PackUse.EMOJI) }
@@ -619,13 +680,9 @@ internal fun AddEmoji(
         problem = null
         scope.launch {
             try {
-                val read = readPicked(context, uri)
-                if (!read.mime.startsWith("image/")) {
-                    problem = t("{name} is not a picture.", "name" to read.filename)
-                    return@launch
-                }
+                val read = readForPack(context, uri)
                 picture = read
-                if (name.isEmpty()) name = emojiName(read.filename.substringBeforeLast('.'))
+                if (name.isEmpty()) name = emojiName(read.name.substringBeforeLast('.'))
             } catch (_: java.io.IOException) {
                 problem = t("That picture could not be read.")
             }
@@ -647,6 +704,8 @@ internal fun AddEmoji(
     }
     var linked by remember { mutableStateOf(false) }
     if (linked) return AddLinkedPacks(client, onAdded, onDismiss)
+    var fromServer by remember { mutableStateOf(false) }
+    if (fromServer) return ServerEmojiDialog(client, roomId, onAdded, onDismiss)
     val selected = selection
     if (selected != null) {
         key(selected) {
@@ -663,14 +722,9 @@ internal fun AddEmoji(
         scope.launch {
             try {
                 if (!mine && packKey != null) {
-                    client.addToPack(roomId, packKey, written, shown.mime, shown.bytes, shown.width, shown.height, usage)
+                    client.addToPack(roomId, packKey, written, shown.bytes, usage, shown.name)
                 } else {
-                    val url = client.uploadForPack(shown.mime, shown.bytes)
-                    client.putInOwnPack(
-                        listOf(PackImage(written, url, written, shown.mime, shown.width, shown.height, shown.bytes.size.toULong())),
-                        null,
-                        usage,
-                    )
+                    client.putInOwnPack(listOf(client.uploadForPack(written, shown.bytes, shown.name)), null, usage)
                 }
                 backOnMain { onAdded() }
             } catch (e: ClientException) {
@@ -689,7 +743,7 @@ internal fun AddEmoji(
                 PackPictureNotice()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
-                        Text(picture?.filename ?: t("Picture"))
+                        Text(picture?.name ?: t("Picture"))
                     }
                     if (permissions?.mayImport == true) {
                         OutlinedButton(
@@ -736,6 +790,9 @@ internal fun AddEmoji(
                     // Whole packs of another room, for oneself: whoever may not add any here has this too.
                     OutlinedButton(onClick = { linked = true }, enabled = !busy, modifier = Modifier.testTag("packs-from-link")) {
                         Text(t("Packs from a link"))
+                    }
+                    OutlinedButton(onClick = { fromServer = true }, enabled = !busy, modifier = Modifier.testTag("emoji-from-server")) {
+                        Text(t("From a Mastodon server"))
                     }
                 }
                 if (permissions?.mayImport == true) {

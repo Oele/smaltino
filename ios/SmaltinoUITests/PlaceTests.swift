@@ -87,7 +87,7 @@ final class PlaceTests: FurnitureTest {
 
         // Maps switched on for encrypted rooms: there is the map.
         back()
-        openSettings()
+        openSettings("privacy")
         XCTAssertFalse(isOn(toggle("maps")), "off, as it comes")
         flip("maps")
         XCTAssertTrue(showing("Apple, which draws the map, then learns roughly where it is.").exists, "what that means")

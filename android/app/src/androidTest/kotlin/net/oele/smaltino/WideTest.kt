@@ -4,29 +4,43 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.UiAutomation
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.view.View
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage as LifecycleStage
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.TimelineItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -89,7 +103,21 @@ class WideTest : AppTest() {
      */
     private fun screen(size: String?) {
         shell(if (size == null) "wm size reset" else "wm size $size")
+        // (Until the app's window has it, where it is not turned.)
+        if (size != null) {
+            val wide = size.substringBefore('x').toInt()
+            waitUntil("the window $size") { shownWindow()?.width == wide }
+        }
         app.waitForIdle()
+    }
+
+    /** The window of the app's screen that is up, anew where the change of size made it anew. */
+    private fun shownWindow(): View? {
+        var shown: View? = null
+        instrumentation.runOnMainSync {
+            shown = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(LifecycleStage.RESUMED).firstOrNull()?.window?.decorView
+        }
+        return shown
     }
 
     private fun turn(rotation: Int) {
@@ -130,11 +158,11 @@ class WideTest : AppTest() {
                     object : TimelineListener {
                         override fun onUpdate(items: List<TimelineItem>) = Unit
                     },
-                )
+                ).kept()
                 for (one in words) timeline.sendText(one)
                 room to timeline
             }
-        }
+        }.kept()
         for ((_, words) in said) waitFor("the last message in the list", hasText(words.last(), substring = true))
         fun room(name: String) = rooms.getValue(name).first
         fun write(name: String, words: String) = runBlocking { rooms.getValue(name).second.sendText(words) }
@@ -159,6 +187,14 @@ class WideTest : AppTest() {
         Thread.sleep(1000)
         shot("wide-empty")
 
+        // Both the action and the field remain on screen in two panes.
+        val launcher = hasTestTag("search-open") and hasContentDescription(t("Search"))
+        app.onNode(launcher).performClick()
+        waitFor("the search beside the list", hasTestTag("search") and hasContentDescription(t("Search chats and messages")))
+        app.onNode(launcher).assertIsDisplayed()
+        app.onNode(hasContentDescription(t("Back"))).performClick()
+        waitUntil("the search closed") { !shownNow(hasTestTag("search")) }
+
         // A room chosen opens beside the list, which stays, with that room lit; the room's bar
         // has no way back to the list, which is in sight.
         app.onNode(hasText("Kiln rota") and inList).performClick()
@@ -167,6 +203,12 @@ class WideTest : AppTest() {
         waitFor("the list still there", hasText("Glaze notes") and inList)
         waitFor("the room lit in the list", hasText("Kiln rota") and inList and isSelected())
         assertTrue("no way back to the list", !shownNow(hasContentDescription(t("Back to rooms"))))
+        // The list and the conversation each have a search button, by names of their own.
+        val inRoom = hasContentDescription(t("Search this conversation")) and hasClickAction() and
+            hasAnyAncestor(hasTestTag("detail-pane"))
+        app.onNode(inRoom).assertIsDisplayed()
+        app.onNode(hasContentDescription(t("Search")) and hasClickAction()).assertIsDisplayed()
+        app.onNode(launcher and inList).assertIsDisplayed()
         shotInEach("wide")
 
         // Another takes its place; the light moves with it.
@@ -174,6 +216,21 @@ class WideTest : AppTest() {
         waitFor("the other conversation", hasText("the celadon ran again"))
         waitFor("that room lit", hasText("Glaze notes") and inList and isSelected())
         waitUntil("the first no longer lit") { !shownNow(hasText("Kiln rota") and inList and isSelected()) }
+
+        // Marked as unread from its row, beside its conversation: it stays so while what comes in
+        // there is read, until its row is chosen again.
+        val marked = hasText("Glaze notes") and inList and hasContentDescription(t("Marked as unread"))
+        app.onNode(hasText("Glaze notes") and inList).performTouchInput { longClick() }
+        waitFor("the way to mark it as unread", hasText(t("Mark as unread")))
+        expandSheet()
+        app.onNodeWithText(t("Mark as unread")).performScrollTo().performClick()
+        waitFor("its dot", marked)
+        write("Glaze notes", "and once more")
+        waitFor("what came in, in the conversation", hasText("and once more") and hasAnyAncestor(hasTestTag("detail-pane")))
+        Thread.sleep(3000)
+        assertTrue("the mark still there", shownNow(marked))
+        app.onNode(hasText("Glaze notes") and inList).performClick()
+        waitUntil("the mark gone") { !shownNow(marked) }
 
         // The room's info, from its name, in the same pane, beside the list; Back to the conversation.
         app.onNodeWithTag("room-title").performClick()
@@ -247,6 +304,77 @@ class WideTest : AppTest() {
         for ((_, timeline) in rooms.values) timeline.close()
     }
 
+    /**
+     * A sheet comes up whole where half of it says too little: on a device held sideways, the
+     * attach panel with all its buttons in one row, and beside the list on a tablet, a message's
+     * actions down to the last. The room's info and the account's pages are no wider there
+     * than a page.
+     */
+    @Test
+    fun sheetsComeUpWholeAndPagesStayNarrow() {
+        register("ott$run", "ott-secret-1")
+        signIn("ott$run", "ott-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val name = "Low and wide $run"
+        runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("composer").performTextReplacement("the kiln is lit")
+        send()
+        waitFor("the message", hasText("the kiln is lit"))
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+
+        // As high as a device held sideways: 914 by 411dp.
+        screen("2400x1080")
+        waitFor("the plus", hasContentDescription(t("Attach")) and isEnabled())
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
+        val buttons = listOf("gallery", "photo", "video", "files", "poll", "location", "formatting").map { "attach-$it" }
+        waitFor("the panel's last button", hasTestTag(buttons.last()))
+        app.waitForIdle()
+        val tops = buttons.map { app.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
+        assertTrue("all in one row: $tops", tops.all { abs(it.top - tops[0].top) < 1f })
+        val foot = shownWindow()!!.height
+        assertTrue("their names above the screen's foot, $foot: $tops", tops.all { it.bottom <= foot + 1 })
+        shot("low-attach")
+        back()
+        waitUntil("the panel gone") { !shownNow(hasTestTag("attach-panel")) }
+
+        // A large tablet held sideways, 1143 by 686dp: beside the list there is room for more than a page.
+        screen("3000x1800")
+        waitFor("the list in a pane of its own", hasTestTag("list-pane"))
+        waitFor("the message", hasText("the kiln is lit") and inDetail)
+        app.onNode(hasText("the kiln is lit") and inDetail).performTouchInput { longClick() }
+        waitFor("the last of its actions", hasText(t("Delete")) and hasClickAction())
+        app.waitForIdle()
+        app.onNode(hasText(t("Delete")) and hasClickAction()).assertIsDisplayed()
+        shot("wide-actions")
+        back()
+        waitUntil("the actions gone") { !shownNow(hasText(t("Delete")) and hasClickAction()) }
+
+        // The attach panel there: whole too.
+        waitFor("the plus", hasContentDescription(t("Attach")) and isEnabled())
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
+        waitFor("the panel's last button", hasTestTag(buttons.last()))
+        app.waitForIdle()
+        for (one in buttons) app.onNodeWithTag(one).assertIsDisplayed()
+        shot("wide-attach")
+        back()
+        waitUntil("the panel gone") { !shownNow(hasTestTag("attach-panel")) }
+
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasText(t("Room info")))
+        waitFor("one of its rows", hasText(t("Files")) and hasClickAction())
+        // (Once the page has come in: it grows to its width. What of a row is lit at a touch keeps
+        // 4dp from either side of the page.)
+        fun row() = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
+        waitUntil("a row of the info as wide as a page: 640dp") { abs(row() + 2 * 4f - 640f) < 2f }
+        shot("wide-info")
+        back()
+        waitFor("the conversation again", hasTestTag("composer"))
+        screen(null)
+    }
+
     /** A room's picture in the compact list, by its name (said first, then what waits in it). */
     private fun railRoom(name: String) = hasTestTag("rail-room") and hasContentDescription(name, substring = true)
 
@@ -285,11 +413,11 @@ class WideTest : AppTest() {
                     object : TimelineListener {
                         override fun onUpdate(items: List<TimelineItem>) = Unit
                     },
-                )
+                ).kept()
                 timeline.sendText(words)
                 room to timeline
             }
-        }
+        }.kept()
         for (words in said.values) waitFor("the last message in the list", hasText(words, substring = true))
         manager.cancelAll()
 
@@ -429,7 +557,7 @@ class WideTest : AppTest() {
         waitFor("the conversation, lit in the rail", railRoom("Slip recipes") and isSelected())
         listView(t("Hide the list"))
         waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) }
-        app.onNode(hasContentDescription(t("Search")) and inDetail).performClick()
+        app.onNode(hasContentDescription(t("Search this conversation")) and inDetail).performClick()
         waitFor("the conversation's search", field)
         overWhatIsBeside("hidden, the conversation's search", field)
         app.onNode(hasContentDescription(t("Back")) and inDetail).performClick()
@@ -442,6 +570,54 @@ class WideTest : AppTest() {
         waitFor("the full list again", hasTestTag("list-pane"))
         waitFor("the recovery banner over the list again", recovery and inList)
         waitUntil("the recovery banner gone from beside the list") { !shownNow(recovery and inDetail) }
+    }
+
+    /**
+     * On a screen of 320dp the viewer's bar has no room for every button beside the way back:
+     * turning a picture is in the menu at the bar's end then, and works from there.
+     */
+    @Test
+    fun theViewersBarKeepsItsWayBackOnANarrowScreen() {
+        val me = register("nar$run", "nar-secret-1")
+        register("voz$run", "voz-secret-1")
+        val voz = peer("voz$run", "voz-secret-1")
+        signIn("nar$run", "nar-secret-1")
+        waitFor("the rooms", hasTestTag("me"))
+        val nar = account.everyone().single()
+        val room = runBlocking { voz.createRoom("Narrow shelf", listOf(me), false, null).also { nar.join(it) } }
+        val timeline = runBlocking {
+            voz.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }.kept()
+        val tile = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(30, 80, 190)) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        runBlocking { timeline.sendFile(Attachment("tile.png", "image/png", tile, 64u, 48u, null, null, null, null)) }
+
+        screen("840x1680")
+        waitFor("the room in the list", hasText("Narrow shelf"))
+        app.onNodeWithText("Narrow shelf").performClick()
+        val picture = hasContentDescription(t("Picture: {name}", "name" to "tile.png"))
+        waitFor("the picture", picture)
+        app.onNode(picture).performSemanticsAction(SemanticsActions.OnClick)
+        val alone = hasContentDescription(t("{name}, full size", "name" to "tile.png"))
+        waitFor("the picture by itself", alone)
+        fun shape() = app.onNode(alone).fetchSemanticsNode().boundsInWindow
+        waitUntil("the picture wider than high") { shape().let { it.width > it.height * 1.2f } }
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        // (The arrow, and beside it who sent it and when.)
+        val wayBack = app.onNode(hasContentDescription(t("Back to {room}", "room" to "Narrow shelf"))).fetchSemanticsNode().boundsInWindow
+        val from = app.onNodeWithTag("viewer-from").fetchSemanticsNode().boundsInWindow
+        assertTrue("the way back is $wayBack, who sent it $from at $dp", from.right - wayBack.left >= 90 * dp && from.left >= wayBack.right)
+        waitFor("Share", hasContentDescription(t("Share")) and hasClickAction())
+        val behind = listOf("Turn right", "Details", "Download")
+        for (words in behind) assertTrue("$words is in the bar too", !shownNow(hasContentDescription(t(words))))
+        shot("viewer-narrow-bar")
+        app.onNodeWithTag("viewer-more").performClick()
+        for (words in behind) waitFor("$words in the menu", hasText(t(words)) and hasAnyAncestor(hasTestTag("viewer-menu")))
+        shot("viewer-narrow-menu")
+        app.onNode(hasText(t("Turn right")) and hasAnyAncestor(hasTestTag("viewer-menu"))).performClick()
+        waitUntil("the picture on its side") { shape().let { it.height > it.width * 1.2f } }
+        timeline.close()
     }
 
     /**

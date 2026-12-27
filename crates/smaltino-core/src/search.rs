@@ -40,18 +40,20 @@ use matrix_sdk::{
         },
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
-            room::message::{MessageType, Relation, RoomMessageEventContentWithoutRelation},
+            room::message::{Relation, RoomMessageEventContentWithoutRelation},
         },
         html::{HtmlSanitizerMode, RemoveReplyFallback},
     },
 };
+use matrix_sdk_ui::html_bounds::drop_unbounded;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    App, Error, Person, Result,
+    App, Error, Person, Result, one_line,
     previews::first_link,
     renewals,
-    timeline::{EventBody, describe_msgtype},
+    stickers::hidden,
+    timeline::{EventBody, GALLERY_TYPES, MediaKind, describe_msgtype},
 };
 
 /// How many messages a search on this device returns at most, the latest ones.
@@ -132,8 +134,7 @@ impl SearchFilter {
             && match self.kind {
                 None => true,
                 Some(SearchKind::Links) => found.link,
-                Some(SearchKind::Attachments) => found.kind.is_some(),
-                Some(kind) => found.kind == Some(kind),
+                Some(kind) => holds(&found.said, kind),
             }
     }
 
@@ -153,6 +154,21 @@ impl SearchFilter {
                 self.kind,
                 Some(SearchKind::Pictures | SearchKind::Files | SearchKind::Links)
             )
+    }
+}
+
+/// Whether a message that says `said` has an attachment of the kind asked for: one of several
+/// sent as one message (a gallery) will do.
+fn holds(said: &EventBody, kind: SearchKind) -> bool {
+    match said {
+        EventBody::Media { media, .. } => match kind {
+            SearchKind::Pictures => matches!(media, MediaKind::Image | MediaKind::Video),
+            SearchKind::Files => matches!(media, MediaKind::File | MediaKind::Audio),
+            SearchKind::Attachments => true,
+            SearchKind::Links => false,
+        },
+        EventBody::Gallery { files, .. } => files.iter().any(|file| holds(file, kind)),
+        _ => false,
     }
 }
 
@@ -349,8 +365,6 @@ pub(crate) struct Found {
     pub(crate) said: EventBody,
     /// The message this one replaces the text of, if it is a correction.
     corrects: Option<OwnedEventId>,
-    /// What kind of attachment it is, if it is a picture or video, or a file or sound.
-    kind: Option<SearchKind>,
     /// Whether it has a link in it.
     link: bool,
     /// Whether it came encrypted (and was decrypted): as far as [`found_in`] knows.
@@ -372,6 +386,11 @@ impl Found {
     /// plain text may have where a link leads, and only the words a phrase that is partly bold.)
     fn answers(&self, query: &Query) -> bool {
         match self.said.formatted() {
+            // (What is hidden is in the formatting alone where its writer's app left it out of
+            // the plain text, as ours does.)
+            Some((plain, html)) if one_line::hides_something(html) => {
+                query.matches_between(&[&self.text, plain, &one_line::words(html, ' ')])
+            }
             Some((plain, _)) => query.matches_between(&[&self.text, plain]),
             None => query.matches(&self.text),
         }
@@ -394,19 +413,16 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
         return None;
     };
     let seen = |mut content: RoomMessageEventContentWithoutRelation| {
+        // (Reading formatting without end takes the app out of its stack, or its memory.)
+        drop_unbounded(&mut content.msgtype);
         content
             .msgtype
             .sanitize(HtmlSanitizerMode::Compat, RemoveReplyFallback::Yes);
-        let kind = match &content.msgtype {
-            MessageType::Image(_) | MessageType::Video(_) => Some(SearchKind::Pictures),
-            MessageType::File(_) | MessageType::Audio(_) => Some(SearchKind::Files),
-            _ => None,
-        };
         let has_link = first_link(content.msgtype.body()).is_some();
         let said = describe_msgtype(&content.msgtype, content.msgtype.body().to_owned());
-        (said, kind, has_link)
+        (said, has_link)
     };
-    let ((said, kind, link), corrects) = match &message.content.relates_to {
+    let ((said, link), corrects) = match &message.content.relates_to {
         Some(Relation::Replacement(correction)) => (
             seen(correction.new_content.clone()),
             Some(correction.event_id.clone()),
@@ -420,7 +436,6 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
         text: said.preview(),
         said,
         corrects,
-        kind,
         link,
         encrypted: false,
     })
@@ -429,7 +444,7 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
 /// The messages among `all` as they read now, latest first: a correction is not a message
 /// of its own, it gives its text to the message it corrects (its latest that counts as one:
 /// [`Found::corrected_by`]).
-fn as_they_read_now(all: Vec<Found>) -> Vec<Found> {
+pub(crate) fn as_they_read_now(all: Vec<Found>) -> Vec<Found> {
     let mut corrections: HashMap<OwnedEventId, Vec<Found>> = HashMap::new();
     let mut messages = Vec::new();
     for found in all {
@@ -750,6 +765,9 @@ impl App {
     async fn rooms_by_who_searches(&self) -> (Vec<Room>, Vec<Room>) {
         let (mut readable, mut sealed) = (Vec::new(), Vec::new());
         for room in self.client.joined_rooms() {
+            if hidden(&room) {
+                continue;
+            }
             if server_can_read(&room).await {
                 readable.push(room);
             } else {
@@ -790,35 +808,11 @@ impl App {
     }
 
     /// Whether the homeserver takes the unstable feature `flag` (one of the search's
-    /// extensions): it says so among its unstable features. Not knowing is no. The SDK
-    /// keeps the server's answer for a day; when that says no, the server is asked again,
-    /// once while the app runs, so that a server that has just learned it is believed after
-    /// a reload rather than a day later.
+    /// extensions). Not knowing is no.
     async fn server_takes(&self, flag: &str) -> bool {
-        let takes = |features: &std::collections::BTreeSet<matrix_sdk::ruma::api::FeatureFlag>| {
-            features.contains(&matrix_sdk::ruma::api::FeatureFlag::from(flag))
-        };
-        if self
-            .client
-            .unstable_features()
+        server_takes(&self.client, &self.versions_asked_again, flag)
             .await
-            .is_ok_and(|f| takes(&f))
-        {
-            return true;
-        }
-        if self
-            .versions_asked_again
-            .swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            return false;
-        }
-        if self.client.reset_supported_versions().await.is_err() {
-            return false;
-        }
-        self.client
-            .unstable_features()
-            .await
-            .is_ok_and(|f| takes(&f))
+            .unwrap_or(false)
     }
 
     /// Asks the homeserver for the messages in `rooms` that say `text` and pass `filter`,
@@ -955,16 +949,18 @@ impl App {
             told.insert("net.oele.before".to_owned(), before.into());
         }
         match filter.kind {
+            // (Of several files sent as one message the server does not say what they are: that is
+            // looked at here, in what it gives.)
             Some(SearchKind::Pictures) => {
                 told.insert(
                     "net.oele.msgtypes".to_owned(),
-                    serde_json::json!(["m.image", "m.video"]),
+                    serde_json::json!(["m.image", "m.video", GALLERY_TYPES[0], GALLERY_TYPES[1]]),
                 );
             }
             Some(SearchKind::Files) => {
                 told.insert(
                     "net.oele.msgtypes".to_owned(),
-                    serde_json::json!(["m.file", "m.audio"]),
+                    serde_json::json!(["m.file", "m.audio", GALLERY_TYPES[0], GALLERY_TYPES[1]]),
                 );
             }
             Some(SearchKind::Links) => {
@@ -1069,8 +1065,28 @@ pub(crate) async fn server_can_read(room: &Room) -> bool {
     )
 }
 
+/// Whether the homeserver takes the unstable feature `flag`: it says so among its unstable
+/// features. The SDK keeps the server's answer for a day; when that says no, the server is
+/// asked again, once while the app runs (`asked_again`), so that a server that has just learned
+/// it is believed after a reload rather than a day later. An error where it did not say.
+pub(crate) async fn server_takes(
+    client: &matrix_sdk::Client,
+    asked_again: &std::sync::atomic::AtomicBool,
+    flag: &str,
+) -> Result<bool> {
+    let flag = matrix_sdk::ruma::api::FeatureFlag::from(flag);
+    if client.unstable_features().await?.contains(&flag) {
+        return Ok(true);
+    }
+    if asked_again.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
+    }
+    client.reset_supported_versions().await?;
+    Ok(client.unstable_features().await?.contains(&flag))
+}
+
 /// Every event of a room that this device has stored, in no particular order.
-async fn stored_events(
+pub(crate) async fn stored_events(
     client: &matrix_sdk::Client,
     room_id: &RoomId,
 ) -> Result<Vec<TimelineEvent>> {
@@ -1086,7 +1102,7 @@ async fn stored_events(
 }
 
 /// The messages among `events` that can be read, corrections among them.
-fn readable_messages(events: &[TimelineEvent]) -> Vec<Found> {
+pub(crate) fn readable_messages(events: &[TimelineEvent]) -> Vec<Found> {
     events
         .iter()
         // One that could not be decrypted says nothing to search in.
@@ -1098,7 +1114,8 @@ fn readable_messages(events: &[TimelineEvent]) -> Vec<Found> {
 #[cfg(test)]
 mod tests {
     use super::{
-        EventBody, Found, MilliSecondsSinceUnixEpoch, Query, UInt, as_they_read_now, excerpt, found,
+        EventBody, Found, MilliSecondsSinceUnixEpoch, Query, SearchFilter, SearchKind, UInt,
+        as_they_read_now, excerpt, found,
     };
 
     #[test]
@@ -1238,7 +1255,6 @@ mod tests {
                 html: None,
             },
             corrects: corrects.map(|id| id.try_into().unwrap()),
-            kind: None,
             link: false,
             encrypted: false,
         }
@@ -1249,6 +1265,70 @@ mod tests {
             encrypted: true,
             ..found
         }
+    }
+
+    /// One whose formatting is without end is found by its plain text (reading it ran the app
+    /// out of its stack, or of its memory).
+    #[test]
+    fn a_message_formatted_without_end_is_found_by_its_plain_text() {
+        let words = crate::timeline::formatted_without_end(|event| found(event).unwrap().text);
+        assert_eq!(words, ["a deep kiln"; 4]);
+    }
+
+    /// Several files sent as one message are found by the kind of each of them, as they are
+    /// after a correction; one that cannot be read is of no kind.
+    #[test]
+    fn a_gallery_is_found_by_the_kinds_of_its_files() {
+        let sent = |content: serde_json::Value| {
+            let event = serde_json::json!({
+                "type": "m.room.message", "sender": "@hana:example.org", "event_id": "$kiln",
+                "origin_server_ts": 1, "content": content,
+            });
+            found(&serde_json::from_value(event).unwrap()).unwrap()
+        };
+        let file = |kind: &str| serde_json::json!({ "itemtype": kind, "body": "kiln", "url": "mxc://example.org/a" });
+        let gallery = |files: &[serde_json::Value]| {
+            serde_json::json!({
+                "msgtype": "dm.filament.gallery", "body": "the kiln", "itemtypes": files,
+            })
+        };
+        let of_kinds = |found: &Found| {
+            [
+                SearchKind::Pictures,
+                SearchKind::Files,
+                SearchKind::Attachments,
+            ]
+            .map(|kind| {
+                let filter = SearchFilter {
+                    kind: Some(kind),
+                    ..SearchFilter::default()
+                };
+                filter.passes(found)
+            })
+        };
+        let unread = serde_json::json!({ "itemtype": "m.file", "body": "gone.pdf" });
+        for (files, kinds) in [
+            (vec![file("m.image"), file("m.audio")], [true, true, true]),
+            (vec![unread, file("m.video")], [true, false, true]),
+            (vec![file("m.file")], [false, true, true]),
+            (vec![], [false, false, false]),
+        ] {
+            assert_eq!(of_kinds(&sent(gallery(&files))), kinds, "{files:?}");
+        }
+        let alone = |kind: &str| {
+            sent(serde_json::json!({
+                "msgtype": kind, "body": "kiln", "url": "mxc://example.org/a",
+            }))
+        };
+        assert_eq!(of_kinds(&alone("m.image")), [true, false, true]);
+        assert_eq!(of_kinds(&alone("m.audio")), [false, true, true]);
+        let correction = Found {
+            event_id: "$new".try_into().unwrap(),
+            corrects: Some("$kiln".try_into().unwrap()),
+            ..sent(gallery(&[file("m.file")]))
+        };
+        let now = as_they_read_now(vec![sent(gallery(&[file("m.image")])), correction]);
+        assert_eq!(of_kinds(&now[0]), [false, true, true]);
     }
 
     /// A formatted message is found by the words it shows, a phrase that is partly bold
@@ -1292,7 +1372,14 @@ mod tests {
             "it was <span data-mx-spoiler>the cat</span>",
         ));
         assert!(hidden.answers(&Query::read("cat")));
-        assert_eq!(hidden.text, "New message");
+        assert_eq!(hidden.text, "Message with a spoiler");
+        // Also where the plain text goes without it, as ours does.
+        let hidden = event(content(
+            "it was [Spoiler]",
+            "it was <span data-mx-spoiler>the cat</span>",
+        ));
+        assert!(hidden.answers(&Query::read("\"the cat\"")));
+        assert_eq!(hidden.text, "Message with a spoiler");
         // A correction brings both.
         let correction = Found {
             corrects: Some("$kiln".try_into().unwrap()),

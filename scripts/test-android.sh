@@ -4,6 +4,8 @@
 #
 #   scripts/test-android.sh              against asaroton, and Synapse unless SMALTINO_SKIP_SYNAPSE=1
 #   scripts/test-android.sh asaroton     against one of them
+#   scripts/test-android.sh --minified   the same tests against the app as it is published,
+#                                        made small by R8 (below)
 #
 # The test that restarts a lab server in the middle of a call runs last, against the lab's
 # server for that (see `restart_test`). By itself, as on iOS (scripts/ios.sh test restarts):
@@ -16,7 +18,18 @@
 # Which of the app's two builds is tested (android/app/build.gradle.kts): the website one,
 # which updates itself, or with SMALTINO_ANDROID_FLAVOR=play Google Play's. Each has tests
 # of its own besides the shared ones (src/androidTestWebsite, src/androidTestPlay). The
-# play build's results are kept as SERVER-play.xml and so on, beside the website build's. The device must be there already; this script starts none. The two emulators
+# play build's results are kept as SERVER-play.xml and so on, beside the website build's.
+#
+# --minified (or SMALTINO_ANDROID_MINIFIED=1): the tests run against the build type `minified`
+# instead of the debug build, which is what a user gets, with code and resources that nothing
+# uses taken out (android/app/minify.pro). Whatever R8 took out that was used all the same shows
+# here, and not in the usual run: so before a release that changed a library, the bindings or
+# those rules. Build it first with scripts/build-android.sh --minified (--dev --only x86_64).
+# Its results are SERVER-minified.xml and SERVER-play-minified.xml. What the tests alone use of
+# the app is kept in that build besides (KeptForTests in android/app/build.gradle.kts;
+# android/app/build/intermediates/kept-for-tests says what).
+#
+# The device must be there already; this script starts none. The two emulators
 # the tests run on here, with no window: scripts/android-emulators.sh start.
 #
 # On which device:
@@ -48,14 +61,25 @@ if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
 fi
 adb=$ANDROID_HOME/platform-tools/adb
 
+if [ "${1:-}" = --minified ]; then
+    export SMALTINO_ANDROID_MINIFIED=1
+    shift
+fi
 flavor=${SMALTINO_ANDROID_FLAVOR:-website}
 case "$flavor" in
-    website) Flavor=Website; suffix= ;;
-    play) Flavor=Play; suffix=-play ;;
+    website) suffix= ;;
+    play) suffix=-play ;;
     *) echo "SMALTINO_ANDROID_FLAVOR: website or play, not $flavor" >&2; exit 2 ;;
 esac
-apk=android/app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk
-test_apk=android/app/build/outputs/apk/androidTest/$flavor/debug/app-$flavor-debug-androidTest.apk
+kind=debug
+tested=()
+if [ -n "${SMALTINO_ANDROID_MINIFIED:-}" ]; then
+    kind=minified
+    suffix+=-minified
+    tested=(-Psmaltino.tested=minified)
+fi
+apk=android/app/build/outputs/apk/$flavor/$kind/app-$flavor-$kind.apk
+test_apk=android/app/build/outputs/apk/androidTest/$flavor/$kind/app-$flavor-$kind-androidTest.apk
 
 if [ $# -gt 0 ]; then
     servers=("$@")
@@ -141,10 +165,12 @@ fi
 status=0
 installed=
 logcat=
+watching=
 finish() {
     local ended=$?
     # (Stopped in the middle of a run, its reader of the device's log would live on.)
     [ -z "$logcat" ] || kill "$logcat" 2> /dev/null || true
+    [ -z "$watching" ] || kill "$watching" 2> /dev/null || true
     # Gradle took the app off the device after every run, with all it had kept. So here.
     if [ -n "$installed" ]; then
         "$adb" uninstall net.oele.smaltino.test > /dev/null 2>&1 || true
@@ -258,7 +284,7 @@ mkdir -p "$kept"
 # builds and installs, as runs on other devices share the build folder; where nothing
 # changed, Gradle is done in seconds.
 put_on_device() {
-    (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" "assemble${Flavor}Debug" "assemble${Flavor}DebugAndroidTest")
+    (cd android && ./gradlew --console=plain -q "-Psmaltino.abis=$abi" "${tested[@]}" "assemble${flavor^}${kind^}" "assemble${flavor^}${kind^}AndroidTest")
     installed=1
     "$adb" install -r -t "$apk" > /dev/null
     "$adb" install -r -t "$test_apk" > /dev/null
@@ -290,6 +316,35 @@ quoted() {
     done
     echo "$command"
 }
+# A test that hangs would hold the run for good: Compose waits without an end for an app that does
+# not come to rest (2026-12-25: 47 minutes, on both emulators). When nothing was heard of a run
+# for a quarter of an hour, what the app was doing is kept as NAME.stuck.txt and the app is
+# ended: the run then goes on as after any app that died, with the tests that are left.
+unstick() {
+    local file=$kept/$1.txt minutes=${SMALTINO_ANDROID_STUCK:-15} nap= pid trace
+    # (The nap goes with it: left behind, it would hold the locks this script was started under.)
+    trap 'kill "$nap" 2> /dev/null; exit 0' TERM
+    rm -f "$kept/$1.stuck.txt"
+    while :; do
+        sleep 30 & nap=$!
+        wait "$nap"
+        [ -n "$(find "$file" -mmin "+$minutes" 2> /dev/null)" ] || continue
+        echo "android-$1: nothing heard for $minutes minutes, in $(sed -n 's/^INSTRUMENTATION_STATUS: test=//p' "$file" | tail -1): the app is ended"
+        pid=$("$adb" shell pidof net.oele.smaltino 2> /dev/null | tr -d '\r' || true)
+        if [ -n "$pid" ] && "$adb" shell "su 0 rm -f /data/anr/trace_*; su 0 kill -3 $pid" > /dev/null 2>&1; then
+            # (Of this app and to its end: a busy one takes its time, and the newest trace there
+            # was yesterday's once.)
+            for _ in $(seq 30); do
+                sleep 2
+                trace=$("$adb" shell "su 0 grep -l -e '----- end $pid -----' /data/anr/trace_*" 2> /dev/null | tr -d '\r' | head -1 || true)
+                [ -z "$trace" ] || break
+            done
+            [ -z "$trace" ] || "$adb" shell "su 0 cat $trace" > "$kept/$1.stuck.txt" 2> /dev/null || true
+        fi
+        "$adb" shell am force-stop net.oele.smaltino > /dev/null 2>&1 || true
+        return 0
+    done
+}
 last_ok=
 instrument() {
     local name=$1$suffix ok=1 before=0 rest=() others=() died= earlier=
@@ -297,11 +352,20 @@ instrument() {
     # (One that died since the last run, between runs, is started again first.)
     alive || revive || true
     "$adb" shell 'pm clear net.oele.smaltino; pm clear net.oele.smaltino.test' > /dev/null || true
+    # (What a test that was cut off had set on the device, it never set back: large text, another
+    # screen. The rest found the buttons of the bar under "More", 2026-12-26.)
+    [ -z "${SMALTINO_ANDROID_RERUN:-}" ] \
+        || "$adb" shell 'settings put system font_scale 1.0; wm size reset; wm density reset' > /dev/null || true
     # The device's log from here on: what the app said, and how it died if it did.
     "$adb" logcat -T 1 > "$kept/$name.logcat.txt" 2> /dev/null &
     logcat=$!
+    unstick "$name" &
+    watching=$!
     "$adb" shell -n "$(quoted "$@")" 2>&1 | tee "$kept/$name.txt" \
         | python3 scripts/android-results.py "android-$name" "$ANDROID_SERIAL" "$kept/$name.xml" || ok=
+    kill "$watching" 2> /dev/null || true
+    wait "$watching" 2> /dev/null || true
+    watching=
     kill "$logcat" 2> /dev/null || true
     wait "$logcat" 2> /dev/null || true
     logcat=

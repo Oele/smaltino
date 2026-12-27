@@ -50,7 +50,7 @@ final class ThemesTests: RoomTest {
     /// The settings opened anew, at their top: the page drawn down to a row is to be found again.
     private func settingsAgain() {
         closeAccount()
-        openSettings()
+        openSettings("appearance")
     }
 
     /// What the account keeps of its theme, at the server.
@@ -73,7 +73,7 @@ final class ThemesTests: RoomTest {
         let me = try await lab.register(name, "tilde-secret-1", signedIn: true)
         signIn(lab, name, "tilde-secret-1")
         appearance("Light")
-        openSettings()
+        openSettings("appearance")
 
         // Smaltino's own as it comes: iOS's grouped ground, the gold; by the app's name as it
         // is written.
@@ -216,7 +216,7 @@ final class ThemesTests: RoomTest {
             _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(me.userId)/account_data/net.oele.smaltino.theme",
                                    ["theme": theme, "accent": "gold"], token: me.token)
             try await Task.sleep(for: .seconds(2))
-            openAccount()
+            openSettings("account")
             // (Drawn up to it: on an iPhone SE it is below the screen, and not there until then.)
             let add = element("add-email")
             reach(add, "\(look): the way to add an email address")
@@ -270,7 +270,7 @@ final class ThemesTests: RoomTest {
             }
 
             // The account's: one's name emptied, the status's words, a password's three.
-            openAccount()
+            openSettings("account")
             tap(element("change-name"), until: app.textFields["own-name"], "\(look): the field for one's name")
             let own = app.textFields["own-name"]
             own.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
@@ -291,7 +291,7 @@ final class ThemesTests: RoomTest {
             closeAccount()
 
             // A keyword of one's own, in the settings.
-            openSettings()
+            openSettings("notifications")
             let keyword = app.textFields["keyword-entry"]
             reach(keyword, "\(look): the keywords")
             try await measured(keyword, "keyword-entry", says: "A word of your own", named: "New keyword")
@@ -460,8 +460,7 @@ final class ThemesTests: RoomTest {
     /// where it stands, their words 4.5:1 or more on their own ground in every theme, in light,
     /// dark and black: in a conversation, the speed of someone's voice message and a picture of
     /// theirs that waits to be shown (what to do, and its name under it); Try again under one's
-    /// own video that cannot be played here, on the viewer's black (among pictures: a video alone
-    /// opens in Quick Look); the sheet of a place to send (Send this place, Share live
+    /// own video that cannot be played here, on the viewer's black; the sheet of a place to send (Send this place, Share live
     /// location, where the device is known); and among the account's devices, Show a code to
     /// link a new one, Try again where the lab server cannot, and Verify in the row of a device
     /// nothing vouches for. iOS's own `.bordered` tints its ground with the accent over what
@@ -489,7 +488,7 @@ final class ThemesTests: RoomTest {
         try await cas.sendVoice(Data("not a sound".utf8), millis: 5000, loudness: (0..<40).map { 200 + $0 * 20 }, to: roomId)
         try await cas.send("the shelf is level", to: roomId)
         // A room of one's own pictures: a video among them, which is no video, opens in the app's
-        // viewer (one alone would open in Quick Look), and cannot be played there.
+        // viewer, and cannot be played there.
         let films = "Kiln films"
         let filmsId = try await bea.createRoom(named: films, invite: [])
         try await bea.sendFile(pngOf(.blue, width: 64, height: 48), named: "kiln.png", mime: "image/png", as: "m.image",
@@ -549,8 +548,8 @@ final class ThemesTests: RoomTest {
 
             // The account's devices: linking a new one (Show a code; Try again where the lab
             // server cannot), and Verify in the row of the other device.
-            openAccount()
-            tap(element("devices"), until: app.buttons["link-device-open"], "\(brightness): the devices")
+            openSettings("devices")
+            XCTAssertTrue(app.buttons["link-device-open"].waitForExistence(timeout: 60), "\(brightness): the devices")
             tap(app.buttons["link-device-open"], until: show, "\(brightness): linking a new device")
             try await everyLook(looks, "link", [("Show a code", show, words(of:))], choose: choose)
             show.tap()
@@ -582,7 +581,7 @@ final class ThemesTests: RoomTest {
         signIn(lab, name, "ines-secret-1")
         // A lock with a code, which the face opens too.
         Face.enrol(true)
-        openSettings()
+        openSettings("security")
         let lock = toggle("app-lock")
         lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         for id in ["lock-new-code", "lock-new-code-again"] {

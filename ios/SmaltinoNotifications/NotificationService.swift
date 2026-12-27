@@ -101,6 +101,9 @@ final class NotificationService: UNNotificationServiceExtension {
     /// the Matrix ID, as the rest of the app reads it (a touch, `Push.touched`; what is chosen
     /// on a notification, NotificationActions.swift), also on a notification that goes on as
     /// it came; a tag of no account here is taken away.
+    ///
+    /// And the number for the app's icon, which the homeserver gives for that account, becomes
+    /// that of every account here together (`AccountsHere.onIcon`).
     private static func whose(_ came: UNNotificationContent) -> (UNNotificationContent, Whose) {
         guard let tag = came.userInfo["account"] as? String else { return (came, .unsaid) }
         guard let said = came.mutableCopy() as? UNMutableNotificationContent else { return (came, .stranger(tag: nil)) }
@@ -109,6 +112,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return (said, .stranger(tag: tag))
         }
         said.userInfo["account"] = userId
+        if let news = came.badge?.intValue { said.badge = AccountsHere.onIcon(news, of: userId) as NSNumber }
         return (said, .account(userId))
     }
 
@@ -516,7 +520,7 @@ final class NotificationService: UNNotificationServiceExtension {
             return said
         }
         said.title = ringNotificationWording(ring, shows: shows)
-        said.body = ""
+        said.body = ring.rings && shows != .nothing ? ringKind(ring) : ""
         said.subtitle = several ? userId : ""
         said.categoryIdentifier = ""
         said.userInfo.removeValue(forKey: MessageNotification.written)

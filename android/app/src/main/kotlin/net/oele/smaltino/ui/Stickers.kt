@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -115,13 +116,13 @@ internal fun PackPictureNotice() {
 }
 
 /** Whether pictures can be added to this pack, and taken out of it, in [room]'s picker. */
-private fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
+internal fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
 
 /**
- * The stickers that can be sent here: the packs of this room and those the user has with
- * them everywhere. A touch on one sends it. Who may change the room adds pictures to its
- * pack, and takes one out after a long press on it; anyone has a pack of a room with them
- * in every room, or not.
+ * The stickers that can be sent here: the packs of this room, those of the space it belongs
+ * to and those the user has with them everywhere. A touch on one sends it. Who may change
+ * the room adds pictures to its pack, and takes one out after a long press on it; anyone has
+ * a pack of a room with them in every room, or not.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -132,12 +133,14 @@ fun Picker(
     onlyEmoji: Boolean,
     /** An emoji was picked: it goes into what is being written, and the picker stays. */
     onEmoji: (String) -> Unit,
+    /** What stands before the cursor in it goes, a character at a time: the keyboard is not there for that. */
+    onErase: () -> Unit,
     /** A sticker or a GIF was chosen: the caller's to lay ready and send. */
     onSticker: (PackImage) -> Unit,
     onGif: (Attachment) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Told while an emoji is being added: its dialog has the keyboard, and the picker stays. */
+    /** Told while an emoji, or stickers, are being added: that dialog has the keyboard, and the picker stays. */
     onAddingEmoji: (Boolean) -> Unit = {},
     /** Told while one of its searches (emoji, GIFs) has the keyboard: the picker stays then too. */
     onSearching: (Boolean) -> Unit = {},
@@ -151,6 +154,7 @@ fun Picker(
     var busy by remember { mutableStateOf(false) }
     // Which picture is asked about, to take it out of its pack.
     var leaving by remember { mutableStateOf<Pair<ImagePack, PackImage>?>(null) }
+    var fromSignal by remember { mutableStateOf(false) }
     suspend fun load() {
         packs = client.imagePacks(roomId)
     }
@@ -169,33 +173,22 @@ fun Picker(
             }
         }
     }
-    LaunchedEffect(client, roomId) {
-        try {
-            load()
-        } catch (e: Exception) {
-            problem = e.message
-        }
-    }
     var addingTo by remember { mutableStateOf<ImagePack?>(null) }
     val adding = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         val pack = addingTo ?: return@rememberLauncherForActivityResult
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         change {
+            // One's own pack is changed as a whole: the pictures first, then all at once.
             val own = mutableListOf<PackImage>()
-            for (uri in uris) {
-                val read = readPicked(context, uri)
-                require(read.mime.startsWith("image/")) { t("{name} is not a picture.", "name" to read.filename) }
-                // Named after the file, without what follows its last dot.
-                val name = read.filename.substringBeforeLast('.').ifEmpty { read.filename }
+            val said = putPictures(context, uris) { picture, file ->
                 if (pack.roomId != null) {
-                    client.addToPack(roomId, pack.key, name, read.mime, read.bytes, read.width, read.height, PackUse.BOTH)
+                    client.addToPack(roomId, pack.key, picture.name, picture.bytes, PackUse.BOTH, file)
                 } else {
-                    // One's own pack is kept with the account: the pictures first, then all at once.
-                    val url = client.uploadForPack(read.mime, read.bytes)
-                    own += PackImage(name, url, name, read.mime, read.width, read.height, read.bytes.size.toULong())
+                    own += client.uploadForPack(picture.name, picture.bytes, file)
                 }
             }
             if (own.isNotEmpty()) client.putInOwnPack(own, null, PackUse.BOTH)
+            problem = said
         }
     }
     // The stickers that come with the app, put into one's own pack: read from what the
@@ -206,7 +199,6 @@ fun Picker(
             val listed = withContext(Dispatchers.IO) {
                 JSONObject(context.assets.open("stickers/openmoji/index.json").use { it.readBytes().decodeToString() })
             }
-            val size = listed.getInt("size").toUInt()
             val all = listed.getJSONArray("images")
             val images = mutableListOf<PackImage>()
             for (n in 0 until all.length()) {
@@ -215,8 +207,7 @@ fun Picker(
                 val bytes = withContext(Dispatchers.IO) {
                     context.assets.open("stickers/openmoji/" + image.getString("file")).use { it.readBytes() }
                 }
-                val url = client.uploadForPack("image/png", bytes)
-                images += PackImage(image.getString("name"), url, image.getString("body"), "image/png", size, size, bytes.size.toULong())
+                images += client.uploadForPack(image.getString("name"), bytes).copy(body = image.getString("body"))
             }
             client.putInOwnPack(images, listed.getString("attribution"), PackUse.BOTH)
         } finally {
@@ -236,6 +227,14 @@ fun Picker(
     val kept = remember { context.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE) }
     var tab by remember {
         mutableStateOf(tabs.firstOrNull { it.name == kept.getString("tab", null) } ?: PickerTab.EMOJI)
+    }
+    // (Read again with each way back to the stickers: an emoji taken out may have been one too.)
+    LaunchedEffect(client, roomId, tab == PickerTab.STICKERS) {
+        try {
+            load()
+        } catch (e: Exception) {
+            problem = e.message
+        }
     }
     // Under the box, where the keyboard would be, as WhatsApp has it:
     // what is being written stays in sight, and an emoji goes into it with each touch. The
@@ -277,7 +276,7 @@ fun Picker(
             }
             if (tab == PickerTab.EMOJI) {
                 Spacer(Modifier.height(Space.s))
-                EmojiBody(onEmoji, CustomEmoji(client, roomId, onAddingEmoji) { image -> onEmoji(":${image.name}:") })
+                EmojiBody(onEmoji, CustomEmoji(client, roomId, onAddingEmoji) { image -> onEmoji(":${image.name}:") }, onErase = onErase)
                 return@Column
             }
             if (tab == PickerTab.GIFS) {
@@ -300,6 +299,16 @@ fun Picker(
                 val all = packs
                 // Once, before the packs that pictures can be added to: what is chosen goes up at once.
                 if (all?.any { it.editableIn(roomId) } == true) PackPictureNotice()
+                if (all != null) {
+                    TextButton(
+                        onClick = {
+                            onAddingEmoji(true)
+                            fromSignal = true
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("stickers-from-signal"),
+                    ) { Text(t("Stickers from Signal")) }
+                }
                 when {
                     all == null -> if (problem == null) Text(t("Fetching the stickers…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     all.isEmpty() -> Text(
@@ -347,6 +356,7 @@ fun Picker(
                                 }
                             }
                         }
+                        PackOrigin(pack)
                         // In columns that share the whole width, each picture as large as its place.
                         val cells: List<PackImage?> = pack.images + if (here) listOf(null) else emptyList()
                         for (line in cells.chunked(STICKER_COLUMNS)) {
@@ -417,6 +427,23 @@ fun Picker(
                 }
             }
           }
+        }
+    }
+    if (fromSignal) {
+        val done = {
+            fromSignal = false
+            onAddingEmoji(false)
+        }
+        key(client, roomId) {
+            SignalStickersDialog(
+                client,
+                roomId,
+                onAdded = {
+                    done()
+                    change {}
+                },
+                onDismiss = done,
+            )
         }
     }
     leaving?.let { (pack, image) ->
@@ -520,12 +547,15 @@ private fun ColumnScope.Gifs(client: Client, giphy: String, onPicked: (Attachmen
                                         problem = null
                                         scope.launch {
                                             try {
-                                                // (Without what a program wrote into it, as every picture sent.)
-                                                val bytes = MediaMetadata.withoutMetadata(client.gifBytes(gif.url))
+                                                val bytes = client.gifBytes(gif.url)
                                                 // Named after what it shows, as far as that makes a file name.
                                                 val name = gif.title.filter { it.isLetterOrDigit() || it in " _-" }.trim().ifEmpty { "giphy" } + ".gif"
+                                                val file = Attachment(name, "image/gif", bytes, gif.width, gif.height, null, null, null, null)
                                                 // Handed over as a file, to be sent like one: with words, or taken back.
-                                                onPicked(Attachment(name, "image/gif", bytes, gif.width, gif.height, null, null, null, null))
+                                                // (Without what a program wrote into it, as every picture sent.)
+                                                onPicked(withContext(Dispatchers.Default) { withoutNotes(file) })
+                                            } catch (e: PictureNotSent) {
+                                                problem = e.message
                                             } catch (e: ClientException) {
                                                 problem = e.message
                                             } finally {

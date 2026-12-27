@@ -15,16 +15,16 @@ use std::{
 };
 
 use smaltino_core::{
-    AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, HeldPacks,
-    History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
-    LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview, PackDetails,
-    PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep,
-    Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview,
-    RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security,
-    Session, SessionKeeper, SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving,
-    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
-    TimelineItem, Verification,
+    AccountState, Announcement, App, Attachment, Brought, CallHandle, CallSfu, CallUpdate,
+    Commanded, Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing,
+    HeldPacks, History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels,
+    LinkPreview, LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview,
+    PackDetails, PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy,
+    PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter,
+    RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter,
+    SearchResults, Security, ServerEmoji, ServerEmojiList, Session, SessionKeeper, SignInWays,
+    SignOutRisk, SignalPack, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status,
+    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -62,8 +62,9 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 /// runs its `async` code on threads of 512 KiB, which the first room opened in the simulator
 /// overflowed (2026-11-20); the runtime's threads have stack enough.
 ///
-/// A call given up half-way (a Swift task or a Kotlin coroutine cancelled: the bindings then
-/// drop it) ends its task, which lets go of what it held: timers, connections. The app's own
+/// A call given up half-way (a Kotlin coroutine cancelled: the bindings then drop it) ends its
+/// task, which lets go of what it held: timers, connections. (Swift's bindings, as `UniFFI`
+/// 0.32 makes them, go on waiting when the task is cancelled: `Stopper` is for them.) The app's own
 /// waker is woken by tokio alone, when the task is over, with nothing of the core's held:
 /// waking it runs the app's continuation there and then, which may ask for the answer on the
 /// spot, and a waker the core's futures held could be woken under a lock that the answer
@@ -246,6 +247,17 @@ pub enum ClientError {
     /// this beside it, the core's words for who and why, until they leave or can be reached.
     #[error("{0}")]
     MemberNotSecure(String),
+    /// A pack has more, or larger, pictures than a ZIP of it holds: saving it again would end
+    /// the same way.
+    #[error("{0}")]
+    PackTooLarge(String),
+    /// A picture that cannot go into a pack, or with a message: the others chosen with it can.
+    #[error("{0}")]
+    PictureRefused(String),
+    /// A call was not begun, as the identity of somebody verified in the room has changed: the
+    /// whole sentence for the app to show, and not as what a call ended with.
+    #[error("{0}")]
+    CallNotBegun(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -255,6 +267,9 @@ impl From<smaltino_core::Error> for ClientError {
             smaltino_core::Error::RoomAddressTaken(_) => return Self::AddressTaken(message),
             smaltino_core::Error::RoomAddressInvalid(_) => return Self::AddressInvalid(message),
             smaltino_core::Error::MemberCallNotSecure(_) => return Self::MemberNotSecure(message),
+            smaltino_core::Error::PackTooLarge => return Self::PackTooLarge(message),
+            smaltino_core::Error::PictureRefused(..) => return Self::PictureRefused(message),
+            smaltino_core::Error::CallNotBegun(_) => return Self::CallNotBegun(message),
             _ => {}
         }
         // A refused certificate comes with one word for a reason. What Android itself
@@ -269,8 +284,8 @@ impl From<smaltino_core::Error> for ClientError {
 }
 
 /// What one of the account's own actions (its password, deleting it, signing its devices out,
-/// its email addresses, its recovery) or joining a room failed with, as `ClientError::from` makes
-/// it, with a server not reached and a refusal told apart (`smaltino_core::Failure`): the app
+/// its email addresses, its recovery), joining a room or changing a poll failed with, as
+/// `ClientError::from` makes it, with a server not reached and a refusal told apart (`smaltino_core::Failure`): the app
 /// says those in plain words of its own. What the core said of them goes to the log.
 // By value, to be handed to `map_err` as it is.
 #[allow(clippy::needless_pass_by_value)]
@@ -306,6 +321,30 @@ pub trait QrStepListener: Send + Sync {
 #[uniffi::export(with_foreign)]
 pub trait ExportListener: Send + Sync {
     fn on_progress(&self, progress: smaltino_core::ExportProgress);
+}
+
+/// Told how far an import of another service's pictures is (`smaltino_core::Bringing`).
+#[uniffi::export(with_foreign)]
+pub trait BringingListener: Send + Sync {
+    fn on_progress(&self, progress: smaltino_core::Bringing);
+}
+
+/// Stops a call that takes long and was given this, for an app whose bindings do not
+/// (`InRuntime`): see `smaltino_core::Stopper`.
+#[derive(uniffi::Object)]
+pub struct Stopper(smaltino_core::Stopper);
+
+#[uniffi::export]
+impl Stopper {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self(smaltino_core::Stopper::default()))
+    }
+
+    /// False where it comes too late: the call goes on to its end then.
+    pub fn stop(&self) -> bool {
+        self.0.stop()
+    }
 }
 
 /// Told how sending went in each room, as each one's outcome comes (`smaltino_core::SentTo`).
@@ -422,6 +461,19 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
     })
 }
 
+/// What goes of a picture in a message, or as someone's or a room's own: see
+/// `smaltino_core::picture_for_message`. One that cannot go is refused (`PictureRefused`), in
+/// words that name it by its `name`, where it has one. Takes a while for a large picture whose
+/// file is damaged: never called on the main thread.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export(default(name = None))]
+pub fn picture_for_message(
+    file: Vec<u8>,
+    name: Option<String>,
+) -> Result<smaltino_core::PictureForMessage, ClientError> {
+    Ok(smaltino_core::picture_for_message(&file, name)?)
+}
+
 /// The words of the language the app speaks, for what the core says itself (why something
 /// could not be done, and the like): the app's table of that language, by English wording,
 /// as it reads it (web/src/i18n); empty for English. Called as the app starts, before the
@@ -461,12 +513,21 @@ pub fn room_address_part(typed: String) -> String {
     smaltino_core::room_address_part(&typed)
 }
 
-/// The first link in `text` that a preview could be of, as a preview names it: see
-/// `smaltino_core::first_link`. What a box being written in keys its preview by.
+/// The first link in `text`, which is being written, that a preview could be of, as a preview
+/// names it (`smaltino_core::first_link_written`: none that will be hidden). What a box being
+/// written in keys its preview by.
 #[allow(clippy::needless_pass_by_value)]
 #[uniffi::export]
 pub fn first_link(text: String) -> Option<String> {
-    smaltino_core::first_link(&text)
+    smaltino_core::first_link_written(&text)
+}
+
+/// The words of the box with what is selected hidden, or hidden no more (the formatting bar's
+/// "Spoiler"): see `smaltino_core::hide_selected`. The places are counted in units of UTF-16.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn hide_selected(text: String, start: u32, end: u32) -> smaltino_core::MarkedText {
+    smaltino_core::hide_selected(&text, start, end)
 }
 
 /// The address proposed for a new public room of this name, the part before the colon:
@@ -729,6 +790,12 @@ pub trait PinVisibilityListener: Send + Sync {
     fn on_update(&self, revision: u32);
 }
 
+/// Told whenever a room's pinned messages are to be asked for anew, with a number of its own.
+#[uniffi::export(with_foreign)]
+pub trait PinChangesListener: Send + Sync {
+    fn on_change(&self, number: u32);
+}
+
 /// Receives what the user hears of across the account, now and on every change.
 #[uniffi::export(with_foreign)]
 pub trait HearingListener: Send + Sync {
@@ -852,6 +919,12 @@ pub trait IdentityChangesListener: Send + Sync {
 #[uniffi::export(with_foreign)]
 pub trait CallListener: Send + Sync {
     fn on_update(&self, update: CallUpdate);
+}
+
+/// Receives a room's settings now and whenever they change.
+#[uniffi::export(with_foreign)]
+pub trait RoomSettingsListener: Send + Sync {
+    fn on_update(&self, settings: RoomSettings);
 }
 
 /// Receives a room's details now and whenever they change.
@@ -1669,6 +1742,12 @@ impl Client {
         in_runtime(async move { Ok(self.app.leave_room(&room_id).await?) }).await
     }
 
+    /// Folds the invitations in the list away, or opens them again: [`RoomList`] says so, and
+    /// has them open again once a new one comes.
+    pub async fn fold_invitations(self: Arc<Self>, folded: bool) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.fold_invitations(folded).await?) }).await
+    }
+
     pub async fn invite(
         self: Arc<Self>,
         room_id: String,
@@ -2180,6 +2259,21 @@ impl Client {
         in_runtime(async move { Ok(self.app.tending(&room_id).await?) }).await
     }
 
+    /// How a room is run, and what of that the user may change, now and on every change.
+    // A string from the foreign side arrives owned.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: String,
+        listener: Arc<dyn RoomSettingsListener>,
+    ) -> Result<Arc<Subscription>, ClientError> {
+        let _runtime = RUNTIME.enter();
+        Ok(Subscription::new(self.app.subscribe_room_settings(
+            &room_id,
+            Box::new(move |settings| listener.on_update(settings)),
+        )?))
+    }
+
     /// How a room is run, and what of that the user may change.
     pub async fn room_settings(
         self: Arc<Self>,
@@ -2249,6 +2343,12 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_levels(&room_id, before, levels).await?) }).await
     }
 
+    /// Puts what it takes to do each thing in a room back to what it usually takes. Who has
+    /// which role stays.
+    pub async fn reset_levels(self: Arc<Self>, room_id: String) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.reset_levels(&room_id).await?) }).await
+    }
+
     /// Gives someone in a room a role.
     pub async fn set_role(
         self: Arc<Self>,
@@ -2276,8 +2376,11 @@ impl Client {
 
     /// Has the homeserver wake this device through a push gateway; `account`, a tag of the
     /// app's own for this account, comes back with every push through it (never the Matrix
-    /// ID: the gateway sees it). None where the app has no need of it.
-    #[uniffi::method(default(account = None))]
+    /// ID: the gateway sees it). None where the app has no need of it. `among_several`: the
+    /// device is woken for other accounts too, and the app puts the number on its icon
+    /// itself (`App::set_pusher`).
+    #[uniffi::method(default(account = None, among_several = false))]
+    #[allow(clippy::too_many_arguments)]
     pub async fn set_pusher(
         self: Arc<Self>,
         gateway: String,
@@ -2286,6 +2389,7 @@ impl Client {
         device_name: String,
         language: String,
         account: Option<String>,
+        among_several: bool,
     ) -> Result<(), ClientError> {
         in_runtime(async move {
             Ok(self
@@ -2297,6 +2401,7 @@ impl Client {
                     &device_name,
                     &language,
                     account.as_deref(),
+                    among_several,
                 )
                 .await?)
         })
@@ -2756,60 +2861,147 @@ impl Client {
         in_runtime(async move { Ok(self.app.add_packs(&room_id, &keys).await?) }).await
     }
 
-    /// Uploads a picture into a pack of a room; resolves to the name it got there.
-    #[allow(clippy::too_many_arguments)]
+    /// The server that would be asked for its emoji, by what was typed so far; asks nothing.
+    /// See `App::emoji_server`.
+    #[allow(clippy::needless_pass_by_value)] // (uniffi hands over owned strings)
+    pub fn emoji_server(&self, typed: String) -> Option<String> {
+        self.app.emoji_server(&typed)
+    }
+
+    /// The emoji of a Mastodon server, asked of it. See `App::server_emoji`.
+    pub async fn server_emoji(
+        self: Arc<Self>,
+        server: String,
+    ) -> Result<ServerEmojiList, ClientError> {
+        in_runtime(async move { Ok(self.app.server_emoji(&server).await?) }).await
+    }
+
+    /// The picture of one of them. See `App::server_emoji_picture`.
+    pub async fn server_emoji_picture(
+        self: Arc<Self>,
+        url: String,
+    ) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async move { Ok(self.app.server_emoji_picture(&url).await?) }).await
+    }
+
+    /// Takes some of them along, into a new pack of a room or into the user's own; `listener`
+    /// is told how far it is. Stopped by `stopper` before all pictures are there, it writes
+    /// nothing; `stop` says whether it came in time. See `App::bring_server_emoji`.
+    pub async fn bring_server_emoji(
+        self: Arc<Self>,
+        room_id: Option<String>,
+        title: String,
+        server: String,
+        emoji: Vec<ServerEmoji>,
+        listener: Arc<dyn BringingListener>,
+        stopper: Arc<Stopper>,
+    ) -> Result<Brought, ClientError> {
+        in_runtime(async move {
+            let told: smaltino_core::Callback<smaltino_core::Bringing> =
+                Box::new(move |progress| listener.on_progress(progress));
+            let (room, stopper) = (room_id.as_deref(), &stopper.0);
+            Ok(self
+                .app
+                .bring_server_emoji(room, &title, &server, emoji, told, stopper)
+                .await?)
+        })
+        .await
+    }
+
+    /// The sticker pack behind a link of Signal's, asked of it. See `App::signal_pack`.
+    pub async fn signal_pack(self: Arc<Self>, link: String) -> Result<SignalPack, ClientError> {
+        in_runtime(async move { Ok(self.app.signal_pack(&link).await?) }).await
+    }
+
+    /// The picture of one of its stickers. See `App::signal_sticker`.
+    pub async fn signal_sticker(
+        self: Arc<Self>,
+        link: String,
+        id: u32,
+    ) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async move { Ok(self.app.signal_sticker(&link, id).await?) }).await
+    }
+
+    /// Makes a pack of it, a new one of a room or in the user's own; `listener` and `stopper`:
+    /// as for `bring_server_emoji`. See `App::bring_signal_pack`.
+    pub async fn bring_signal_pack(
+        self: Arc<Self>,
+        room_id: Option<String>,
+        title: String,
+        link: String,
+        listener: Arc<dyn BringingListener>,
+        stopper: Arc<Stopper>,
+    ) -> Result<Brought, ClientError> {
+        in_runtime(async move {
+            let told: smaltino_core::Callback<smaltino_core::Bringing> =
+                Box::new(move |progress| listener.on_progress(progress));
+            let (room, stopper) = (room_id.as_deref(), &stopper.0);
+            Ok(self
+                .app
+                .bring_signal_pack(room, &title, &link, told, stopper)
+                .await?)
+        })
+        .await
+    }
+
+    /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`), in
+    /// words that name it as its `file` is called, where the user knows one.
+    #[uniffi::method(default(file = None))]
     pub async fn add_to_pack(
         self: Arc<Self>,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
         usage: PackUse,
+        file: Option<String>,
     ) -> Result<String, ClientError> {
         in_runtime(async move {
-            Ok(self
+            let added = self
                 .app
-                .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
-                .await?)
+                .add_to_pack(&room_id, &key, &name, bytes, usage)
+                .await;
+            Ok(added.map_err(|e| e.of_file(file))?)
         })
         .await
     }
 
-    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
-    /// taken gets a number. Resolves to the name it got.
-    #[allow(clippy::too_many_arguments)]
+    /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
+    /// number. Resolves to the name it got.
+    #[uniffi::method(default(file = None))]
     pub async fn fill_pack(
         self: Arc<Self>,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
+        file: Option<String>,
     ) -> Result<String, ClientError> {
         in_runtime(async move {
-            Ok(self
-                .app
-                .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
-                .await?)
+            let added = self.app.fill_pack(&room_id, &key, &name, bytes).await;
+            Ok(added.map_err(|e| e.of_file(file))?)
         })
         .await
     }
 
-    /// Uploads a picture, for a pack: resolves to its `mxc://` address.
+    /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of
+    /// it, for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
+    #[uniffi::method(default(file = None))]
     pub async fn upload_for_pack(
         self: Arc<Self>,
-        mime: String,
+        name: String,
         bytes: Vec<u8>,
-    ) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.upload_for_pack(&mime, bytes).await?) }).await
+        file: Option<String>,
+    ) -> Result<PackImage, ClientError> {
+        in_runtime(async move {
+            let uploaded = self.app.upload_for_pack(&name, bytes).await;
+            Ok(uploaded.map_err(|e| e.of_file(file))?)
+        })
+        .await
     }
 
-    /// Puts uploaded pictures into the user's own pack, kept with the account.
+    /// Puts uploaded pictures into the user's own pack.
     pub async fn put_in_own_pack(
         self: Arc<Self>,
         images: Vec<PackImage>,
@@ -2984,6 +3176,22 @@ impl Client {
             Subscription::new(self.app.subscribe_pin_visibility(Box::new(move |revision| {
                 listener.on_update(revision);
             })))
+        })
+        .await
+    }
+
+    /// Tells `listener` whenever a room's pinned messages are to be asked for anew: another is
+    /// pinned, or one of them was deleted or corrected, however far back it lies.
+    pub async fn subscribe_pin_changes(
+        self: Arc<Self>,
+        room_id: String,
+        listener: Arc<dyn PinChangesListener>,
+    ) -> Result<Arc<Subscription>, ClientError> {
+        in_runtime(async move {
+            Ok(Subscription::new(self.app.subscribe_pin_changes(
+                &room_id,
+                Box::new(move |number| listener.on_change(number)),
+            )?))
         })
         .await
     }
@@ -3403,6 +3611,12 @@ impl Timeline {
         in_runtime(async move { Ok(self.handle.report(&id, reason.as_deref()).await?) }).await
     }
 
+    /// Whether the reader has the end of the conversation before them, the app in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) {
+        self.handle.watching(watching);
+    }
+
     /// Notes that the conversation was read up to this event and is being left.
     pub async fn mark_left_at(self: Arc<Self>, event_id: String) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle.mark_left_at(&event_id).await?) }).await
@@ -3443,6 +3657,26 @@ impl Timeline {
                 .handle
                 .send_poll_to(&question, &answers, several, hidden, reply_to.as_deref())
                 .await?)
+        })
+        .await
+    }
+
+    /// Changes the user's own poll before anyone votes or the poll ends. The server is asked
+    /// whether anybody has: one that is not reached, or refuses, is told apart
+    /// (`account_error`), and nothing is changed.
+    pub async fn edit_poll(
+        self: Arc<Self>,
+        id: String,
+        question: String,
+        answers: Vec<String>,
+        several: bool,
+        hidden: bool,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            self.handle
+                .edit_poll(&id, &question, &answers, several, hidden)
+                .await
+                .map_err(account_error)
         })
         .await
     }
@@ -3654,9 +3888,9 @@ mod tests {
         assert_eq!(depth, 64);
     }
 
-    /// A call that the app gives up (a Swift task cancelled, a Kotlin coroutine cancelled: the
-    /// bindings drop it, as `rust_future_free` does) ends its work in the runtime, and lets go
-    /// of what it held there.
+    /// A call that the app gives up (a Kotlin coroutine cancelled: the bindings drop it, as
+    /// `rust_future_free` does) ends its work in the runtime, and lets go of what it held
+    /// there.
     #[test]
     fn a_call_given_up_stops_its_work() {
         /// Says when it is let go of.

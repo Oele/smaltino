@@ -17,6 +17,7 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,15 +85,18 @@ class SafetyTest : AppTest() {
         assertTrue("the rules not asked again", none("community-rules"))
     }
 
-    /** Google Play's build, not agreed to: the way back is signing out, to the form. */
+    /** Google Play's build, not agreed to: the way back is signing out, asked first, to the form. */
     @Test
     fun theCommunityRulesCanBeLeftBySigningOut() {
         assumeTrue("only Google Play's build asks for the community rules", storeBuild)
         val name = "bea$run"
-        register(name, "bea-secret-1", agreed = false)
+        val bea = register(name, "bea-secret-1", agreed = false)
         signIn(name, "bea-secret-1")
         waitFor("the community rules", hasTestTag("community-rules"))
         app.onNodeWithTag("rules-sign-out").performClick()
+        waitFor("the question", hasTestTag("rules-sign-out-question"))
+        waitFor("of which account", hasText(t("You are signing out of {account} on this device.", "account" to bea)))
+        app.onNodeWithTag("rules-sign-out-confirm").performClick()
         waitFor("the sign-in form", hasTestTag("server"))
         assertTrue("no rooms", none("me"))
     }
@@ -117,9 +121,7 @@ class SafetyTest : AppTest() {
         val token = token(name, "fay-secret-1")
         val kept = runCatching { accountData(fay, token, RULES_TYPE) }
         assertTrue("nothing agreed in the account's data: $kept", kept.exceptionOrNull()?.message.orEmpty().contains(" 404"))
-        app.onNodeWithTag("me").performClick()
-        waitFor("the account's tabs", hasTestTag("tab-profile"))
-        app.onNodeWithTag("tab-profile").performClick()
+        openSettings(SettingsPage.ABOUT)
         app.onNodeWithTag("about-rules").performScrollTo()
         waitFor("the rules under About", hasTestTag("about-rules") and hasText(t("Community rules")) and hasText("smaltino.org/terms"))
     }
@@ -131,8 +133,7 @@ class SafetyTest : AppTest() {
         register(name, "log-secret-1")
         signIn(name, "log-secret-1")
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ABOUT)
         app.onNodeWithTag("about-report").performScrollTo()
         waitFor("the way to report", hasTestTag("about-report") and hasText(t("Report a problem")))
         shot("diagnostic-entry")
@@ -191,16 +192,14 @@ class SafetyTest : AppTest() {
         waitFor("back in About", hasTestTag("about-report"))
     }
 
-    /** Under About in the account's profile: a mail to the project, its help, the rules, the version. */
+    /** On the settings' page About: a mail to the project, its help, the rules, the version. */
     @Test
     fun aboutSaysWhereToWriteAndWhereHelpIs() {
         val name = "cas$run"
         register(name, "cas-secret-1")
         signIn(name, "cas-secret-1")
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        waitFor("the account's tabs", hasTestTag("tab-profile"))
-        app.onNodeWithTag("tab-profile").performClick()
+        openSettings(SettingsPage.ABOUT)
         app.onNodeWithTag("about-contact").performScrollTo()
         waitFor("the contact", hasTestTag("about-contact") and hasText(t("Contact")) and hasText("hello@smaltino.org"))
         waitFor("the help", hasTestTag("about-help") and hasText(t("Help")) and hasText("smaltino.org/help"))
@@ -258,9 +257,7 @@ class SafetyTest : AppTest() {
         assertTrue("the room marked 18+ left out", app.onAllNodes(hasText("Glaze $run night")).fetchSemanticsNodes().isEmpty())
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
-        app.onNodeWithTag("me").performClick()
-        waitFor("the account's tabs", hasTestTag("tab-settings"))
-        app.onNodeWithTag("tab-settings").performClick()
+        openSettings(SettingsPage.CONVERSATIONS)
         app.onNodeWithTag("adult-rooms-on").performScrollTo()
         waitFor(
             "the setting, off",
@@ -273,7 +270,7 @@ class SafetyTest : AppTest() {
         waitUntil("kept with the account") {
             runCatching { accountData(eli, eliToken, "net.oele.smaltino.directory").getBoolean("adult_rooms") }.getOrDefault(false)
         }
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
         waitFor("the rooms", hasContentDescription(t("New chat, room or space")))
         search()
         waitFor("the room marked NSFW", hasText("Glaze $run NSFW"))

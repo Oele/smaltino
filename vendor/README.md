@@ -510,6 +510,83 @@ The crate's own unit tests build again with this change since 2026-12-18: the
 from the SDK's `matrix-sdk-crypto-0.21.0` tag with all of `matrix-sdk-crypto.patch` applied
 (`cargo test -p matrix-sdk-crypto --lib`), its 484 unit tests passed then, one ignored.
 
+## matrix-sdk-crypto, matrix-sdk-base and matrix-sdk 0.21.0 + a request to verify waits for the keys of who asks
+
+Ours, added on 2026-12-26, in matrix-sdk-crypto's `src/verification/early_requests.rs` (new),
+`src/verification/machine.rs`, `src/verification/requests.rs`, `src/verification/cache.rs`,
+`src/verification/mod.rs` and `src/machine/mod.rs`, in matrix-sdk-base's `src/client.rs`, and in
+matrix-sdk's `src/encryption/mod.rs` (each says so at its top); about 580 lines in
+`matrix-sdk-crypto.patch`, five in `matrix-sdk-base.patch` and 60 in `matrix-sdk.patch`. Not
+upstream: the fault is reported as matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main`
+of 2026-12-26 still ignores such a request.
+
+Why it is needed: the crypto machine takes a request to verify only from a device whose keys it
+has, and ignored any other ("Could not retrieve the device data for the incoming verification
+request"), for good: a message is handed to it once. That is what someone meets who has started
+over, with a new identity on a new device, the best reason there is to verify them again: the
+new device does not know the devices of the one who verified them yet. So it is for a new
+device that asks the user's others to verify it, where the server is late in telling them of it.
+The core fetched the keys, so that asking again worked, but nobody was told to.
+
+What is different now:
+
+- A request from a device that is not known is kept, for as long as a request stands (ten
+  minutes from when it was sent), and taken up when a `/keys/query` response has brought the
+  device. The machine asks for no keys itself: the core does (`Verifier::learn_who_asks`), for
+  as long as `is_verification_request_waiting` says that the request waits. (That looks first
+  whether the device is known by now: the SDK's news of devices is sent out just before the
+  machine takes requests up.) Of one device the latest request is kept, and one that waited is
+  called off if a verification with its sender is going on by then, which it would end.
+- Anybody can have a request kept, so few are: four of one person, and 32 of all but our user
+  together. Our user's own make room for nobody. Of the others one that was sent in a room, which
+  takes being in one with our user, makes no room for one that was sent to the device.
+- One that waits is let go of by whatever message follows it, from the one who asked or from our
+  user: it was called off, or our user has answered it on another device. That it is over is
+  remembered as well: in a room the request itself can still be read late. It is so in a list of
+  its own, as short as that of the requests, for anybody can say it of requests that never were.
+- A request that this device has, and that our user answers or declines in the room from another
+  device, ends here with `m.accepted`. The machine looked for the request under our user, and it
+  is kept under the one who asked, so it stayed open.
+- A request that has ended here is ignored when it comes by again, for as long as it is
+  remembered: the last eight with one person, and 64 of all but our user together. (It was 64 of
+  all, which one stranger could fill. Now that takes eight of them.) The sync brings a room's
+  messages a second time when the room is opened, and the machine, which removes what has ended
+  (`garbage_collect`), made a new request of it. If the sender had asked again since, as a
+  Smaltino does by itself when an answer could not be read in time, `insert_request` called both
+  off: "The verification was called off". (It also called off a new request, and
+  `VerificationCache::insert` a new comparison, over one that was done and not removed yet.)
+- So is a request in a room that is older than the last one of the same device that was taken up,
+  or waits; also where it waited itself, and the device became known in another way than by a
+  `/keys/query` response here.
+- What waits and what is remembered is in memory, and `BaseClient::regenerate_olm` makes the
+  machine anew where another process had the store meanwhile, as the extension that shows
+  notifications on an iPhone does. The new machine takes both over
+  (`OlmMachine::take_over_verification_requests`). Not a request that was taken up already: it
+  works with the store of the machine it is of. That is as in the published SDK. Such a request
+  stays on screen, but what the other side says after that is not matched to it, and it has to
+  be asked again.
+- `Encryption::receive_late_verification_event` hands the machine a message of a room that could
+  be decrypted only after it had arrived. The SDK shows such a message but does not hand it over
+  (its event cache decrypts it, and the crypto machine is not told). The core used to turn such
+  a request away, to be asked again, which is how the first one came by again after the second.
+- `Encryption::get_verification_requests` tells of all the requests there are with a person, for
+  the core to end those before it makes one itself: `insert_request` would end both.
+
+The tests: `src/verification_early_tests.rs` of the core has two crypto machines meet each of
+these without a server; `src/verification_server_tests.rs` has the core before a server that says
+what the test wants, for what a real one cannot be brought to (another process on the store is
+there); and `crates/smaltino-core/tests/early_request/` has the whole of it with a lab server, as
+`verification_request_from_a_device_the_receiver_was_not_told_of` in `faults.rs` has for the
+devices of one person. Each was seen to fail without the part of the change that it is about,
+those with a lab server on both, but for two that say what must stay as it was:
+`a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over` and
+`a_request_that_an_older_smaltino_turns_away_is_asked_again`.
+
+When it can go: when a release of the SDK keeps a request until it knows the device (#5007) and
+hands over what its event cache decrypts late, and a request that comes by again does not end
+the one after it. (The first of the core's tests would then fail to build, for want of
+`is_verification_request_waiting`; the lab's say whether it works.)
+
 ## matrix-sdk-crypto and matrix-sdk 0.21.0 + a done that arrives before our user confirms the scan of our QR code
 
 Ours, added on 2026-12-25, in matrix-sdk-crypto's `src/verification/qrcode.rs` and
@@ -885,6 +962,32 @@ proposed the same fix upstream, with a test, as
 [#7173](https://github.com/matrix-org/matrix-rust-sdk/pull/7173) ("Allow an event-focused cache
 to be created again after a failed start", opened 2026-10-01); it was closed unmerged for
 inactivity on 2026-11-14. No issue about it.
+
+## matrix-sdk 0.21.0 + a part of a room that is opened again is as the room is now
+
+Ours, added on 2026-12-26, in `src/event_cache/caches/event_focused/mod.rs` and
+`src/event_cache/caches/mod.rs` of `matrix-sdk/` (each says so at its top):
+`RoomEventCaches::event_focused` asks the server for the events around the message once more
+where it holds them from before and nobody looks at them (`EventFocusedCache::refresh`). It
+waits five seconds at most; without an answer they stay what they were. And `/context` is asked
+before the lock on the state of the caches is taken for writing, not while it is held; so are the
+older and newer events around it (`paginate_backwards`, `paginate_forwards`), which are taken in
+only where the gap they were asked for is still there. About a hundred and fifty lines, in
+`matrix-sdk.patch`.
+
+Why it is needed: an event-focused cache is kept for as long as the app runs, and "isn't
+listening to live update" (`handle_joined_room_update`). A timeline that is open hears of
+corrections and deletions by itself, but one opened again at a message took the kept events: a
+message corrected in between had its old words, was forwarded with them, and one that was deleted
+in between was there again. The lock is one for all the caches of all the rooms: a slow answer
+held up every room. `a_part_of_a_room_opened_again_is_as_it_is_now` in
+`crates/smaltino-core/tests/lab.rs` and `a_page_around_a_message_on_its_way_holds_no_conversation_up`
+in its `faults.rs` fail without the change.
+
+What it leaves: two timelines at the same message at once share the events of the first.
+
+When it can go: when a release tells event-focused caches of what happens in the room, or lets go
+of one that nobody looks at. Not upstream: 0.21.0 does neither.
 
 ## matrix-sdk 0.21.0 + a request refused because the account is locked or suspended is told
 
@@ -1543,6 +1646,27 @@ When it can go: when a release of matrix-sdk-ui takes the senders' profiles anew
 member list was loaded, or `receive_all_members` reports the changes of who goes by which name
 as a sync does (the three tests pass without the change).
 
+## matrix-sdk-ui 0.21.0 + no receipt of a thread for its first message
+
+Ours, added on 2026-12-25, in `TimelineController::should_send_receipt`
+(`src/timeline/controller/mod.rs`); about 20 lines in `matrix-sdk-ui.patch`. No issue about it
+upstream was looked for yet; not reported.
+
+A thread's timeline shows the message it hangs under at its head, but that message is in the
+main timeline, and read there. The SDK pointed a read receipt with the thread's `thread_id` at
+it in two cases: marked as read while the thread had no answers (yet: before they were loaded
+too), and while its latest one was the reader's own, where the SDK looks back for the latest
+message of someone else. Synapse answers such a receipt with HTTP 400, so that marking the
+thread as read failed. Now such a receipt is not sent; with only answers of the reader's own the
+receipt goes to the latest of those where the thread is marked as read, as it does in a room.
+The main timeline's receipt for the same message goes as ever.
+
+Tested by `a_threads_first_message_gets_no_receipt_of_the_thread`
+(`crates/smaltino-core/tests/faults.rs`), which counts at the lab proxy: without the change it
+failed on Synapse with that 400.
+
+When it can go: when that test passes without the change.
+
 ## Gone with the move to 0.21.0
 
 On 2026-12-18 these changes went, as 0.21.0 has each of them as we had taken it over (and as
@@ -1996,3 +2120,286 @@ none on the server either (an invitation accepted right after starting a convers
 one whose sync is held.
 
 When it can go: when a release of matrix-sdk applies its own change of `m.direct`.
+
+## matrix-sdk and matrix-sdk-ui 0.21.0 + an answer quotes the message as it is now
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`Room::load_or_fetch_event_as_it_is` in
+`src/room/mod.rs`, `find_event_as_it_is` and `lies_before_a_gap` in
+`src/event_cache/caches/room/`) and `matrix-sdk-ui.patch` (`src/timeline/event_item/content/reply.rs`,
+`event_handler.rs`, `traits.rs`, `controller/`). Not reported upstream.
+
+Why it is needed: an answer whose message is not in the timeline quotes what
+`fetch_details_for_event` loads of it, and that was the event as it was first written:
+
+- A correction of it was not looked at, neither one this device holds nor one the server bundles
+  in its answer. The quote had the old words until somebody scrolled up to the message.
+- A message that this device holds from before a gap in what the sync brought is as it was then.
+  One deleted in the gap was still quoted, with its words.
+- A correction that came while the conversation was open changed the quote only where the message
+  itself was in the timeline.
+
+What it does: the event is loaded with the corrections that the event cache holds, and the latest
+valid one counts (`check_validity_of_replacement_events`, by when it was made, as the
+specification says). Where a gap lies between the event and the newest one, or its place is not
+known, the server is asked for it, once and for three seconds at most; without an answer it is as
+the device has it, and so it is where this device cannot read the server's. The corrections that the
+sync brought since the gap (`events_since_a_gap`) count with the server's answer, also those that
+came while it was waited for; those held from before it do not: one may have been deleted in the
+gap, and the server bundles the one that counts. The latest answer under a thread is shown with its corrections too, those this
+device holds: the timeline waits for that one, so the server is not asked. And a correction that
+comes at the end of a timeline without the message in it is taken over by the answers that quote it,
+where its sender is the message's, and it is encrypted if the room is.
+
+`crates/smaltino-core/tests/faults.rs` has it: `an_answer_quotes_what_the_message_says_now` and
+`an_answer_quotes_a_corrected_message_that_this_device_holds_without_asking`.
+
+When it can go: when a release of matrix-sdk-ui applies corrections to an embedded event and
+does not take an event from before a gap for what it is now (the tests pass without the change).
+
+## matrix-sdk-ui 0.21.0 + a message whose formatting is without end is taken without it
+
+Ours, 2026-12-26: `matrix-sdk-ui.patch` (`src/html_bounds.rs`, a file of ours, and its calls in
+`src/timeline/event_item/content/message.rs` and `src/notification_client.rs`; and `html5ever`
+in its `Cargo.toml`, the version that ruma-html has). Not reported upstream.
+
+Why it is needed: matrix-sdk-ui sanitizes the HTML of every message with ruma-html, whose tree is
+taken apart by functions that call themselves for every level. An event has room for fifteen
+thousand `<b>`, which took the app out of its stack: in WebAssembly from some ten thousand levels
+on, and natively from some twenty thousand for each megabyte of stack. And as HTML has formatting
+go on in the paragraphs after it, four hundred elements and five thousand paragraphs made two
+million.
+
+What it does: where the number of tags cannot say that it is all right, the same parser is run
+once without making the tree, and what is deeper than five hundred or larger than an event can be
+by itself is dropped: the message has its plain text. The core asks the same wherever it reads the
+HTML of a message itself: for what is shown (`safe_html`: a caption too), searched and announced.
+
+`crates/smaltino-core/src/timeline.rs` has it (`a_message_too_deep_to_be_read_has_no_formatting`
+and its neighbours), and `tests/faults.rs`
+(`a_message_formatted_without_end_is_shown_in_plain_words`).
+
+When it can go: when ruma-html bounds what it makes of a string, and takes it apart without
+calling itself.
+
+## matrix-sdk 0.21.0 + a request to verify is a room's latest event
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`filter_any_message_like_event_content` in
+`src/latest_events/latest_event/builder.rs`, and the crate's own test of it). Not reported upstream.
+
+Why it is needed: matrix-sdk passes over an `m.key.verification.request` when it looks for a
+room's latest event, while the room counts it as unread and the timeline has it. In the list a
+conversation with nothing else in it said "Room updated" with an unread message beside it, and any
+other showed the message before it as if that were the unread one.
+
+`crates/smaltino-core/tests/faults.rs` has it:
+`two_who_share_no_encrypted_room_see_each_other_verified`.
+
+When it can go: when a release of matrix-sdk takes it for a latest event too.
+
+## matrix-sdk 0.21.0 + whether a person's identity is the one remembered
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`UserIdentity::has_pin_violation` in
+`src/encryption/identities/users.rs`). Not reported upstream.
+
+Why it is needed: a person who was verified and no longer is (`has_verification_violation`) may
+have another identity, or the user may have one: a new identity of one's own never vouched for
+them. matrix-sdk tells the two not apart, so the app said "Alice's identity has changed since you
+verified them" of everybody the user had verified, after starting over themselves. That theirs is
+not the one remembered is known to matrix-sdk-crypto (`identity_needs_user_approval`), and this
+hands it on.
+
+`crates/smaltino-core/tests/lab.rs` has it: `shields_and_identities_that_changed`.
+
+When it can go: when a release of matrix-sdk tells the pin violation of an identity.
+
+## matrix-sdk-base and matrix-sdk 0.21.0 + a thread's count is kept as the server said it
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`ThreadInfo::from_server` in
+`src/event_cache/thread.rs`) and `matrix-sdk.patch` (`src/event_cache/caches/thread_count.rs`, a
+file of ours, and its calls in `caches/room/state.rs` and `caches/thread/state.rs`). Not reported
+upstream; item 3 of [#7200](https://github.com/matrix-org/matrix-rust-sdk/issues/7200) is near it.
+
+Why it is needed: the server says how many answers a thread has with its root, in `m.relations`,
+and the event cache takes that off every event it stores. A root that came by paging back had its
+"3 replies" for as long as the app ran; read from the store at the next start, it had none. And an
+answer that came to such a thread had it counted from what the store holds, the latest from the
+server and the new one: "2 replies" where there were four.
+
+What it does: what the server said (how many, which was the latest and when that was sent) is kept
+in the thread's `ThreadInfo`, and the answers that are newer count with it; where more are held
+than that, those are counted, as before. (When the latest was sent is read from its JSON: the
+event that matrix-sdk-common makes of it says that it was sent no later than the thread's root.) An answer that is deleted goes off it, where this device
+holds that answer; else it does with the next word of the server. An answer from a device whose
+clock is behind counts with the next word of the server too: it seems older than the latest one.
+
+`crates/smaltino-core/tests/lab.rs` has it:
+`a_thread_from_before_keeps_its_count_when_the_app_starts_again`.
+
+When it can go: when a release of matrix-sdk keeps the count that comes with a thread's root (the
+test passes without the change).
+
+## matrix-sdk-ui 0.21.0 + how far a room is read, without its mark "unread"
+
+Ours, 2026-12-26: `matrix-sdk-ui.patch` (`Timeline::send_fully_read` in `src/timeline/mod.rs`).
+Not reported upstream.
+
+Why it is needed: `Timeline::send_single_receipt` with `m.fully_read` also takes the user's mark
+"unread" (`m.marked_unread`) off the room, sent or not. A room that the user marks as unread from
+its open conversation is left at that moment, which notes how far it was read: the mark was gone
+again a tenth of a second after it was set. The core knows which marks are newer than the
+conversation, and takes the others away itself (`crates/smaltino-core/src/marks.rs`).
+
+What it does: the same request where `send_single_receipt` would send one, and nothing else.
+
+`crates/smaltino-core/tests/lab.rs` has it: `a_mark_set_while_the_conversation_is_open_stays`.
+
+When it can go: when a release of matrix-sdk-ui sends `m.fully_read` without unsetting the flag,
+or lets the caller say so.
+
+## matrix-sdk-base 0.21.0 + the OlmMachine made anew waits for nobody without end
+
+Ours, 2026-12-26: `matrix-sdk-base.patch` (`BaseClient::regenerate_olm` in `src/client.rs`, some
+twelve lines). Not reported upstream yet; the code there was the same in 0.21.0.
+
+Why it is needed: when another process had the key store (on iOS the extension that is woken for a
+notification), the app reads its keys anew as soon as it has the store back: `regenerate_olm`
+takes the write lock on the `OlmMachine`. Several functions of the SDK hold a read guard of it
+while they ask the server something, and take a second one to put the answer away
+(`Encryption::request_user_identity`, `query_own_keys`, `ensure_initial_key_query` and
+`ensure_device_keys_upload` among them). Tokio's lock is fair: once a writer waits, no reader gets
+in any more. So the second guard waited for the writer and the writer for the first guard, for
+good, and until the app was ended nothing encrypted was sent or read.
+
+What it does: the writer waits a quarter of a second at a time, and gives up its place in the
+queue in between, in which who holds a guard gets the second one and is done. One place, and not
+every function that holds a guard too long: the next one would be forgotten.
+
+`crates/smaltino-core/tests/two_processes.rs` tests it, without a homeserver of the lab.
+
+When it can go: when a release of matrix-sdk holds no guard of the `OlmMachine` over a request.
+
+## matrix-sdk-crypto and matrix-sdk-base 0.21.0 + a new OlmMachine takes over who listened to the old one
+
+Ours, 2026-12-26: in matrix-sdk-crypto `src/store/crypto_store_wrapper.rs` (`News`,
+`take_over_news`), `src/store/mod.rs` and `src/machine/mod.rs` (`OlmMachine::take_over_news`),
+and in matrix-sdk-base two lines of `BaseClient::regenerate_olm` in `src/client.rs`; about a
+hundred lines. Not reported upstream yet.
+
+Why it is needed: where another process had the key store (on iOS the extension that is woken for
+a notification), the app makes its `OlmMachine` anew. Those who listen to the machine are to
+notice by the end of their stream: the redecryptor then tries what is unreadable once more, for the
+other process can have fetched its key, and listens to the new machine. A stream ends when the old
+machine's store is gone. But `Store::devices_stream` and `Store::user_identities_stream` hold on to
+it themselves (each has the machine's `VerificationMachine`), so for as long as anybody follows
+devices or identities (the account's security, an open conversation, whoever waits for the keys of
+who asks to verify) no stream ended, and none told anything any more. The app heard of no key from
+then on: a message whose key came after it stayed "Waiting for this message" until the app was
+started again. And of the identities and devices it heard nothing either.
+
+What it does: the new machine tells its news of identities, devices, secrets and key bundles where
+the old one told it, so that who listens goes on listening; and the old one's streams of room keys
+end at once, whoever holds on to it, for their readers are made for that. (Key bundles: the SDK's
+own task that takes them in listens once and for all; a note there says that this is not enough on
+iOS.) What a followed device or identity can do itself (`Device::request_verification`, say) still
+goes by the machine it was asked of; the core uses none of that.
+
+`src/machine_anew_tests.rs` of the core tests it on two machines, and
+`a_key_that_comes_late_is_heard_of_after_another_process_had_the_store` in
+`crates/smaltino-core/tests/lab.rs` with an app, a server and another process.
+
+When it can go: when a release of the SDK has those streams end, or go on, by itself where the
+machine is made anew.
+
+## matrix-sdk and matrix-sdk-base 0.21.0 + a correction deleted with its message says so
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`src/room/redact_correction.rs`, which is new, and
+`Room::redact_correction` in `src/room/mod.rs`; `RoomSendQueue::redact_correction` in
+`src/send_queue/mod.rs`) and `matrix-sdk-base.patch` (`corrects` in `QueuedRequestKind::Redaction`
+and `SentRequestKey::Redaction`, `src/store/send_queue.rs`). Not reported upstream: the field is
+our own.
+
+Why it is needed: a message that is deleted takes its corrections along
+(`crates/smaltino-core/src/deleted_whole.rs`). What is left of a deleted correction does not say
+that it was one, so whoever loads the history later sees one more deleted message. The deletion
+says it, in `net.oele.smaltino.correction_of` (the ID of the message), where the server keeps a
+field of the request that the specification does not name: Synapse does (looked at on
+2026-12-26). The request of ruma has no room for another field, and what the send queue holds
+had none for it either; and a deletion should go through that queue, as the message's own does,
+to be sent also when there is no connection at the moment.
+
+What it does: the same request with one more field, where the queue was told that what is
+deleted is a correction. What an older version of the app left in the queue is read as it was,
+and an older version reads what this one left there, without the field.
+
+`crates/smaltino-core/tests/lab.rs` has it: `a_deleted_message_takes_its_corrections_along`.
+
+When it can go: when Matrix has a way to delete a message with all that belongs to it (MSC3912
+proposes one) and the servers have it, or when matrix-sdk lets a deletion carry more fields.
+
+## matrix-sdk 0.21.0 + a file is sent as the kind its info is of
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`make_media_type!` in `src/room/mod.rs`, some ten lines).
+Not reported upstream.
+
+Why it is needed: an attachment became a picture, a video, sound or a file by its media type
+alone. A picture that was sent as a file (`m.file` with `image/png`), or sound whose media type
+is `application/ogg`, was another kind of message once it was sent on, and lost what it was sent
+with: `AttachmentConfig::extra_content` cannot say it, as the fields the SDK writes itself win.
+
+What it does: where an `AttachmentInfo` is given, its kind is the message's. Without one the media
+type says it, as before; and so it comes to the same for a new attachment, whose info
+`FileParts::of` makes by its media type.
+
+`crates/smaltino-core/tests/forwarding.rs` has it: `a_file_goes_on_with_all_that_was_said_of_it`.
+
+When it can go: when a release of matrix-sdk lets the caller say what kind of message a file is.
+
+## matrix-sdk 0.21.0 + nothing is sent to someone verified whose identity changed
+
+Ours, added on 2026-12-26, in `src/room/futures.rs`, `src/room/mod.rs`,
+`src/send_queue/mod.rs` and `src/encryption/mod.rs` of `matrix-sdk/` (each says so at its top):
+`SendRawMessageLikeEvent`,
+which every message, reaction, edit, poll, place and custom event goes through, is refused in an
+encrypted room where somebody the user had verified has another identity since
+(`Room::refuse_for_changed_identities`), until the user has verified them again or withdrawn the
+verification. The error is the SDK's own for it
+(`SessionRecipientCollectionError::VerifiedUserChangedIdentity`). The send queue takes it for one
+that passes: the request keeps its place and the room's queue stops, until the core sets it going
+again (`crates/smaltino-core/src/held.rs`). What waited there for thirty seconds or more has the
+keys of the verified members asked for first, and a file is refused before it is sent up. About a
+hundred and fifty lines, in `matrix-sdk.patch`.
+
+What goes encrypted straight to devices, which is how a call hands out the key to one's sound and
+picture (`Encryption::encrypt_and_send_raw_to_device`, called by Vermiculatum with every strategy
+of the SDK's that lets a call go on), leaves out the devices of such a person, and the others get
+it. What it kept from whom is told to whoever listens (`Encryption::held_back_to_devices`, a
+`HeldBackToDevices`): the core does while it is in a call (`crates/smaltino-core/src/call_unheard.rs`),
+has the apps say who cannot hear or see us, and sends them that key as soon as it is settled. With
+nobody listening they come back among the devices it did not reach, as one does with which no
+session could be made, and Vermiculatum tries those again by itself, a minute apart at most. Without
+all this a device of the new identity that joined a call going on was handed the key: the SDK's
+strategies either give it to everybody, or give it to nobody in the call while one such person is in
+it, or leave out everybody who was never verified.
+
+What goes out all the same: what verifies them again (`m.key.verification.*` and its request, which
+are messages in that very room), what says who is in a call and that a ring is declined
+(`goes_all_the_same`), a redaction, a receipt, and the room's state.
+
+What the SDK does by itself, and why that was not enough. By default (`CollectStrategy::AllDevices`)
+nothing: it shares the room's keys with the new identity's devices. Told to use
+`CollectStrategy::ErrorOnVerifiedUserProblem`, sharing a room key fails with that error, but (1) a verified person's new device that is not signed yet fails it too,
+which happens at every sign-in of theirs; (2) it stands only where a room key is about to be
+shared, so that what is not encrypted (a reaction) goes, as does what is sent with a key that was
+shared just before; (3) it keeps back the very messages that verify them again; (4) it counts as
+changed also those whose identity is the one that was verified, where the user has another one of
+their own; and (5) the send queue gives such a request up for good.
+
+`crates/smaltino-core/tests/held_back.rs` fails without the change:
+`what_waited_without_a_connection_waits_on_and_goes_when_verified_again` for the queue, the
+core refusing the rest before it gets here, and for what goes to devices
+`what_goes_to_devices_leaves_out_whoever_changed`, `a_call_going_on_gives_a_new_identity_no_key`
+and `whoever_changes_in_a_call_is_unheard_from_the_next_key_on`.
+
+When it can go: when the SDK has a strategy that refuses only for a changed identity, for all that
+goes to the room, lets verification through, and has the send queue wait for it; and one that
+leaves such a person out of what goes to devices.

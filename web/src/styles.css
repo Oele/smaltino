@@ -66,6 +66,12 @@
 /* The landmark around the conversation takes no part in the layout. */
 .pane { display: contents; }
 * { box-sizing: border-box; }
+/* What Unicode has as an emoji by itself (❌, ✅, a flag) comes in colour from the device's emoji
+   font, also where a typeface before it has a plain drawing of that one character: the system's
+   own is in every family here (fonts.ts), and with Ubuntu's a ❌ was a thin black cross beside a
+   ✅ in colour. What is a sign unless said otherwise (✔, ☎) stays one. On every element, and
+   over all rules: each `font` in these styles sets it back. */
+*, ::before, ::after { font-variant-emoji: unicode !important; }
 html, body, #root { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); }
 /* The window, as the layout measures it. The widths at which the layout changes (one pane or two,
@@ -108,7 +114,8 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 
 /* Sign-in */
 .login { width: min(100%, 22rem); display: grid; gap: var(--space-l); }
-.login h1 { font-size: 2rem; letter-spacing: -0.02em; color: var(--accent); }
+/* (With a line of its own height, for a title that takes two: it had that of the text around it.) */
+.login h1 { font-size: 2rem; line-height: 2.5rem; letter-spacing: -0.02em; color: var(--accent); }
 /* The step after signing in (ConfirmDevice.tsx): the account's name breaks rather than run off a narrow device. */
 .confirm-device { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .confirm-device .login { width: min(100%, 28rem); grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
@@ -116,7 +123,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .confirm-device .stack { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 /* An account that is locked (account.tsx): what happened, in place of everything else. */
 .account-locked .login { justify-items: center; text-align: center; }
-.account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
+.account-locked h1 { font-size: 1.5rem; line-height: 2rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
 .account-locked .empty-state-icon { margin-bottom: 0; }
 .locked-reason { color: var(--md-sys-color-on-surface-variant); }
 
@@ -136,8 +143,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 
 /* The list's rooms are list rows (RoomRow.tsx, ListRow.tsx), its sections' names section
    headers (SectionHeader.tsx): see "List rows" and "Section headers" below. */
+/* (A picture stays round: words beside it that want its room do not get it.) */
 .avatar {
-  width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
+  flex: none; width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
   background: var(--hue-bg, var(--accent)); color: var(--hue-fg, var(--accent-fg)); font-weight: 700;
   line-height: 1;
 }
@@ -200,10 +208,12 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   margin: -4px -4px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--danger); cursor: pointer;
 }
 .shield-mark.doubt { color: var(--muted); }
-.shield-mark .icon, .shared-mark .icon { width: 14px; height: 14px; }
+.shield-mark .icon, .shared-mark .icon, .pin-mark .icon { width: 14px; height: 14px; }
 /* A message read because whoever invited the user shared the room's history (MSC4268): no
    warning, in the time's colour. */
 .shared-mark { color: var(--muted); }
+/* What the room keeps pinned: a mark, and no button. */
+.pin-mark { display: inline-flex; align-items: center; height: 1rem; color: var(--muted); }
 /* An effect a message asked for (effects.ts): over the messages, for the eye only. */
 .effect { position: fixed; z-index: 4; pointer-events: none; }
 /* While a message that was asked for is looked for: said in the same place, with a wheel
@@ -289,6 +299,12 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
      conversation (in its own measure, cqw, worked out where it is used). */
   --widest: 78cqw;
 }
+/* In a conversation of two no picture stands beside a message, nor is room kept for one: the
+   grounds of the other start as far from their edge as the user's own from theirs, which is where
+   the box starts (the list keeps 12 on the left, where pictures stand, and 16 on the right).
+   (Beside what somebody else wrote there, who has left since, it does.) */
+.messages.of-two { --gutter: calc(var(--halo-across) + var(--space-xs)); }
+.messages.of-two .message.third { --gutter: 29px; }
 /* At a device's width, as on Android and iOS (GROUND_SHARE in Room.kt, MessageMeasure.widest):
    78% of the whole width the conversation takes, its edges at the sides with it, which is
    the screen's. (Without the room kept beside a ground for what can be done with it, which
@@ -361,9 +377,13 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    a ground (.bare), over the room its ground would take, rounded as a ground is, with the
    time in a dark pill in its corner, as Element X shows one. */
 .picture.sized, .video-tile {
-  width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)));
+  width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)), var(--wide, 400px));
   aspect-ratio: var(--ratio);
 }
+/* No picture is drawn larger than it is (--wide): a sticker, a drawing of a few dots. One too
+   small to be pressed stands in the middle of a square that is not. */
+.picture.sized { min-width: 3rem; max-height: 360px; }
+.picture.sized img { max-width: var(--wide); max-height: calc(var(--wide) / var(--ratio)); }
 .video-open { position: relative; display: block; width: fit-content; max-width: 100%; }
 .video-open > button.icon-button {
   position: absolute; top: var(--pill-inset); right: var(--pill-inset); background: rgb(0 0 0 / 65%); color: #fff;
@@ -389,13 +409,13 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
    parts as a grey box.) */
 .bubble.bare, .message.own .bubble.bare { padding: 0; background: none; border-radius: var(--ground-corner); }
 .bubble.bare .picture.sized, .bubble.bare .video-tile {
-  margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)));
+  margin: 0; border-radius: var(--ground-corner); width: min(var(--widest), 400px, calc(360px * var(--ratio)), var(--wide, 400px));
 }
 .bubble.bare > .tail { right: var(--pill-inset); bottom: var(--pill-inset); padding: 2px 8px; border-radius: var(--radius-full); background: rgb(0 0 0 / 55%); }
-.bubble.bare:where(:not(:has(> .picture.panoramic))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark) { color: #fff; }
-/* On a shallow screenshot the time can cover words along its edge. Give it its
-   own line beneath the picture, with the conversation's colours even on wallpaper. */
-.bubble.bare > .picture.panoramic ~ .tail {
+.bubble.bare:where(:not(:has(> .picture.time-under))) > .tail :is(.stamp, .edited, .shield-mark, .shared-mark, .pin-mark) { color: #fff; }
+/* On a shallow screenshot the time can cover words along its edge, on a small picture most of
+   it. Give it its own line beneath the picture, with the conversation's colours even on wallpaper. */
+.bubble.bare > .picture.time-under ~ .tail {
   position: static; width: fit-content; max-width: 100%; margin-inline-start: auto; margin-block-start: var(--space-xxs);
   padding: 0 var(--space-xs); background: var(--bg);
 }
@@ -550,9 +570,11 @@ fieldset.choices { display: grid; min-width: 0; margin: 0; padding: 0; border: 0
   overflow-wrap: anywhere; user-select: all;
 }
 button.link.start { justify-self: start; padding-left: 0; }
-.emoji { display: grid; grid-template-columns: repeat(auto-fit, minmax(4.6rem, 1fr)); gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
-.emoji li { display: grid; justify-items: center; gap: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
-.emoji .symbol { font-size: 2rem; line-height: 1.2; color: var(--fg); }
+/* (Seven emoji: four and three under them, in the middle, each a quarter of the line; fewer to a
+   line where the name of one is wider than that, on a narrow window or in large text.) */
+.emoji { display: flex; flex-wrap: wrap; justify-content: center; row-gap: var(--space-m); margin: 0; padding: 0; list-style: none; }
+.emoji li { flex: 0 0 25%; min-width: min-content; box-sizing: border-box; display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-xxs); font-size: 0.8rem; color: var(--muted); text-align: center; }
+.emoji .symbol { font-size: 2.75rem; line-height: 1.2; color: var(--fg); }
 
 /* People: who was found, and those invited as a room or space is made, are list rows
    (ListRow.tsx, "List rows" below). */
@@ -564,12 +586,18 @@ img.avatar { object-fit: cover; }
 /* (What can be done with a message: with the icon buttons, in the Material block below.) */
 /* What a reply answers: a quoted block above it, the way Element shows a reply. */
 .quote {
-  display: block; margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
+  display: flex; align-items: center; gap: var(--space-s); margin: var(--space-xxs) 0 var(--space-s); padding: 0; padding-inline-start: var(--space-s);
   border: 0; border-radius: 0; border-inline-start: 2px solid var(--muted); background: transparent; text-align: start; cursor: pointer;
   font: var(--md-sys-typescale-body-small); color: var(--muted); width: 100%; max-width: 36rem;
 }
 .quote:hover, .quote:focus-visible { border-inline-start-color: var(--accent); }
 .quote strong { display: block; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-words { flex: 1; min-width: 0; }
+/* A message's picture, small beside its words: in a quote, and in the list of what is pinned
+   (SmallPicture.tsx). Its square is there before it. */
+.small-picture { flex: none; display: block; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-xs); overflow: hidden; background: var(--line); }
+.small-picture:has(img) { background: none; }
+.small-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .quote-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 /* Where a forwarded message was first written: a quiet line over what it says, in the colour
    and size of a reply's quote, with the forward's drawing; a button where it leads to the
@@ -590,6 +618,15 @@ button.forwarded:hover .forwarded-words, button.forwarded:focus-visible .forward
 .map-view { position: absolute; inset: 0; outline-offset: -3px; }
 .map.moving .map-view { cursor: grab; touch-action: none; }
 .map.moving .map-view:active { cursor: grabbing; }
+/* In the dark the map is drawn dark too, by the page itself: the same tiles, their light and
+   dark turned about and their colours turned back, so that water stays blue and parks green. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .map-tiles { filter: var(--map-dark); }
+  :root:not([data-theme="light"]) .map .map-credit { color: #ddd; background: rgb(30 30 30 / 0.85); }
+}
+:root[data-theme="dark"] .map-tiles { filter: var(--map-dark); }
+:root[data-theme="dark"] .map .map-credit { color: #ddd; background: rgb(30 30 30 / 0.85); }
+.map { --map-dark: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.85); }
 .map-tiles img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; pointer-events: none; }
 .map-pin { position: absolute; left: 50%; top: 50%; width: 28px; height: 36px; transform: translate(-50%, -100%); pointer-events: none; filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.4)); }
 .map-pin path { fill: var(--danger); stroke: #fff; stroke-width: 1.5; }
@@ -632,7 +669,10 @@ button.status-emoji { min-height: 3.5rem; margin-top: calc(1rem + var(--space-xs
 .join-reason { font: var(--md-sys-typescale-body-medium); font-style: italic; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
 /* Signing in with a QR code. */
 .qr-sign-in { align-items: center; text-align: center; }
-.qr-step { display: grid; justify-items: center; gap: var(--space-m); }
+.qr-step { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: var(--space-m); }
+/* (What can be done under a code to verify by: one under the other where large text leaves no
+   room beside, or the two would make the code wider than its dialog has room for.) */
+.qr-step ~ .dialog-actions { flex-wrap: wrap; }
 .qr-code { background: #fff; border-radius: var(--radius-s); image-rendering: pixelated; max-width: 100%; height: auto; }
 .check-code { font-size: 2.5rem; font-weight: 700; letter-spacing: 0.2em; font-variant-numeric: tabular-nums; margin: 0; }
 .approval-code { font: 700 1.75rem/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 0.15em; margin: 0; overflow-wrap: anywhere; }
@@ -723,7 +763,7 @@ button.link.danger { background: none; color: var(--danger); }
 /* Reserve the photo's shape and let longer status text or wrapped actions enlarge the same grid cell. */
 .picture.has-problem::before { content: ""; grid-area: 1 / 1; width: 100%; aspect-ratio: var(--ratio, 4 / 3); max-height: 360px; }
 .picture.has-problem .picture-retry { grid-area: 1 / 1; }
-.bubble.bare .picture:not(.panoramic) .picture-retry { padding-block-end: var(--space-xxl); }
+.bubble.bare .picture:not(.time-under) .picture-retry { padding-block-end: var(--space-xxl); }
 .picture-retry { display: grid; justify-items: center; gap: var(--space-xxs); padding-inline: var(--space-s); text-align: center; }
 .picture-retry-actions { display: flex; flex-wrap: wrap; justify-content: center; column-gap: var(--space-s); }
 .picture.shown { background: none; }
@@ -748,9 +788,15 @@ button.link.danger { background: none; color: var(--danger); }
 .file-name { font-weight: 600; overflow-wrap: anywhere; }
 /* (A sound's play before its name: a drawing as high as the words.) */
 .file-name > .icon { width: 1rem; height: 1rem; margin-inline-end: var(--space-xs); vertical-align: -0.125rem; }
-/* A file in one line, in the accent, as on Android: "File: notes.txt (20 bytes)". */
-button.file-line { display: block; padding: var(--space-xs) 0; border-radius: var(--radius-s); background: none; color: var(--md-sys-color-primary); font: inherit; text-align: left; overflow-wrap: anywhere; }
-button.file-line:hover:not(:disabled) { background: none; box-shadow: none; text-decoration: underline; }
+/* A file: a row with its drawing on a square of its own, its name, and its kind and size. */
+button.file-row { display: flex; align-items: center; gap: var(--space-m); max-width: 100%; padding: var(--space-xs) 0; border-radius: var(--radius-s); background: none; color: var(--fg); font: inherit; text-align: start; }
+button.file-row:hover:not(:disabled) { background: none; box-shadow: none; }
+button.file-row:hover .file-called { text-decoration: underline; }
+.file-drawing { flex: none; display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: var(--radius-s); background: var(--md-sys-color-surface-container-lowest); color: var(--md-sys-color-on-surface-variant); }
+.file-drawing .icon { width: 1.25rem; height: 1.25rem; }
+.file-about { min-width: 0; overflow-wrap: anywhere; }
+.file-called { display: block; }
+.file-kind { font: var(--md-sys-typescale-body-small); color: var(--muted); }
 /* Keep the seek bar wide enough to use even for a short file name. */
 .sound { display: flex; align-items: center; column-gap: var(--space-s); flex-wrap: wrap; width: 21rem; max-width: 100%; }
 /* The name has the whole width beside the play button before a word of it breaks: "Save" stands at
@@ -770,7 +816,7 @@ dialog.viewer {
   width: 100vw; max-width: none; height: 100vh; max-height: none; margin: 0; border-radius: 0;
   background: rgb(13 15 20 / calc(0.94 * var(--fade, 1))); color: #e8eaf0;
 }
-dialog.viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+dialog.viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
 dialog.viewer::backdrop { background: none; }
 /* It comes and goes in a moment (the motion token "short"), the picture a little smaller on
    its way: not at once. (Carried or flung away, it leaves by its own movement: Viewer.tsx.) */
@@ -785,7 +831,10 @@ dialog.viewer::backdrop { background: none; }
 @keyframes viewer-out { to { opacity: 0; } }
 @keyframes picture-out { to { scale: 0.94; } }
 /* Its bar: level with the room's top bar, 64 high and 12 in at its sides. */
-.viewer > header { opacity: var(--fade, 1); display: flex; align-items: center; gap: var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m); }
+.viewer > header { opacity: var(--fade, 1); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs) var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m); }
+/* (The tools go under the way back where they do not fit beside it, and to more lines than one
+   where they do not fit on one.) */
+.viewer > header .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
 .viewer > header .avatar { flex: none; }
 /* Back, named after where it leads, on the left of the bar; the rest on the right. */
 .viewer-back {
@@ -794,6 +843,13 @@ dialog.viewer::backdrop { background: none; }
 }
 .viewer-back:hover { background: rgb(255 255 255 / 0.14); }
 .viewer-back svg { flex: none; width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Who sent it, and when: beside the way back, on two lines. */
+.viewer-back:has(+ .viewer-from) { margin-right: 0; padding-right: var(--space-s); }
+.viewer-from { display: grid; flex: 0 1 auto; min-width: 0; margin-inline-end: auto; }
+.viewer-from strong { font: var(--md-sys-typescale-title-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-from time { font: var(--md-sys-typescale-body-small); }
+/* What was said under it, at its foot: a long one scrolls by itself. */
+.viewer-caption { margin: 0 auto; max-width: min(40rem, 100%); max-height: 25vh; overflow-y: auto; box-sizing: border-box; padding: 0 var(--space-l) var(--space-l); opacity: var(--fade, 1); font: var(--md-sys-typescale-body-large); white-space: pre-wrap; overflow-wrap: anywhere; }
 .viewer-back span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewer-tools button[aria-pressed="true"] { background: rgb(255 255 255 / 0.2); }
 /* Its details come up from below, as what can be done with a message does on Android. */
@@ -837,12 +893,13 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .viewer-navigation button { pointer-events: auto; width: 2.75rem; height: 2.75rem; border-radius: var(--radius-full); background: rgb(0 0 0 / 65%); }
 .viewer-navigation button:hover:not(:disabled, [aria-disabled="true"]) { background: rgb(0 0 0 / 85%); }
 .viewer-stage video { width: 100%; height: 100%; min-width: 0; min-height: 0; }
-.viewer-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); touch-action: none; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
+.viewer-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); container-type: size; touch-action: none; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
 /* As large as fits, and no larger than it is. The window less the bar above and the edges. */
 .viewer-stage:has(.picture-retry) { position: relative; }
 .viewer-stage .picture-retry { position: absolute; bottom: var(--space-l); max-width: 100%; padding: var(--space-s) var(--space-m); border-radius: var(--radius-s); background: var(--md-sys-color-surface-container); color: var(--fg); }
-.viewer-stage img { max-width: calc(100vw - 2rem); max-height: calc(100vh - 5rem); border-radius: var(--radius-xs); user-select: none; touch-action: none; }
-.viewer-stage img.sideways { max-width: calc(100vh - 5rem); max-height: calc(100vw - 2rem); }
+/* (The bar above may take more than one line: a picture has the room that is left.) */
+.viewer-stage img { max-width: 100cqw; max-height: 100cqh; border-radius: var(--radius-xs); user-select: none; touch-action: none; }
+.viewer-stage img.sideways { max-width: 100cqh; max-height: 100cqw; }
 .viewer-stage img.zoomed { cursor: grab; }
 /* Files laid ready to be sent, above the box: a picture as itself, no higher than a few lines. */
 .composer .picked { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
@@ -959,7 +1016,7 @@ audio.player { width: min(100%, 320px); }
   max-height: min(calc(5 * 4.5rem + var(--space-s)), var(--offers-room, 50vh)); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.12);
 }
-.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id) {
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id), .room-pill {
   display: inline-block; padding: 0 0.5em; border-radius: 1em; font-weight: 600; text-decoration: none;
   /* In the theme's own colour at full strength: a pale tint of it was hardly to be told from
      the grey of a message. Clear on a message's ground as on the
@@ -1010,12 +1067,37 @@ audio.player { width: min(100%, 320px); }
 .room-settings fieldset.choices > p { padding-top: var(--space-xs); }
 /* Someone's role, in the middle of their panel, as their name is. */
 .person-role { margin-inline: auto; }
+/* What a room keeps pinned, over its conversation (PinnedBar.tsx): the next one to go to, on a
+   line, and the way to the list of them; that goes on a line of its own, at the end, where the
+   words want the whole width, as a banner's actions do. */
+.pin-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); padding: var(--space-xs) var(--space-s);
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.pin-bar button.link { max-width: 100%; margin-inline-start: auto; }
+.pin-preview {
+  flex: 1 1 12rem; min-width: 0; min-height: 2.5rem; display: flex; align-items: center; gap: var(--space-m); padding: var(--space-xs) var(--space-s);
+  border-radius: var(--radius-s); background: none; color: var(--fg); font: var(--md-sys-typescale-body-medium); text-align: start;
+}
+.pin-preview:hover { background: var(--hover); }
+.pin-preview > .icon { flex: none; width: 1.25rem; height: 1.25rem; color: var(--accent); }
+.pin-preview-words { flex: 1; min-width: 0; }
+.pin-preview strong { display: block; font: var(--md-sys-typescale-label-large); color: var(--accent); }
+.pin-preview-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a low window (a device held sideways) in one line: there is little room for the messages. */
+@media (max-height: 479.98px) {
+  :root:not([data-large-text]) .pin-preview-words { display: flex; align-items: baseline; gap: var(--space-s); }
+  :root:not([data-large-text]) .pin-preview strong { flex: none; }
+  :root:not([data-large-text]) .pin-preview-text { flex: 1; min-width: 0; }
+}
+:root[data-large-text] .pin-preview-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 /* What a room keeps pinned: a list of buttons, each a line or two of the message. */
 .side.pinned ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-s); }
 .side.pinned li { display: grid; gap: var(--space-xxs); justify-items: start; }
-.pinned-message { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; cursor: pointer; }
+.pinned-message { display: flex; align-items: center; gap: var(--space-m); width: 100%; padding: var(--space-s) var(--space-m); border: 1px solid var(--line); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; cursor: pointer; }
 .pinned-message:hover { background: var(--hover); }
-.pinned-message > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pinned-about { flex: 1; min-width: 0; display: grid; gap: var(--space-xxs); }
+.pinned-words { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .pinned-message .edited { font-weight: 400; }
 /* A thread: a conversation of its own beside the room's, as wide as reading asks. */
 .side.thread { width: min(28rem, 45%); padding: 0; gap: 0; overflow: hidden; }
@@ -1062,8 +1144,8 @@ audio.player { width: min(100%, 320px); }
 /* (The "…" after a line that is centred stands past where the line would end, by up to half its
    own width: Chrome centres the line without it. Cut off there, one dot was left of it.) */
 .room-info-head .room-info-topic.folded { margin-inline: -0.75em; padding-inline: 0.75em; }
-.room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
-.room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
+.room-info-marks > .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
+.room-info-marks > .mark .icon { width: 0.875rem; height: 0.875rem; }
 /* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
    it, so it is lit under the pointer as a row is. */
 .room-info-address { margin: 0; overflow-wrap: anywhere; }
@@ -1073,9 +1155,11 @@ button.room-info-address {
 }
 button.room-info-address:hover { background: var(--md-sys-color-surface-container-high); }
 /* Encrypted or not, and open to anyone: side by side, centred; a mark that is not good news
-   on a ground of its own, in the muted words that hold on it. */
+   on a ground of its own, in the muted words that hold on it; one that is wrong now as an
+   error banner is. */
 .room-info-marks { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); }
-.room-info-head .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark:not(.good) { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
+.room-info-marks > .mark.wrong { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 /* What is done at once, under the name, as Element X has it: round buttons with their names
    under them, the attach panel's (below), side by side in equal shares of the panel's width, as
    many as there are, centred. Editing and copying the link are at the header's end. */
@@ -1097,6 +1181,9 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    drawings of the rows above stand, as the room's menu in the list has them (its header 8 px
    under the line, as there). */
 .room-info-rows > .section-header { padding-top: var(--space-s); }
+/* A room's ID is one long word: broken where the line ends, not only after its "!" (Firefox left
+   that on a line by itself). */
+.room-id { word-break: break-all; }
 .room-info-choices { display: grid; }
 /* The room's threads: each a row of three lines (ListRow.tsx). */
 .room-threads { list-style: none; padding: 0; display: grid; }
@@ -1118,7 +1205,7 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* A page of the room's info: in from the right when gone to, the info back in from the
    left (as on Android; with the rest of the motion, at the end of this file). */
 .room-info { overflow-x: hidden; }
-.room-info-page { display: flex; flex-direction: column; gap: var(--space-s); }
+.room-info-page, .files-panel { display: flex; flex-direction: column; gap: var(--space-s); }
 /* A space looked at closely, in a dialog (SpaceInfo.tsx): its pages as those of a room's info.
    The way into one the user is not in, under its name. */
 .space-page { min-width: 0; }
@@ -1133,13 +1220,32 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 .dialog-actions.staying { position: sticky; bottom: 0; z-index: 1; margin: 0 calc(-1 * var(--space-xl)) calc(-1 * var(--space-xl)); padding: var(--space-m) var(--space-xl) var(--space-xl); border-top: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-high); }
 dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 /* The files sent into the room: rows of two lines with a small picture, or a drawing of what
-   it is on a ground of its own (ListRow.tsx); under the words, the way to its message. */
+   it is on a ground of its own (ListRow.tsx); at its end, the way to its message. */
 .room-files { list-style: none; padding: 0; display: grid; }
 .list-row-thumbnail > .room-file-thumb { display: grid; place-items: center; background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant); }
 .room-file-thumb > img { width: 100%; height: 100%; object-fit: cover; }
-.room-files .list-row-under { justify-items: start; }
-/* (Its words in line with the row's, its ground around them.) */
-.room-files .list-row-under > button.link { margin-inline-start: calc(-1 * var(--space-m)); }
+.room-file-row { display: flex; align-items: center; min-width: 0; padding-inline-end: var(--space-xs); }
+.room-file-row > .list-row { flex: 1; min-width: 0; }
+/* All of them, or the pictures and videos alone: those in squares, a new row of them under
+   each month, and a row that is not full with its squares as large as the others. */
+.tabs.files-tabs { margin-bottom: 0; }
+.tabs.files-tabs button { flex: 1 1 auto; padding-inline: var(--space-s); overflow-wrap: anywhere; }
+/* (Inside its edges: the row of them scrolls, and cuts off what goes past.) */
+.tabs.files-tabs button:focus-visible { outline-offset: -3px; }
+.media-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.25rem), 1fr)); gap: var(--space-xs); }
+.media-grid > :is(.file-month, .media-offer-row) { grid-column: 1 / -1; padding: 0; }
+.media-grid .section-header { padding-inline: 0; }
+.room-file-tile {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0;
+  border-radius: var(--radius-s); overflow: hidden;
+  background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);
+}
+.room-file-tile > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.room-file-tile:hover { filter: brightness(0.9); }
+.room-file-tile .file-play {
+  position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%;
+  background: rgb(0 0 0 / 55%); color: #fff;
+}
 .hit-room { font-size: 0.75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search ol { list-style: none; display: grid; gap: var(--space-xs); margin: var(--space-xs) -0.5rem; }
 .search .hit { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; }
@@ -1331,9 +1437,18 @@ button.icon-button.back { display: none; }
 .sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }
 .sticker-cell img { max-width: 100%; max-height: 4rem; object-fit: contain; }
 .sticker-waiting { width: 3rem; height: 3rem; border-radius: var(--radius-s); background: var(--hover); }
+.pack-origin { margin: 0 0 var(--space-xxs); overflow-wrap: anywhere; }
 .sticker-owed { margin: var(--space-xs) 0 0; font-size: 0.6875rem; }
 /* (What becomes of a picture put into a pack, said before one is chosen.) */
 .pack-notice { margin: var(--space-xs) 0 0; }
+/* The pictures of another service (OutsidePacks.tsx), shown before any of them is taken along: a
+   list of their own height that scrolls in the dialog, those chosen on the chosen colour. */
+.outside-chosen { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-xs); }
+.outside-emoji { max-height: min(40vh, 20rem); }
+.outside-emoji .emoji-grid button[aria-pressed="true"] { background: var(--md-sys-color-secondary-container); box-shadow: inset 0 0 0 2px var(--md-sys-color-primary); }
+.outside-stickers { margin: 0; padding: 0; list-style: none; }
+.outside-stickers li { display: grid; place-items: center; height: 4.5rem; }
+.outside-stickers img { width: 4rem; height: 4rem; object-fit: contain; }
 .sticker-add { border: 1px dashed var(--line); color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
 /* (A plus over the word.) */
 .sticker-add { align-content: center; gap: var(--space-xs); }
@@ -1346,13 +1461,48 @@ button.icon-button.back { display: none; }
 .gif-grid .sticker-waiting { display: block; width: 100%; height: 100%; border-radius: 0; }
 .giphy-mark { margin: 0; text-align: right; letter-spacing: 0.04em; }
 
-/* The account dialog, as Android's account screen: its parts 16px apart, each a card under its
+/* The settings (Security.tsx, `SettingsDialog`): a list of subjects, each with a page of its own.
+   On a wide window beside each other, the list as wide as Material's fixed pane and each scrolled
+   by itself, in a dialog that keeps its size from one page to the next; what is on a page is no
+   wider than can be read, at the start of its place. On a narrower one the list, or the page over
+   it, in a dialog as high for the one as for the other (up to what a browser lets a dialog be);
+   what takes the place of both for a while (emoji compared, a new recovery key) is as high as it is. */
+dialog.settings { width: min(92vw, 32rem); }
+dialog.settings:has(> .dialog-body > :is(.settings-list, .settings-page)) { height: min(calc(100% - 6px - 2em), 48rem); }
+dialog.settings > .dialog-body { align-content: start; }
+/* (A title in one piece at any size of text, "Notifications" or "Conversations": between the way
+   back and the way out while there is room, on a line of its own under them where there is not,
+   as in large text.) */
+dialog.settings:not(.beside) { container: settings / inline-size; }
+dialog.settings > .dialog-body > header > h2 { font-size: min(1.5rem, 9vw); }
+@container settings (max-width: 18rem) {
+  .settings > .dialog-body { padding-inline: var(--space-l); }
+  .dialog-body > header:has(> .dialog-back) { flex-wrap: wrap; }
+  .dialog-body > header > .dialog-back { margin-inline-end: auto; }
+  .dialog-body > header:has(> .dialog-back) > h2 { order: 1; flex: 1 0 100%; }
+  /* (The subjects' names whole too: the room of the arrow at their end is theirs, and some of the dialog's edge.) */
+  .settings-list .list-row-chevron { display: none; }
+}
+/* (What asks for something is whole here, where one comes to do it.) */
+.settings-list .banner-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
+.settings-list .banner-actions { flex: 0 1 auto; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+dialog.settings.beside { width: min(92vw, 60rem); height: min(88vh, 48rem); overflow: hidden; }
+dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; min-height: 0; height: 100%; padding-bottom: 0; }
+.settings-panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 20rem minmax(0, 1fr); column-gap: var(--space-xl); }
+.settings-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); align-content: start; }
+.settings-list .banner { border-radius: var(--radius-m); }
+.settings-panes > * { min-width: 0; overflow-y: auto; padding-bottom: var(--space-xl); scroll-padding-block: var(--space-l); }
+.settings-page { align-content: start; grid-template-columns: minmax(0, 1fr); }
+.settings-panes > .settings-page { max-width: 40rem; }
+.settings-panes .settings-page > h2 { margin: 0; font: var(--md-sys-typescale-title-large); }
+
+/* A page of the settings, as Android's: its parts 16px apart, each a card under its
    header (a section header in the primary, its words in line with the card's: Security.tsx,
    `Part`). A card holds what belongs together 16px in and 12 apart; a card of rows (`rows`) has
    them touch, 8px from its top and bottom, each reaching out over its padding (`outset`), with
    a line between its groups (`setting-part`), 8px above and under it. */
 .account-parts { display: grid; gap: var(--space-l); }
-.account-part { display: grid; }
+.account-part { display: grid; grid-template-columns: minmax(0, 1fr); }
 /* A row that leads out of the app (Security.tsx, LinkRow): a link, lit as a clicked row is. */
 .link-row { display: block; color: inherit; text-decoration: none; }
 .link-row:hover > .list-row { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
@@ -1440,8 +1590,9 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
    and --pressed-*, pairs.json's `states`): under the hover's layer of its own colour a warning
    banner's action fell to 3.97:1 in Gruvbox, an error banner's to 3.97:1 in Nord, and an info
    banner's to 3.98:1 in Tokyo Night. 16 at the start and 8 above and under; the drawing (24)
-   16 from the words; the words in body-medium, two lines at most; the
-   actions 8 from the words and 8 from the end, where a text button's own room takes over. One
+   16 from the words; the words in body-medium, two lines at most (in the box's place, where they
+   say why nothing can be written, all of them); the actions 8 from the words and 8 from the end,
+   where a text button's own room takes over. One
    line, 56 high, where the words fit beside the actions; else the actions on a line of their
    own under the words, at the end, 8 under them (a flex line that wraps: the words and their
    drawing are one item, as wide as the words want, so the actions go under exactly when the
@@ -1474,6 +1625,7 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
 .banner-words { flex: 1; min-width: 0; display: grid; gap: var(--space-xxs); }
 .banner-title { font: var(--md-sys-typescale-title-small); }
 .banner-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.banner.foot .banner-text { display: block; -webkit-line-clamp: none; line-clamp: none; }
 .banner-words > :is(.error-text, .error-text-retry) { padding-top: var(--space-xs); }
 .banner-actions { flex: none; display: flex; align-items: center; gap: var(--space-s); margin-inline-start: auto; }
 .banner button.link { color: var(--banner-action); }
@@ -1834,7 +1986,7 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
 .group { display: grid; gap: var(--space-m); padding: var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
 
 /* Tabs: primary tabs, 48px, with the indicator under the one that is open. Over what belongs to
-   one thing at a time, as in the account's dialog, at the size of their words: on a narrow
+   one thing at a time, as over a room's files, at the size of their words: on a narrow
    screen the row can be pushed sideways, without a bar of its own for that. In a picker
    (`picker-tabs`), sharing its width. */
 .tabs, .picker-tabs { display: flex; gap: 0; box-shadow: inset 0 -1px 0 var(--md-sys-color-surface-variant); }
@@ -1857,19 +2009,18 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
   background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--hover-accent);
 }
 
-/* The account's dialog where it is narrower than on a desktop (on a device's screen): what lies
-   side by side in it shares the width there is, rather than make the dialog wider (in the
-   settings, three segmented buttons of 6.5rem each made it 16px wider than a 390px screen).
-   Its tabs reach across its padding to its sides and share that width, as Android's primary
-   tabs do; the segmented buttons in the settings share their row by their words (the four of
-   the appearance in equal parts, as on a desktop, with less room at their sides). On a
-   desktop, where the dialog has its full width (23rem inside its padding), none of this
-   applies. */
-.dialog-body:has(> .tabs) { container: account / inline-size; }
+/* A page of the settings where it is narrower than on a desktop (on a device's screen): what lies
+   side by side in it shares the width there is, rather than make the dialog wider (three
+   segmented buttons of 6.5rem each made it 16px wider than a 390px screen): the segmented
+   buttons share their row by their words (the four of the appearance in equal parts, as on a
+   desktop, with less room at their sides). On a desktop, where the page has its full width,
+   none of this applies. The same for a dialog's tabs (who reacted), which reach across its
+   padding to its sides and share that width, as Android's primary tabs do. */
+.settings-page, .dialog-body:has(> .tabs) { container: account / inline-size; }
 @container account (width < 23rem) {
   .tabs { margin-inline: calc(-1 * var(--space-xl)); }
   .tabs button { flex: 1 1 0; padding-inline: var(--space-s); }
-  .setting-part .segmented > button { padding-inline: var(--space-xs); white-space: normal; }
+  .segmented > button { padding-inline: var(--space-xs); white-space: normal; }
   /* (Linking a device: its button under its words, which a narrow column made six lines.) */
   .link-device .list-row { flex-wrap: wrap; row-gap: var(--space-s); }
   .link-device .list-row-text { flex-basis: 100%; }
@@ -1971,6 +2122,11 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
   flex: none; max-width: 40%; display: grid; justify-items: end; gap: var(--space-xs);
   font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); text-align: end; overflow-wrap: anywhere;
 }
+/* Beside a preview of what was said last, when that was stands on the headline's line, with a
+   badge under it or without. (The words stand where they do without it: in the middle of 72px;
+   those of a row of three lines, a thread's, where every such row's do, at the top.) */
+.list-row.preview > :is(.list-row-text, .list-row-meta) { align-self: baseline; }
+:root:not([data-large-text]) .list-row.preview:not(.tall) > .list-row-text { padding-top: calc(var(--space-s) - var(--space-xxs)); }
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
@@ -2024,21 +2180,18 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-hit::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; }
 /* What stands under a row of two lines, in line with its words: why someone asks to join,
    and the answers to it; under a compact row (`compact`), in line with its words too: what
-   can be done about a room left; under a row with a thumbnail (`thumbnail`): the way to a
-   file's message. */
+   can be done about a room left. */
 .list-row-under { display: grid; gap: var(--space-xs); padding: 0 var(--space-l) var(--space-s) calc(2 * var(--space-l) + var(--row-picture)); }
 .list-row-under.compact { --row-picture: 2.25rem; }
-.list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
-/* Keep the primary answers together. Where the four do not fit, report and ignore
-   wrap under them, aligned with the row's words. */
+/* An invitation's answers: the two together at the end; in its row the dots of the menu with
+   the others at the start of their line, their drawing in line with the row's words. */
 .invitation > .actions { justify-content: center; }
 .invitation .dialog-actions, .invitation-answers .dialog-actions { flex-wrap: wrap; }
-.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; column-gap: var(--space-m); }
+.invitation-answers > .actions { display: flex; align-items: center; column-gap: var(--space-s); }
+.invitation-answers > .actions > .icon-button { flex: none; margin-inline-start: calc(-1 * var(--space-s)); }
 .invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
-/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
-.invitation-answers > .actions > .danger { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
@@ -2066,6 +2219,8 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
   padding: var(--space-l) var(--space-l) var(--space-xs); border-radius: 0; background: none; color: inherit; font: inherit; letter-spacing: normal; text-align: start;
 }
 .section-header.folds.at-top > button { padding-top: 0; }
+/* (Inside it, as a list row's: it runs from side to side, where one around it is cut off.) */
+.section-header.folds > button:focus-visible { outline-offset: -3px; }
 .section-header.folds > button:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
 .section-header .icon { flex: none; width: 1.25rem; height: 1.25rem; }
 .section-header button[aria-expanded="false"] .icon { transform: rotate(-90deg); }
@@ -2165,6 +2320,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .room-lock:hover::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
 .room-lock:active::after { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-pressed), transparent); }
 .room-lock:focus-visible::after { outline: 2px solid var(--accent); }
+/* The other one of a conversation of two is verified: a check after their name, 16 across. */
+.name-verified { position: relative; flex: none; display: inline-flex; color: var(--accent); }
+.name-verified .icon { width: 1rem; height: 1rem; }
 .lock-panel {
   --lock-panel-width: min(20rem, calc(100vw - 2 * var(--space-s)));
   position: fixed; inset: auto; box-sizing: border-box; width: var(--lock-panel-width);
@@ -2370,8 +2528,19 @@ body { font: var(--md-sys-typescale-body-large); }
    off ("You invited", "bartholomewvermeerm" at 200 %), as on Android and iOS. */
 .narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
 .narration button:hover { text-decoration: underline; }
-/* The way into a call that goes on, after its word: a small action, in the accent, beside the
-   line rather than under it. */
+/* A change of the room that was gone to, marked as a message is. */
+.narration.found { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); border-radius: var(--radius-xs); }
+/* Changes of the room in one line, which opens: its arrow where the others have a picture. */
+.narration.changes button { font-weight: 600; }
+.narration.changes svg {
+  position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
+  width: var(--narration-picture); height: var(--narration-picture);
+}
+/* When a call was, after its word, as a message's time; and the way into one that goes on, or to
+   call back after one nobody answered: a small action, in the accent, beside the line rather than
+   under it. */
+.narration .stamp { margin-left: var(--space-s); }
+.narration.found .stamp { color: inherit; }
 .narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
 .narration .avatar.tiny {
   position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
@@ -2427,14 +2596,14 @@ button.link:active:not(:disabled), button.media-hidden:active, .narration button
 .narration.earlier button:active {
   --accent: var(--pressed-accent);
 }
-button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled), button.file-line:active:not(:disabled),
+button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled), button.file-row:active:not(:disabled),
 .tabs button[aria-selected="true"]:active:not(:disabled), .picker-tabs button[aria-selected="true"]:active:not(:disabled) {
   color: var(--pressed-accent);
 }
 button.link.danger:active:not(:disabled) { color: var(--pressed-error); }
 :where(button).list-row.destructive:active:not(:disabled) { --destructive: var(--pressed-error); }
 .banner button.link:active:not(:disabled) { color: var(--banner-action-pressed); }
-:where(.picture, .video-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
+:where(.picture, .video-tile, .room-file-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
 
 /* Touch: where the pointer is a finger, what can be touched takes a touch at least 48px
    each way (Material's touch target), however small it is drawn. A pseudo-element around
@@ -2660,6 +2829,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
   background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
 }
 .ring p { flex: 1; min-width: 0; margin: 0; font: var(--md-sys-typescale-title-small); overflow-wrap: anywhere; }
+.ring-kind { display: block; font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .ring button { flex: none; }
 /* (Its two answers, side by side: at the usual sizes as if they were the card's own.) */
 .ring-answers { display: contents; }
@@ -2717,16 +2887,31 @@ body { letter-spacing: var(--interface-spacing, normal); }
 }
 /* Who in the call cannot be heard or seen, and why (CallScreen, call.ts `unreachable`): over
    the top of the call, each in a pill of the error container, until they leave or can be
-   reached; over the pictures, which it lets clicks through to. */
+   reached; over the pictures, which it lets clicks through to. Not over the bar below: where
+   there is no room for all of them (large text in a small window) they scroll, by a finger or
+   the wheel on one of them, or by the keys. */
 .call-over {
-  position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden; /* (not over the bar below) */
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden auto;
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-m); padding: var(--space-m); pointer-events: none;
 }
-.call-notices { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.call-notices:empty { position: absolute; } /* (no gap for nothing) */
+.call-over li { pointer-events: auto; }
+.call-notices ul { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
 .call-notices li {
   max-width: 40rem; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-l);
   background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); font: var(--md-sys-typescale-body-medium); text-align: center;
 }
+/* Who cannot hear or see us, with the ways to settle it under the words (CallUnheard): as the
+   error banner's in the conversation. */
+.call-notices .call-unheard { padding-bottom: 0; }
+.call-unheard p { margin: 0; overflow-wrap: anywhere; }
+.call-unheard .error-text { color: inherit; padding-top: var(--space-xs); }
+.call-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 var(--space-s); }
+.call-unheard button.link { color: var(--md-sys-color-on-error-container); }
+.call-unheard button.link:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-error-container) var(--md-sys-state-hover), transparent); color: var(--hover-on-error-container);
+}
+.call-unheard button.link:active:not(:disabled) { color: var(--pressed-on-error-container); }
 /* Hands that are up and emoji shown for a moment, under those: each with whose it is. */
 .call-gestures { max-width: 100%; }
 .call-gestures ul { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
@@ -2741,9 +2926,14 @@ body { letter-spacing: var(--interface-spacing, normal); }
 .call-emoji button.icon-button { color: inherit; font: var(--md-sys-typescale-title-large); }
 .menu[data-keys] .call-emoji button:focus { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
 /* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
-.call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
+.call-screen .in-call-bar { --call-button: min(2.5rem, max(40px, calc((100vw - 2 * var(--space-l) - 6 * var(--space-m)) / 7))); justify-content: center; flex-wrap: wrap; }
 .call-screen .in-call-bar > .icon:first-child { display: none; }
 .call-screen .in-call-bar .call-told { flex-basis: 100%; text-align: center; overflow-wrap: anywhere; }
+/* The buttons grow with the text as long as all of them stand in one row, and are else as large
+   as at the usual size: at 320 px with text twice as large they stood on three rows, and the
+   bar left room for one raised hand above it. */
+.call-screen .in-call-bar .icon-button { width: var(--call-button); height: var(--call-button); }
+.call-screen .in-call-bar .icon-button svg { max-width: 60%; max-height: 60%; }
 
 /* The conversation and the box it is written in, in the theme's colours for it (theme.css,
    --in-chat-*, made by scripts/make-theme.sh): in smaltino's own black on white, and white on
@@ -2851,7 +3041,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 :root[data-large-text] .room > header .avatar { width: 32px; height: 32px; font-size: 14px; }
 :root[data-large-text] .room > header .room-heading { gap: 8px; }
 :root[data-large-text] .room > header .room-name-line { gap: 4px; }
-:root[data-large-text] .room > header .room-lock .icon { width: 16px; height: 16px; }
+:root[data-large-text] .room > header :is(.room-lock, .name-verified) .icon { width: 16px; height: 16px; }
 :root[data-large-text] .room > header .room-about { display: none; }
 /* (The words of the message box on a line of their own in it, the plus and the emoji under them
    at its foot, at its start and its end: between the two, which grow with the text, the words
@@ -2932,6 +3122,9 @@ body { letter-spacing: var(--interface-spacing, normal); }
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
 :root[data-large-text] .list-row > .list-row-chevron { margin-inline-start: auto; }
+/* (It keeps its own place, not the room of what is at the start: the words give nothing back
+   beside it, or they ran on under it, "Space settings" up against its chevron.) */
+:root[data-large-text] .list-row:has(> .list-row-chevron) > :is(.list-row-text, .list-row-hit) { margin-inline-end: 0; }
 /* (A setting's switch stands under its words always, where they begin, its words the whole width,
    whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
    Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",
@@ -2967,11 +3160,6 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* (The groups of emoji scroll sideways, each as wide as it is, as tabs that share the width do:
    at this size they reached past the panel's edge.) */
 :root[data-large-text] .emoji-groups button { flex: none; }
-/* (Over a picture looked at, the tools go under the way back where they do not fit beside it,
-   and to more lines than one where they do not fit on one: they reached past the window's
-   edge.) */
-:root[data-large-text] .viewer > header { flex-wrap: wrap; row-gap: var(--space-xs); }
-:root[data-large-text] .viewer > header .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
 /* (An invitation's words wrap within the window, and the inviter's address too, which has
    nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
    other where they do not fit beside each other, in its middle as its words are.) */

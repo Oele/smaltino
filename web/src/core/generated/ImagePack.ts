@@ -37,4 +37,9 @@ usage: PackUse,
 /**
  * The pack's own picture, if it has one: an `mxc://` URI.
  */
-picture: string | null, images: Array<PackImage>, };
+picture: string | null, 
+/**
+ * The name of the space it is offered through, where that is why it is here: the room
+ * belongs to that space, and the user does not have the pack in every room.
+ */
+space: string | null, images: Array<PackImage>, };

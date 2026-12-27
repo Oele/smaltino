@@ -3,7 +3,10 @@ use matrix_sdk::{
     ruma::{IdParseError, api::error::ErrorKind},
 };
 
-use crate::words::{t, t_with};
+use crate::{
+    stickers::NotTaken,
+    words::{t, t_with},
+};
 
 /// Anything that can go wrong in the core, flattened to a message a user interface can show:
 /// in the user's language (see the `Display` below).
@@ -31,6 +34,12 @@ pub enum Error {
     NoVerification,
     NoIdentityOf(String),
     CannotVouch,
+    /// Somebody in the room, by this name, whom the user had verified has another identity since:
+    /// nothing is sent there until that is settled (`held.rs`).
+    IdentityChanged(String),
+    /// As [`Error::IdentityChanged`], of a call that was not begun for it: a sentence that stands
+    /// by itself, for the apps to show as it is and not as what a call ended with.
+    CallNotBegun(String),
     OwnAccount,
     WrongRecoveryKey,
     RecoveryWithoutIdentity,
@@ -59,6 +68,8 @@ pub enum Error {
     NotASignInCode,
     AVerificationCode,
     PollShape,
+    /// A poll that is not the user's own, or that somebody has voted in or ended (`timeline.rs`).
+    PollNotEditable,
     UnknownInviter,
     /// An invitation that was answered, or taken back, in the meantime.
     InvitationClosed,
@@ -87,6 +98,12 @@ pub enum Error {
     /// The server gave the same part of a space's rooms again (`spaces.rs`).
     RepeatedSpacePage,
     NothingToSend,
+    /// A file to be forwarded that could not be fetched, so that no copy of it can go
+    /// (`forwarding.rs`).
+    FileNotFetched(#[source] Box<matrix_sdk::Error>),
+    /// Files to be forwarded that are more together than this device holds at once
+    /// (`forwarding.rs`).
+    TooLargeToForward,
     UnknownCommand(String),
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
     /// This device has yet to hear the account's rules for what is heard (`tending.rs`).
@@ -112,9 +129,24 @@ pub enum Error {
     /// make one (`oauth.rs`).
     NoSignUp,
     Gifs(String),
+    /// Another service than the homeserver did not give what was asked of it, in words
+    /// (`outside.rs`).
+    Outside(String),
+    /// So many pictures do not fit in the user's own pack.
+    OwnPackFull,
+    /// Other devices of the user's changed their own pack each time that this one did.
+    OwnPackBusy,
+    /// The user left it before it was done ([`crate::Stopper`]): nothing to be told.
+    Stopped,
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
+    /// A picture chosen for a pack that cannot go into one, or for a message and cannot go with
+    /// that (`stickers/by_hand.rs`), and what its file is called, where that is known
+    /// ([`Error::of_file`]): others that were chosen with it can.
+    PictureRefused(Option<String>, NotTaken),
+    /// More, or larger, pictures than a ZIP of a pack holds.
+    PackTooLarge,
     EmojiPreviewChanged,
     CannotAddEmoji,
     CannotChangePacks,
@@ -180,6 +212,18 @@ impl std::fmt::Display for Error {
             Self::CannotVouch => {
                 t("this device is not verified itself, so it cannot vouch for anyone")
             }
+            Self::IdentityChanged(name) => format!(
+                "{} {}",
+                t_with(
+                    "{name}'s identity has changed since you verified them.",
+                    &[("name", name)],
+                ),
+                nothing_is_sent(),
+            ),
+            Self::CallNotBegun(name) => t_with(
+                "The call was not started, because {name}'s identity has changed since you verified them. Verify them again or withdraw the verification first.",
+                &[("name", name)],
+            ),
             Self::OwnAccount => t("that is this account itself; verify its devices instead"),
             Self::WrongRecoveryKey => t("that is not this account's recovery key"),
             Self::RecoveryWithoutIdentity => t(
@@ -229,6 +273,9 @@ impl std::fmt::Display for Error {
                 t("that is a code to verify a device or a person with, not to sign in with")
             }
             Self::PollShape => t("a poll needs a question and two to twenty answers"),
+            Self::PollNotEditable => {
+                t("only your own poll can be changed, and only before the first vote")
+            }
             Self::UnknownInviter => t("who sent this invitation is not known yet"),
             Self::InvitationClosed => t("this invitation is no longer open"),
             Self::CodeForm => t("the code is five digits"),
@@ -266,6 +313,8 @@ impl std::fmt::Display for Error {
             }
             Self::RepeatedSpacePage => t("the server repeated a page of rooms in this space"),
             Self::NothingToSend => t("there is nothing to send"),
+            Self::FileNotFetched(_) => t("the file could not be fetched"),
+            Self::TooLargeToForward => t("that is too large to forward from this device"),
             Self::UnknownCommand(command) => t_with(
                 "/{command} is not a command here. To send it as a message, start it with two slashes: //{command}",
                 &[("command", command)],
@@ -312,9 +361,38 @@ impl std::fmt::Display for Error {
             ),
             Self::NoSignUp => t("this server doesn't let people create an account"),
             Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
+            Self::Outside(problem) => problem.clone(),
+            Self::OwnPackFull => t("your own pack has no room for so many pictures: choose fewer"),
+            Self::Stopped => "stopped".to_owned(),
+            Self::OwnPackBusy => t("another device is changing your own pack: try again"),
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
+            Self::PictureRefused(file, why) => {
+                let name = file.clone().unwrap_or_else(|| t("This picture"));
+                let name: &[(&str, &dyn std::fmt::Display)] = &[("name", &name)];
+                match why {
+                    NotTaken::Kind => t_with(
+                        "{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",
+                        name,
+                    ),
+                    NotTaken::Unread => {
+                        t_with("{name} could not be read. It may be damaged.", name)
+                    }
+                    NotTaken::TooLarge => {
+                        t_with("{name} is too large. Choose a smaller picture.", name)
+                    }
+                    NotTaken::MovesTooLarge => t_with(
+                        "{name} moves and is too large. A picture that moves can be up to 4 MB, and 2048 pixels on each side.",
+                        name,
+                    ),
+                    NotTaken::Damaged => t_with(
+                        "{name} can't be sent: the file is damaged, and private details in it, such as the place, can't be taken out.",
+                        name,
+                    ),
+                }
+            }
+            Self::PackTooLarge => t("This pack is too large to save as a ZIP."),
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
             Self::CannotChangePacks => t("you cannot change this room's emoji and stickers"),
@@ -364,6 +442,13 @@ impl Error {
         }
         message
     }
+}
+
+/// What is said where somebody's changed identity holds back what is sent (`held.rs`), after
+/// whose it is; by these words it is known again where only the message is left
+/// ([`crate::NotSent::of_message`]).
+pub(crate) fn nothing_is_sent() -> String {
+    t("Until you verify them again or withdraw the verification, nothing is sent here.")
 }
 
 /// What is said of an action refused because the account is suspended or locked.
@@ -416,7 +501,7 @@ fn too_large() -> String {
 
 impl Error {
     /// What the server refused this for, where it said so in a Matrix error.
-    fn refused_as(&self) -> Option<&ErrorKind> {
+    pub(crate) fn refused_as(&self) -> Option<&ErrorKind> {
         match self {
             Self::Sdk(e) => e.client_api_error_kind(),
             Self::Http(e) => e.client_api_error_kind(),

@@ -76,7 +76,7 @@ class ReportMessageTest : AppTest() {
             peer.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
             })
-        }
+        }.kept()
         fun sent(text: String) = seen.get().filterIsInstance<TimelineItem.Event>()
             .find { it.eventId != null && (it.body as? EventBody.Text)?.text == text }
         val check = hasTestTag("report-ignore") and hasText("Also ignore this person") and hasText(ben)

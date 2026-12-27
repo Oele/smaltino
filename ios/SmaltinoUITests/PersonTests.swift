@@ -34,6 +34,8 @@ final class PersonTests: RoomTest {
         touch(element("member \(me)"), until: element("person-name"), "my own page")
         XCTAssertFalse(element("person-voice-call").exists, "no calling myself")
         XCTAssertFalse(element("person-video-call").exists)
+        XCTAssertTrue(element("person-share").waitForExistence(timeout: 10), "my own address can be shared too")
+        XCTAssertEqual(element("person-copy-link").label, "Copy link")
         back()
         XCTAssertTrue(element("people-search").waitForExistence(timeout: 30), "the people again")
 
@@ -101,7 +103,7 @@ final class PersonTests: RoomTest {
                              ("You removed dot\(run)", "Dot taken out"),
                              ("You removed and banned cy\(run): glaze thief", "Cy banned, and why"),
                              ("You unbanned cy\(run)", "the ban lifted")] {
-            XCTAssertTrue(showing(line).waitForExistence(timeout: 30), "\(what): \(line)")
+            reveal(showing(line), "\(what): \(line)")
         }
         try await bea.ban(dot.userId, saying: "fired the kiln\nempty", in: roomId)
         let byBea = "bea\(run) banned dot\(run): fired the kiln empty"
@@ -140,11 +142,23 @@ final class PersonTests: RoomTest {
         XCTAssertEqual(presence.label, "Online")
         shot("person-online")
 
-        // A touch on his picture shows it by itself, whole; and back.
+        // A touch on his picture shows it by itself, whole; and back. Over its black the device's
+        // clock is white, whatever the app's own screens are (light, here).
+        let clock = CGRect(x: 20, y: 12, width: 100, height: 36)
+        let before = try XCTUnwrap(lightAndDark(in: clock))
         touch(element("own-picture"), until: element("picture-alone"), "Gus's picture by itself")
         XCTAssertEqual(element("picture-alone").label, "gus\(run), full size")
+        try await eventually("the clock in white over the black") {
+            guard let now = lightAndDark(in: clock) else { return false }
+            return now.light > 220 && now.dark < 40
+        }
+        shot("person-picture-alone")
         element("picture-close").tap()
         XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "his page again")
+        try await eventually("the clock as it was") {
+            guard let now = lightAndDark(in: clock) else { return false }
+            return abs(now.light - before.light) < 30 && abs(now.dark - before.dark) < 30
+        }
 
         // Reported to those who run the server, with why.
         reach(element("report-person"), "reporting Gus")
@@ -244,8 +258,13 @@ final class PersonTests: RoomTest {
         for (one, label) in zip(theirs, shown) {
             XCTAssertTrue(label.contains(one.description), "\(label) is not \(one.description)")
         }
+        // Four, and three under them.
+        let tops = app.descendants(matching: .any).matching(identifier: "emoji").allElementsBoundByIndex.map(\.frame.minY)
+        XCTAssertEqual(tops.map { abs($0 - tops[0]) < 1 }, [true, true, true, true, false, false, false], "\(tops)")
         shot("person-emoji")
         element("verification-match").tap()
+        XCTAssertTrue(showing("Waiting for jan\(run) to confirm").waitForExistence(timeout: 30), "the wait for Jan")
+        XCTAssertTrue(app.buttons["Cancel"].exists, "and the way out of it")
         try await jan.client.confirmVerification()
         XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
         XCTAssertTrue(showing("Done: you and jan\(run) have verified each other.").exists, "naming Jan")
@@ -253,10 +272,9 @@ final class PersonTests: RoomTest {
 
         // Jan's page again, which says she is verified, and offers it no more.
         XCTAssertTrue(element("verification-done").waitForNonExistence(timeout: 30), "the comparing put away")
-        let marks = element("person-marks")
-        XCTAssertTrue(marks.waitForExistence(timeout: 60), "what is said of Jan")
-        let verified = expectation(for: NSPredicate(format: "label CONTAINS 'Verified'"), evaluatedWith: marks)
-        XCTAssertEqual(XCTWaiter().wait(for: [verified], timeout: 60), .completed, "Jan, verified: \(marks.label)")
+        let mark = element("person-verified")
+        XCTAssertTrue(mark.waitForExistence(timeout: 60), "Jan, verified, in a mark")
+        XCTAssertEqual(mark.label, "Verified")
         XCTAssertFalse(element("person-verify").exists, "nothing left to verify")
         shot("person-verified")
         _ = looking

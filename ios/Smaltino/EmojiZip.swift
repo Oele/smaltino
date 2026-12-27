@@ -30,6 +30,7 @@ struct PackExport: ViewModifier {
     @State private var archive: PackArchive?
     @State private var saving = false
     @State private var failed = false
+    @State private var tooLarge: String?
 
     private var allowed: Bool {
         guard let session, case let .signedIn(current) = account.stage, current === session,
@@ -52,15 +53,18 @@ struct PackExport: ViewModifier {
                 } catch {
                     guard !Task.isCancelled, key == selected else { return }
                     key = nil
+                    // (Trying again would end the same way: the core says so.)
+                    if case let ClientError.PackTooLarge(message) = error { tooLarge = message } else { tooLarge = nil }
                     failed = allowed && !(error is CancellationError)
                 }
             }
             .fileExporter(isPresented: $saving, document: archive, contentType: .zip, defaultFilename: "emoji.zip") { result in
                 if case let .failure(error) = result, allowed, (error as? CocoaError)?.code != .userCancelled {
+                    tooLarge = nil
                     failed = true
                 }
             }
-            .alert(t("Could not save this pack. Try again."), isPresented: $failed) {
+            .alert(tooLarge ?? t("Could not save this pack. Try again."), isPresented: $failed) {
                 Button(t("OK"), role: .cancel) {}
             }
             // Files also dismisses without a completion when the user cancels.
@@ -156,7 +160,7 @@ enum EmojiImportSource: Hashable, Sendable {
 }
 
 /// Keep the original bytes and order, including skipped files. The core applies
-/// the 1 MiB per-picture limit and resolves duplicate names on both calls.
+/// the per-picture limits and resolves duplicate names on both calls.
 private enum EmojiContents {
     case zip(Data)
     case pictures([EmojiFile])
@@ -246,6 +250,7 @@ struct EmojiZipImport: View {
 
     var body: some View {
         Form {
+            HeadTitle(source.title)
             if let problem {
                 Section { ErrorText(problem, id: "emoji-zip-problem") }
                     .raised()
@@ -286,8 +291,7 @@ struct EmojiZipImport: View {
             }
         }
         .surfaces()
-        .navigationTitle(source.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .titled(atHead: source.title)
         .navigationBarBackButtonHidden(importing)
         .interactiveDismissDisabled(importing)
         .toolbar {

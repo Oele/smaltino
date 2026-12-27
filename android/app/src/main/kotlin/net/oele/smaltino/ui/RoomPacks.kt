@@ -7,15 +7,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,16 +80,29 @@ internal fun packAbout(pack: ImagePack): String = listOfNotNull(
     pack.attribution,
 ).joinToString(" · ")
 
+/** Where a pack comes from, in words, where that is a space of the room's and not the room or its reader. */
+internal fun packOrigin(pack: ImagePack): String? = pack.space?.let { t("From the space {name}", "name" to it) }
+
+/** [packOrigin] as it stands under a pack's name, or nothing. */
+@Composable
+internal fun PackOrigin(pack: ImagePack, modifier: Modifier = Modifier) {
+    packOrigin(pack)?.let {
+        Text(it, modifier.testTag("pack-origin"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /**
  * The room's packs, on a page of its info, as on the web: each under its name, with how many
  * pictures it holds (and whom they are owed to, if the pack says), the switch that takes it
  * along to every room of the user's, as the sticker sheet has it, and its pictures, each over
  * its name as it is written (`:name:`). Whoever may change the room's packs makes a new one
  * here, puts pictures in, says what a pack is, and deletes it; taking a picture out stays in
- * the sticker sheet. The link to the room is how its packs are given to others ([onShare]).
+ * the sticker sheet. The link to the room is how its packs are given to others ([onShare]). A
+ * space's are the same ([isSpace]): they are offered in its rooms as well, and its link is
+ * shared from its info.
  */
 @Composable
-internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare: () -> Unit, modifier: Modifier) {
+internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare: () -> Unit, modifier: Modifier, isSpace: Boolean = false) {
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(0) }
@@ -109,21 +119,17 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
             }
         }
     }
-    // One change at a time: the list is asked again after each.
-    fun change(key: String, what: suspend () -> Unit) {
+    // One change at a time: the list is asked again after each. What it resolves to is said at
+    // the end of it.
+    fun change(key: String, what: suspend () -> String?) {
         if (changing != null) return
         changing = key
         problem = null
         scope.launch {
             val failed = try {
                 what()
-                null
             } catch (e: ClientException) {
                 errorWords(e)
-            } catch (e: IllegalArgumentException) {
-                e.message
-            } catch (_: java.io.IOException) {
-                t("That picture could not be read.")
             }
             backOnMain {
                 problem = failed
@@ -139,13 +145,7 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         addingTo = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         change(key) {
-            for (uri in uris) {
-                val read = readPicked(context, uri)
-                require(read.mime.startsWith("image/")) { t("{name} is not a picture.", "name" to read.filename) }
-                // Named after the file, without what follows its last dot.
-                val name = read.filename.substringBeforeLast('.').ifEmpty { read.filename }
-                client.fillPack(roomId, key, name, read.mime, read.bytes, read.width, read.height)
-            }
+            putPictures(context, uris) { picture, file -> client.fillPack(roomId, key, picture.name, picture.bytes, file) }
         }
     }
     var making by remember { mutableStateOf(false) }
@@ -154,17 +154,28 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
     val shown = held?.packs
     val mayChange = held?.mayChange == true
     val save = if (joined) rememberPackZip(client, roomId, personal = false) else null
-    LazyColumn(
+    PageList(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("room-packs"),
-        contentPadding = PaddingValues(vertical = Space.s),
+        top = Space.s,
+        bottom = Space.s,
     ) {
         problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { problem = null; asked += 1 }) } }
+        if (isSpace) {
+            item {
+                Text(
+                    t("The rooms made in this space offer its packs too, to those who are in the space."),
+                    Modifier.padding(horizontal = Space.l, vertical = Space.xs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (mayChange) {
             item {
                 ListRow(t("New pack"), Modifier.testTag("pack-new"), leading = Leading.Icon(Drawing.Plus), onClick = { making = true })
             }
         }
-        if (joined && shown?.any { it.images.isNotEmpty() } == true) {
+        if (joined && !isSpace && shown?.any { it.images.isNotEmpty() } == true) {
             item {
                 ListRow(
                     t("Share these packs"),
@@ -179,7 +190,8 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         when {
             shown == null -> item { LoadingRows(RowShape.OneLine, 2, t("Loading the emoji and stickers…")) }
             shown.isEmpty() && problem == null -> item {
-                EmptyState(t("This room has no emoji or stickers of its own."), size = EmptySize.Page, icon = Drawing.Sticker)
+                val none = if (isSpace) t("This space has no emoji or stickers of its own.") else t("This room has no emoji or stickers of its own.")
+                EmptyState(none, size = EmptySize.Page, icon = Drawing.Sticker)
             }
             else -> {
                 if (mayChange && shown.isNotEmpty()) item { Column(Modifier.padding(horizontal = Space.l, vertical = Space.xs)) { PackPictureNotice() } }
@@ -192,7 +204,10 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
                                 Modifier.testTag("pack-everywhere"),
                                 leading = Leading.Icon(Drawing.Sticker),
                                 trailing = Trailing.Switch(pack.everywhere) { on ->
-                                    change(pack.key) { client.setPackEverywhere(roomId, pack.key, on) }
+                                    change(pack.key) {
+                                        client.setPackEverywhere(roomId, pack.key, on)
+                                        null
+                                    }
                                 },
                             )
                         }
@@ -262,12 +277,23 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(t("Delete {name}?", "name" to pack.name)) },
-            text = { Text(t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")) },
+            text = {
+                Text(
+                    if (isSpace) {
+                        t("The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.")
+                    } else {
+                        t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")
+                    },
+                )
+            },
             confirmButton = {
                 DangerTextButton(
                     onClick = {
                         deleting = null
-                        change(pack.key) { client.deletePack(roomId, pack.key) }
+                        change(pack.key) {
+                            client.deletePack(roomId, pack.key)
+                            null
+                        }
                     },
                     modifier = Modifier.testTag("pack-delete-sure"),
                 ) { Text(t("Delete")) }

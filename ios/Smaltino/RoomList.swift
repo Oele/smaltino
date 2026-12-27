@@ -127,12 +127,14 @@ enum OpenRoom {
     static func forget(_ userId: String) { UserDefaults.standard.removeObject(forKey: key(userId)) }
 }
 
-/// The sections folded in All, kept on this device. Filtered results stay expanded.
+/// The sections folded in All, kept on this device; but for the invitations, which stand open
+/// until the user folds them and again once a new one comes: the core says so (`invites.rs`).
+/// Filtered results stay expanded.
 private enum Arranged {
     private static let foldedKey = "rooms-folded"
 
     static var folded: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? ["Invites", "Low priority"]) }
+        get { Set(UserDefaults.standard.stringArray(forKey: foldedKey) ?? ["Low priority"]) }
         set { UserDefaults.standard.set(newValue.sorted(), forKey: foldedKey) }
     }
 }
@@ -145,10 +147,12 @@ private struct Shelf {
     let holds: (RoomSummary) -> Bool
 }
 
+private let invites = "Invites"
+
 /// Everything in one list, with only the invitations apart (they wait for an answer), and
 /// what was put aside last, here too.
 private let conversationSections: [Shelf] = [
-    Shelf(title: "Invites") { $0.membership == .invited },
+    Shelf(title: invites) { $0.membership == .invited },
     Shelf(title: "Conversations", hasHeading: false) { $0.membership != .invited && !$0.isLowPriority },
     Shelf(title: "Low priority") { $0.membership != .invited && $0.isLowPriority },
 ]
@@ -312,8 +316,12 @@ struct RoomListView<Notices: View>: View {
         if growsBaseList { session.showMore() }
     }
 
+    /// The chosen space's rooms to join. (Not one that the list has as joined by now: the space
+    /// is asked again for that, which takes a moment, and it would stand in both.)
     private var more: [PublicRoom] {
-        narrowed || !state.filters.isEmpty ? [] : (within ?? []).filter { !$0.joined }
+        guard !narrowed, state.filters.isEmpty, let within else { return [] }
+        let joined = Set((session.rooms + (scopedResult?.rooms ?? [])).filter { $0.membership == .joined }.map(\.id))
+        return within.filter { !$0.joined && !joined.contains($0.id) }
     }
 
     /// Whether the chosen space is no longer one the user is in.
@@ -323,6 +331,12 @@ struct RoomListView<Notices: View>: View {
     }
 
     private var canFold: Bool { state.filters.isEmpty && !narrowed }
+
+    /// Whether a section is folded away under its heading.
+    private func isFolded(_ shelf: Shelf) -> Bool {
+        guard shelf.hasHeading, canFold else { return false }
+        return shelf.title == invites ? scopedResult?.invitationsFolded == true : folded.contains(shelf.title)
+    }
 
     var body: some View {
         let shown = scopedResult?.rooms ?? []
@@ -337,7 +351,7 @@ struct RoomListView<Notices: View>: View {
                 // (Its sections one after another, none folded away; or what a filter left.)
                 RoomRail(session: session, sections: state.filters.isEmpty ? shelves.map(\.rooms) : [shown], chosen: chosen,
                          more: hasMore ? showMore : nil, moreAt: [shown.count, growsBaseList ? session.rooms.count : 0]) {
-                    path.append($0.id)
+                    openRow($0)
                 }
             case .full:
                 list(shown: shown, shelves: shelves)
@@ -471,7 +485,7 @@ struct RoomListView<Notices: View>: View {
                 }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
                     // Only invitations and low-priority rooms have a heading to fold.
-                    let closed = shelf.hasHeading && folded.contains(shelf.title) && canFold
+                    let closed = isFolded(shelf)
                     Section {
                         if !closed {
                             ForEach(rooms) { room in row(room) }
@@ -536,7 +550,7 @@ struct RoomListView<Notices: View>: View {
         var rows: [String] = []
         for (shelf, rooms) in shelves {
             rows.append(shelf.title)
-            if !shelf.hasHeading || !folded.contains(shelf.title) || !canFold { rows += rooms.map(\.id) }
+            if !isFolded(shelf) { rows += rooms.map(\.id) }
         }
         return rows + more.map(\.id)
     }
@@ -569,7 +583,7 @@ struct RoomListView<Notices: View>: View {
             // (A button rather than a link: without the link's arrow at the row's end, the
             // time and what is unread stand at the edge, as on Android. No lines between the
             // rows, which Android has none of: ListRow.)
-            RoomRow(session: session, room: room, chosen: room.id == chosen) { path.append(room.id) }
+            RoomRow(session: session, room: room, chosen: room.id == chosen) { openRow(room) }
                 .accessibilityIdentifier("room \(room.name)")
                 // (Lifted for its menu in the shape it lights in.)
                 .contentShape(.contextMenuPreview, InsetRow())
@@ -589,7 +603,7 @@ struct RoomListView<Notices: View>: View {
     private func heading(_ title: String, closed: Bool, holds: Int, unread: UInt64) -> some View {
         let badge = closed && unread > 0 ? AnyView(UnreadBadge(count: unread)) : nil
         let said = unread > 0 ? "\(holds), \(t("{unread} unread", ["unread": unread]))" : "\(holds)"
-        return SectionHeader(expanded: !closed, fold: { fold(title) }, named: t(title), badge: badge) {
+        return SectionHeader(expanded: !closed, fold: { fold(title, closed: closed) }, named: t(title), badge: badge) {
             Text(closed ? "\(t(title)) (\(holds))" : t(title))
         }
         .accessibilityValue(closed ? said : "")
@@ -681,6 +695,16 @@ struct RoomListView<Notices: View>: View {
         tend(priority: .medium) { client in
             listState.heard[room.id] = try await client.chooseHearing(roomId: room.id, how: how)
         }
+    }
+
+    /// Opens a room from its row. The row of the one that is open beside the list opens it once
+    /// more: marked as unread meanwhile (from its row's menu), it is read now, and the mark goes.
+    /// (The conversation itself leaves a mark be that was set while it was open.)
+    private func openRow(_ room: RoomSummary) {
+        if room.id == chosen && room.markedUnread {
+            tend { try await $0.markRoomUnread(roomId: room.id, unread: false) }
+        }
+        path.append(room.id)
     }
 
     /// Does something about a room; a refusal is said above the list.
@@ -864,7 +888,12 @@ struct RoomListView<Notices: View>: View {
         }
     }
 
-    private func fold(_ title: String) {
+    private func fold(_ title: String, closed: Bool) {
+        if title == invites {
+            // (Where it cannot be kept it holds as long as the core runs.)
+            Task { try? await session.client.foldInvitations(folded: !closed) }
+            return
+        }
         if folded.contains(title) { folded.remove(title) } else { folded.insert(title) }
         Arranged.folded = folded
     }

@@ -13,6 +13,12 @@ import { LoadingView } from "./Loading";
 /** How long a join goes on before it is said that it can take minutes, in milliseconds. */
 export const JOIN_TAKES_LONG_MS = 5000;
 
+/**
+ * How long those words stand in a list's row before the room is no longer gone to by itself, in
+ * milliseconds: until they can have been read, the user still waits.
+ */
+const JOIN_WORDS_READ_MS = 3000;
+
 /** Says why a join failed that nothing on the screen waits for any more (Chat.tsx: in a toast). */
 export const JoinFailedLater = createContext<(words: string) => void>(() => undefined);
 
@@ -25,7 +31,7 @@ export interface Joining {
  * Joining from one place: a dialog, or (`inList`) a row of a list. `join` asks for it, by what
  * the room is called there. `onJoined` and `onFailed` are called while that place still waits:
  * until it is closed; and in a list, where there is nothing to close, until it was said that
- * nobody needs to wait.
+ * nobody needs to wait, and there was time to read that.
  */
 export function useJoin({ inList = false, onJoined, onFailed }: { inList?: boolean; onJoined: (roomId: string) => void; onFailed: (words: string) => void }) {
   const failedLater = useContext(JoinFailedLater);
@@ -41,14 +47,14 @@ export function useJoin({ inList = false, onJoined, onFailed }: { inList?: boole
   told.current = { onJoined, onFailed, failedLater };
   const join = useCallback(
     (room: string, ask: () => Promise<string>) => {
-      let long = false;
-      setJoining({ long });
-      const saying = setTimeout(() => {
-        long = true;
-        setJoining({ long });
-      }, JOIN_TAKES_LONG_MS);
+      let read = false;
+      setJoining({ long: false });
+      const saying = setTimeout(() => setJoining({ long: true }), JOIN_TAKES_LONG_MS);
+      const reading = setTimeout(() => {
+        read = true;
+      }, JOIN_TAKES_LONG_MS + JOIN_WORDS_READ_MS);
       // (A list's row goes as soon as sync brings the room, before the join is answered.)
-      const waitedFor = () => (inList ? !long : open.current);
+      const waitedFor = () => (inList ? !read : open.current);
       ask()
         .then(
           (roomId) => {
@@ -62,6 +68,7 @@ export function useJoin({ inList = false, onJoined, onFailed }: { inList?: boole
         )
         .finally(() => {
           clearTimeout(saying);
+          clearTimeout(reading);
           setJoining(undefined);
         });
     },

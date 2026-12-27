@@ -94,7 +94,7 @@ final class SweepTests: RoomTest {
         signIn(lab, "ada\(run)", "ada-secret-1")
         accept(room, saying: "the kiln is warm")
         let line = showing("invited cy\(run)")
-        XCTAssertTrue(line.waitForExistence(timeout: 30), "the line of Cy's invitation")
+        reveal(line, "the line of Cy's invitation")
         shot("sweep-name-isolated")
         XCTAssertEqual(line.label, "\u{2068}בו {who}\u{2069} invited cy\(run)", "the name in an isolate, as it is")
     }
@@ -260,13 +260,15 @@ final class SweepTests: RoomTest {
     /// itself too), and the one that cannot be drawn a file, offered to be saved or shared.
     private func seen(in room: String) {
         let kind = room.hasPrefix("Drawings") ? "encrypted" : "plain"
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS 'broken.svg'")).firstMatch
+        // (Said to be a picture like the others until it turns out that it cannot be drawn.)
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label BEGINSWITH 'Picture, broken.svg'")).firstMatch
         let there = file.waitForExistence(timeout: 30)
         // (For a failure: what the screen held.)
         keepTree("svg-\(kind)")
         XCTAssertTrue(there, "the drawing that cannot be drawn, in \(room)")
-        XCTAssertTrue(file.label.contains("Picture: broken.svg"), "a file, said to be a picture: \(file.label)")
-        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND NOT (label CONTAINS '.svg')"))
+        XCTAssertTrue(file.label.hasPrefix("Picture, broken.svg, SVG"), "a file, said to be a picture: \(file.label)")
+        // (A picture is "picture: NAME" to VoiceOver, a file "Picture, NAME, KIND · SIZE".)
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label BEGINSWITH 'picture: '"))
         let two = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: pictures)
         XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 30), .completed, "the two drawings as pictures, in \(room)")
         XCTAssertFalse(element("media-not-come").exists, "no picture that did not come, in \(room)")
@@ -626,7 +628,7 @@ private final class DrawingsHeard: TimelineListener, @unchecked Sendable {
     func smallOfTheUsersDrawing() -> String? {
         lock.withLock {
             for item in items {
-                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
+                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
                       case let .media(_, _, _, _, _, thumbnail, mime, _, _, _, _, _, _) = body, mime == "image/svg+xml",
                       let thumbnail else { continue }
                 return thumbnail

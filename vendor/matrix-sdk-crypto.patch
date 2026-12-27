@@ -205,7 +205,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
 diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 --- a/src/machine/mod.rs
 +++ b/src/machine/mod.rs
-@@ -11,6 +11,12 @@
+@@ -11,6 +11,14 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -213,12 +213,14 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 +// Changed for smaltino on 2026-12-21: a switch for tests,
 +// `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
 +// goes into the changes it is stored with as soon as its message is
-+// decrypted. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-+// smaltino repository.
++// decrypted. And on 2026-12-26: requests to verify that waited for the keys of
++// their device are taken up when keys come in, and handed over to a machine
++// that comes in the place of this one, as is its news. See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  #[cfg(feature = "experimental-encrypted-state-events")]
  use std::borrow::Borrow;
-@@ -617,6 +623,16 @@
+@@ -617,6 +625,16 @@
          self.inner.key_request_machine.set_room_key_requests_enabled(enable)
      }
  
@@ -235,7 +237,21 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      /// Query whether we should send outgoing `m.room_key_request`s on
      /// decryption failure.
      ///
-@@ -1043,6 +1059,15 @@
+@@ -961,7 +979,12 @@
+         request_id: &TransactionId,
+         response: &KeysQueryResponse,
+     ) -> OlmResult<(DeviceChanges, IdentityChanges)> {
+-        self.inner.identity_manager.receive_keys_query_response(request_id, response).await
++        let changes =
++            self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
++        // (smaltino) Requests to verify can have come before these keys.
++        self.inner.verification_machine.take_up_early_requests(None).await?;
++
++        Ok(changes)
+     }
+ 
+     /// Get a request to upload E2EE keys to the server.
+@@ -1043,6 +1066,15 @@
              .decrypt_to_device_event(&self.inner.store, event, decryption_settings)
              .await?;
  
@@ -251,7 +267,64 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
          // Return early if the sending device is a dehydrated device
          self.check_to_device_event_is_not_from_dehydrated_device(&decrypted, &event.sender).await?;
  
-@@ -1767,10 +1792,10 @@
+@@ -1484,6 +1516,10 @@
+     /// request for this user's device info by calling
+     /// [`OlmMachine::query_keys_for_users`], sending the request, and
+     /// processing the response with [`OlmMachine::mark_request_as_sent`].
++    ///
++    /// (smaltino) Such a request is not ignored but kept, and taken up when that
++    /// response is processed, also where the query is made only afterwards: see
++    /// [`OlmMachine::is_verification_request_waiting`].
+     pub async fn receive_verification_event(&self, event: &AnyMessageLikeEvent) -> StoreResult<()> {
+         self.inner.verification_machine.receive_any_event(event).await
+     }
+@@ -1601,6 +1637,45 @@
+         self.inner.verification_machine.get_request(user_id, flow_id)
+     }
+ 
++    /// (smaltino) Whether a verification request that we received waits for the
++    /// keys of the device it is from: it is not among the requests of that user
++    /// yet, and will be when a `/keys/query` response brings them. Nothing here
++    /// asks for them.
++    ///
++    /// It waits for as long as a request stands, ten minutes from when it was
++    /// sent, unless it is called off, answered on another device of our user's,
++    /// or the device asks again.
++    pub async fn is_verification_request_waiting(
++        &self,
++        user_id: &UserId,
++        flow_id: impl AsRef<str>,
++    ) -> StoreResult<bool> {
++        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
++    }
++
++    /// (smaltino) Takes over the requests to verify that wait in `previous`, in
++    /// whose place this machine comes, and what that one remembers of requests
++    /// that are over. To be called with nobody at work with either.
++    pub fn take_over_verification_requests(&self, previous: &OlmMachine) {
++        self.inner
++            .verification_machine
++            .take_over_requests(&previous.inner.verification_machine);
++    }
++
++    /// (smaltino) Goes on where `previous` told its news, in whose place this
++    /// machine comes: the streams of identities, devices, secrets and key
++    /// bundles that it gave out tell what this machine learns from now on. Its
++    /// streams of room keys end, for their readers to look again and to listen
++    /// here.
++    ///
++    /// Without this none of them would do either for as long as somebody holds
++    /// a part of `previous`; and a stream of identities or devices is one that
++    /// does. To be called before anybody listens to this machine for more than
++    /// room keys.
++    pub fn take_over_news(&self, previous: &OlmMachine) {
++        self.store().take_over_news(previous.store());
++    }
++
+     /// Get all the verification requests of a given user.
+     pub fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
+         self.inner.verification_machine.get_requests(user_id)
+@@ -1767,10 +1842,10 @@
          };
  
          // New sessions modify the account so we need to save that one as well.
@@ -888,15 +961,154 @@ diff -ruN a/src/olm/group_sessions/mod.rs b/src/olm/group_sessions/mod.rs
 diff -ruN a/src/store/crypto_store_wrapper.rs b/src/store/crypto_store_wrapper.rs
 --- a/src/store/crypto_store_wrapper.rs
 +++ b/src/store/crypto_store_wrapper.rs
-@@ -1,3 +1,7 @@
+@@ -1,8 +1,16 @@
 +// Changed for smaltino on 2026-12-22: `cache_session`, which puts a new Olm
-+// session in the cache without storing it. See vendor/README.md and
++// session in the cache without storing it. And on 2026-12-26: `take_over_news`,
++// for a machine that comes in the place of another. See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
  use std::{future, ops::Deref, sync::Arc};
  
  use futures_core::Stream;
-@@ -273,6 +277,13 @@
+ use futures_util::StreamExt;
+-use matrix_sdk_common::cross_process_lock::{CrossProcessLock, CrossProcessLockConfig};
++use matrix_sdk_common::{
++    cross_process_lock::{CrossProcessLock, CrossProcessLockConfig},
++    locks::RwLock as StdRwLock,
++};
+ use ruma::{DeviceId, OwnedDeviceId, OwnedUserId, UserId};
+ use tokio::sync::{Mutex, broadcast};
+ use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+@@ -36,6 +44,13 @@
+     /// A cache for the Olm Sessions.
+     sessions: SessionStore,
+ 
++    /// (smaltino) Where the news goes, which another wrapper can take over.
++    news: StdRwLock<News>,
++}
++
++/// (smaltino) Who is told what is stored.
++#[derive(Clone, Debug)]
++struct News {
+     /// The sender side of a broadcast stream that is notified whenever we get
+     /// an update to an inbound group session.
+     room_keys_received_sender: broadcast::Sender<Vec<RoomKeyInfo>>,
+@@ -69,11 +84,20 @@
+ /// Capacity of the historic room key bundle broadcast channel.
+ pub const HISTORIC_ROOM_KEY_BUNDLES_BROADCASTER_CAPACITY: usize = 10;
+ 
++impl News {
++    fn of_room_keys() -> broadcast::Sender<Vec<RoomKeyInfo>> {
++        broadcast::Sender::new(ROOM_KEYS_RECEIVED_CAPACITY)
++    }
++
++    fn of_withheld_room_keys() -> broadcast::Sender<Vec<RoomKeyWithheldInfo>> {
++        broadcast::Sender::new(ROOM_KEYS_WITHHELD_RECEIVED_CAPACITY)
++    }
++}
++
+ impl CryptoStoreWrapper {
+     pub(crate) fn new(user_id: &UserId, device_id: &DeviceId, store: impl IntoCryptoStore) -> Self {
+-        let room_keys_received_sender = broadcast::Sender::new(ROOM_KEYS_RECEIVED_CAPACITY);
+-        let room_keys_withheld_received_sender =
+-            broadcast::Sender::new(ROOM_KEYS_WITHHELD_RECEIVED_CAPACITY);
++        let room_keys_received_sender = News::of_room_keys();
++        let room_keys_withheld_received_sender = News::of_withheld_room_keys();
+         let secrets_broadcaster = broadcast::Sender::new(SECRETS_BROADCASTER_CAPACITY);
+         // The identities broadcaster is responsible for user identities as well
+         // as devices, that's why we increase the capacity here.
+@@ -86,14 +110,38 @@
+             device_id: device_id.to_owned(),
+             store: store.into_crypto_store(),
+             sessions: SessionStore::new(),
+-            room_keys_received_sender,
+-            room_keys_withheld_received_sender,
+-            secrets_broadcaster,
+-            identities_broadcaster,
+-            historic_room_key_bundles_broadcaster,
++            news: StdRwLock::new(News {
++                room_keys_received_sender,
++                room_keys_withheld_received_sender,
++                secrets_broadcaster,
++                identities_broadcaster,
++                historic_room_key_bundles_broadcaster,
++            }),
+         }
+     }
+ 
++    /// (smaltino) Goes on where `previous` told its news, a wrapper around the
++    /// same store in whose place this one comes: who listens there to
++    /// identities, devices, secrets or key bundles hears of them from here from
++    /// now on. (Not who listened here to those already. To be called before
++    /// anybody does.)
++    ///
++    /// The streams of room keys that `previous` gave out end, whoever holds on
++    /// to it: that is how their readers know that keys can have come by another
++    /// process.
++    pub(crate) fn take_over_news(&self, previous: &Self) {
++        let theirs = {
++            let mut theirs = previous.news.write();
++            theirs.room_keys_received_sender = News::of_room_keys();
++            theirs.room_keys_withheld_received_sender = News::of_withheld_room_keys();
++            theirs.clone()
++        };
++        let mut ours = self.news.write();
++        ours.secrets_broadcaster = theirs.secrets_broadcaster;
++        ours.identities_broadcaster = theirs.identities_broadcaster;
++        ours.historic_room_key_bundles_broadcaster = theirs.historic_room_key_bundles_broadcaster;
++    }
++
+     /// Save the set of changes to the store.
+     ///
+     /// Also responsible for sending updates to the broadcast streams such as
+@@ -174,19 +222,20 @@
+ 
+         if !room_key_updates.is_empty() {
+             // Ignore the result. It can only fail if there are no listeners.
+-            let _ = self.room_keys_received_sender.send(room_key_updates);
++            let _ = self.news.read().room_keys_received_sender.send(room_key_updates);
+         }
+ 
+         if !withheld_session_updates.is_empty() {
+-            let _ = self.room_keys_withheld_received_sender.send(withheld_session_updates);
++            let _ =
++                self.news.read().room_keys_withheld_received_sender.send(withheld_session_updates);
+         }
+ 
+         for secret in secrets {
+-            let _ = self.secrets_broadcaster.send(secret);
++            let _ = self.news.read().secrets_broadcaster.send(secret);
+         }
+ 
+         for bundle_info in room_key_bundle_updates {
+-            let _ = self.historic_room_key_bundles_broadcaster.send(bundle_info);
++            let _ = self.news.read().historic_room_key_bundles_broadcaster.send(bundle_info);
+         }
+ 
+         if !devices.is_empty() || !identities.is_empty() {
+@@ -225,7 +274,11 @@
+                 }
+             }
+ 
+-            let _ = self.identities_broadcaster.send((maybe_own_identity, identities, devices));
++            let _ = self.news.read().identities_broadcaster.send((
++                maybe_own_identity,
++                identities,
++                devices,
++            ));
+         }
+ 
+         Ok(())
+@@ -263,7 +316,7 @@
+                 })
+                 .await?;
+ 
+-            let _ = self.identities_broadcaster.send((
++            let _ = self.news.read().identities_broadcaster.send((
+                 Some(own_identity_after.clone()),
+                 identity_changes,
+                 DeviceChanges::default(),
+@@ -273,6 +326,13 @@
          Ok(())
      }
  
@@ -910,6 +1122,61 @@ diff -ruN a/src/store/crypto_store_wrapper.rs b/src/store/crypto_store_wrapper.r
      pub async fn get_sessions(
          &self,
          sender_key: &str,
+@@ -321,7 +381,7 @@
+ 
+         if !room_key_updates.is_empty() {
+             // Ignore the result. It can only fail if there are no listeners.
+-            let _ = self.room_keys_received_sender.send(room_key_updates);
++            let _ = self.news.read().room_keys_received_sender.send(room_key_updates);
+         }
+         Ok(())
+     }
+@@ -337,7 +397,7 @@
+     pub fn room_keys_received_stream(
+         &self,
+     ) -> impl Stream<Item = Result<Vec<RoomKeyInfo>, BroadcastStreamRecvError>> + use<> {
+-        BroadcastStream::new(self.room_keys_received_sender.subscribe())
++        BroadcastStream::new(self.news.read().room_keys_received_sender.subscribe())
+     }
+ 
+     /// Receive notifications of received `m.room_key.withheld` messages.
+@@ -351,21 +411,24 @@
+     pub fn room_keys_withheld_received_stream(
+         &self,
+     ) -> impl Stream<Item = Vec<RoomKeyWithheldInfo>> + use<> {
+-        let stream = BroadcastStream::new(self.room_keys_withheld_received_sender.subscribe());
++        let stream =
++            BroadcastStream::new(self.news.read().room_keys_withheld_received_sender.subscribe());
+         Self::filter_errors_out_of_stream(stream, "room_keys_withheld_received_stream")
+     }
+ 
+     /// Receive notifications of gossipped secrets being received and stored in
+     /// the secret inbox as a [`Stream`].
+     pub fn secrets_stream(&self) -> impl Stream<Item = SecretsInboxItem> + use<> {
+-        let stream = BroadcastStream::new(self.secrets_broadcaster.subscribe());
++        let stream = BroadcastStream::new(self.news.read().secrets_broadcaster.subscribe());
+         Self::filter_errors_out_of_stream(stream, "secrets_stream")
+     }
+ 
+     /// Receive notifications of historic room key bundles being received and
+     /// stored in the store as a [`Stream`].
+     pub fn historic_room_key_stream(&self) -> impl Stream<Item = RoomKeyBundleInfo> + use<> {
+-        let stream = BroadcastStream::new(self.historic_room_key_bundles_broadcaster.subscribe());
++        let stream = BroadcastStream::new(
++            self.news.read().historic_room_key_bundles_broadcaster.subscribe(),
++        );
+         Self::filter_errors_out_of_stream(stream, "bundle_stream")
+     }
+ 
+@@ -377,7 +440,7 @@
+         &self,
+     ) -> impl Stream<Item = (Option<OwnUserIdentityData>, IdentityChanges, DeviceChanges)> + use<>
+     {
+-        let stream = BroadcastStream::new(self.identities_broadcaster.subscribe());
++        let stream = BroadcastStream::new(self.news.read().identities_broadcaster.subscribe());
+         Self::filter_errors_out_of_stream(stream, "identities_stream")
+     }
+ 
 diff -ruN a/src/store/mod.rs b/src/store/mod.rs
 --- a/src/store/mod.rs
 +++ b/src/store/mod.rs
@@ -919,8 +1186,8 @@ diff -ruN a/src/store/mod.rs b/src/store/mod.rs
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
-+// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-+// smaltino repository.
++// disabled. And on 2026-12-26: `Store::take_over_news`. See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  //! Types and traits to implement the storage layer for the [`OlmMachine`]
  //!
@@ -940,6 +1207,18 @@ diff -ruN a/src/store/mod.rs b/src/store/mod.rs
      }
  
      /// Import the given `secret` named `secret_name` into the keystore.
+@@ -1432,6 +1443,11 @@
+         })
+     }
+ 
++    /// (smaltino) See [`OlmMachine::take_over_news`].
++    pub(crate) fn take_over_news(&self, previous: &Self) {
++        self.inner.store.take_over_news(&previous.inner.store);
++    }
++
+     /// Returns a [`Stream`] of user identity and device updates
+     ///
+     /// The stream returned by this method returns the same data as
 diff -ruN a/src/types/mod.rs b/src/types/mod.rs
 --- a/src/types/mod.rs
 +++ b/src/types/mod.rs
@@ -966,10 +1245,329 @@ diff -ruN a/src/types/mod.rs b/src/types/mod.rs
      let keys: Result<Vec<Curve25519PublicKey>, KeyError> =
          keys.iter().map(|k| Curve25519PublicKey::from_base64(k)).collect();
  
+diff -ruN a/src/verification/cache.rs b/src/verification/cache.rs
+--- a/src/verification/cache.rs
++++ b/src/verification/cache.rs
+@@ -12,6 +12,10 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-26: a verification that is done does not have the next one
++// cancelled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino
++// repository.
++
+ use std::{collections::BTreeMap, sync::Arc};
+ 
+ use as_variant::as_variant;
+@@ -87,7 +91,8 @@
+         // this user if someone tries to have two verifications going on at
+         // once.
+         for old_verification in user_verifications.values() {
+-            if !old_verification.is_cancelled() {
++            // (smaltino) Nor one that is done and was not removed yet.
++            if !old_verification.is_cancelled() && !old_verification.is_done() {
+                 warn!(
+                     user_id = ?verification.other_user(),
+                     old_flow_id = old_verification.flow_id(),
+diff -ruN a/src/verification/early_requests.rs b/src/verification/early_requests.rs
+--- a/src/verification/early_requests.rs
++++ b/src/verification/early_requests.rs
+@@ -0,0 +1,291 @@
++// (smaltino) Not in matrix-sdk-crypto 0.21.0: requests to verify from devices that we
++// do not know yet, and what is remembered of those that are over. See vendor/README.md
++// and vendor/matrix-sdk-crypto.patch in the smaltino repository.
++
++use std::collections::{HashMap, VecDeque};
++
++use ruma::{
++    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, UserId,
++    events::{
++        key::verification::request::ToDeviceKeyVerificationRequestEventContent,
++        room::message::KeyVerificationRequestEventContent,
++    },
++};
++
++use super::{FlowId, event_enums::RequestContent};
++
++/// How many requests of one person wait at most, and of everybody but our user together. What
++/// is said of requests that are not here ([`EarlyRequests::over`]) is kept as sparingly.
++const WAITING: AtMost = AtMost { of_one: 4, of_others: 32 };
++
++/// How many requests that were here and have ended are remembered.
++const ENDED: AtMost = AtMost { of_one: 8, of_others: 64 };
++
++/// How much is kept of one person, and of everybody but our user together.
++#[derive(Clone, Copy)]
++struct AtMost {
++    of_one: usize,
++    of_others: usize,
++}
++
++/// The requests to verify that came before the keys of the device they are from, which wait for
++/// them; and what a request that comes by again, or late, is told from a new one by.
++#[derive(Debug)]
++pub(super) struct EarlyRequests {
++    own_user_id: OwnedUserId,
++    /// In the order in which they came.
++    waiting: VecDeque<EarlyRequest>,
++    /// When the latest request in a room was sent of each device that is known, as its server
++    /// says.
++    asked: HashMap<(OwnedUserId, OwnedDeviceId), MilliSecondsSinceUnixEpoch>,
++    /// Requests that are over though they were never taken up here: called off, or answered on
++    /// another device of our user's. In the order in which that was heard.
++    over: VecDeque<Over>,
++}
++
++/// A request to verify from a device that we do not know yet.
++#[derive(Clone, Debug)]
++pub(super) struct EarlyRequest {
++    pub sender: OwnedUserId,
++    pub flow_id: FlowId,
++    pub sent: MilliSecondsSinceUnixEpoch,
++    content: Content,
++}
++
++#[derive(Clone, Debug)]
++enum Content {
++    ToDevice(ToDeviceKeyVerificationRequestEventContent),
++    Room(KeyVerificationRequestEventContent),
++}
++
++/// Whose word it is that the request `flow_id` is over, and since when we have it.
++#[derive(Debug)]
++struct Over {
++    said_by: OwnedUserId,
++    flow_id: FlowId,
++    heard: MilliSecondsSinceUnixEpoch,
++}
++
++impl EarlyRequest {
++    pub fn new(
++        sender: &UserId,
++        flow_id: FlowId,
++        content: &RequestContent<'_>,
++        sent: MilliSecondsSinceUnixEpoch,
++    ) -> Self {
++        let content = match *content {
++            RequestContent::ToDevice(content) => Content::ToDevice(content.clone()),
++            RequestContent::Room(content) => Content::Room(content.clone()),
++        };
++        Self { sender: sender.to_owned(), flow_id, sent, content }
++    }
++
++    pub fn content(&self) -> RequestContent<'_> {
++        match &self.content {
++            Content::ToDevice(content) => content.into(),
++            Content::Room(content) => content.into(),
++        }
++    }
++
++    pub fn device_id(&self) -> &DeviceId {
++        match &self.content {
++            Content::ToDevice(content) => &content.from_device,
++            Content::Room(content) => &content.from_device,
++        }
++    }
++
++    fn is(&self, sender: &UserId, flow_id: &str) -> bool {
++        self.sender == sender && self.flow_id.as_str() == flow_id
++    }
++}
++
++/// What is kept here of what others send, whoever they are.
++trait Sent {
++    fn by(&self) -> &UserId;
++    /// Whether it was sent in a room, which takes being in one with our user. Anybody can
++    /// send to a device.
++    fn in_room(&self) -> bool;
++}
++
++impl Sent for EarlyRequest {
++    fn by(&self) -> &UserId {
++        &self.sender
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++impl Sent for Over {
++    fn by(&self) -> &UserId {
++        &self.said_by
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++impl Sent for EndedRequest {
++    fn by(&self) -> &UserId {
++        &self.with
++    }
++
++    fn in_room(&self) -> bool {
++        self.flow_id.room_id().is_some()
++    }
++}
++
++/// A request that has ended and was removed, and who it was with.
++#[derive(Clone, Debug)]
++pub(super) struct EndedRequest {
++    pub with: OwnedUserId,
++    pub flow_id: FlowId,
++}
++
++impl EndedRequest {
++    /// Adds this to those that are remembered. However many requests somebody makes, those of
++    /// others stay known.
++    pub fn remember_in(self, ended: &mut VecDeque<Self>, own_user_id: &UserId) {
++        put(ended, self, ENDED, own_user_id);
++    }
++}
++
++/// Puts `new` last in `kept`, in the place of the oldest where there are enough: of the same
++/// person's, where they have their share; else of others', and of those first one that was not
++/// sent in a room, which cannot take the place of one that was. Our user's own make room for
++/// nobody else's.
++fn put<T: Sent>(kept: &mut VecDeque<T>, new: T, at_most: AtMost, own_user_id: &UserId) {
++    let of_others = |kept: &T| kept.by() != own_user_id;
++    let theirs = |kept: &T| kept.by() == new.by();
++
++    if kept.iter().filter(|kept| theirs(kept)).count() >= at_most.of_one {
++        let oldest = kept.iter().position(theirs);
++        kept.remove(oldest.unwrap_or_default());
++    } else if of_others(&new)
++        && kept.iter().filter(|kept| of_others(kept)).count() >= at_most.of_others
++    {
++        let stranger = kept.iter().position(|kept| of_others(kept) && !kept.in_room());
++        let oldest = || new.in_room().then(|| kept.iter().position(of_others)).flatten();
++        let Some(goes) = stranger.or_else(oldest) else { return };
++        kept.remove(goes);
++    }
++
++    kept.push_back(new);
++}
++
++impl EarlyRequests {
++    pub fn new(own_user_id: &UserId) -> Self {
++        Self {
++            own_user_id: own_user_id.to_owned(),
++            waiting: Default::default(),
++            asked: Default::default(),
++            over: Default::default(),
++        }
++    }
++
++    /// Keeps `request`, in the place of an earlier one of the same device: a device that asks
++    /// again has given up on that. (Not one that is of the past itself: see
++    /// [`EarlyRequests::is_of_the_past`], to be asked first and under the same lock.)
++    pub fn keep(&mut self, request: EarlyRequest) {
++        self.waiting.retain(|kept| {
++            kept.sender != request.sender || kept.device_id() != request.device_id()
++        });
++        put(&mut self.waiting, request, WAITING, &self.own_user_id);
++    }
++
++    /// Lets go of a request that is taken up. Whether it was kept.
++    pub fn let_go(&mut self, sender: &UserId, flow_id: &str) -> bool {
++        let kept = self.waiting.len();
++        self.waiting.retain(|kept| !kept.is(sender, flow_id));
++        self.waiting.len() < kept
++    }
++
++    /// Whether the request waits, and still `stands` by when it was sent.
++    pub fn holds(
++        &self,
++        sender: &UserId,
++        flow_id: &str,
++        stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool,
++    ) -> bool {
++        self.waiting.iter().any(|kept| kept.is(sender, flow_id) && stands(kept.sent))
++    }
++
++    /// Those that wait, the latest first.
++    pub fn latest_first(&self) -> Vec<EarlyRequest> {
++        self.waiting.iter().rev().cloned().collect()
++    }
++
++    /// Notes that a device that is known asked at `sent`.
++    pub fn note_asked(
++        &mut self,
++        sender: &UserId,
++        device_id: &DeviceId,
++        flow_id: &FlowId,
++        sent: MilliSecondsSinceUnixEpoch,
++    ) {
++        if flow_id.room_id().is_some() {
++            let last = self.asked.entry((sender.to_owned(), device_id.to_owned())).or_insert(sent);
++            *last = sent.max(*last);
++        }
++    }
++
++    /// `said_by` sent a message that follows the request `flow_id`, which is not among those
++    /// that this device has taken up. So it is over for this device: it was called off, or our
++    /// user has answered it on another one. That is so if the one who asked says it, or our
++    /// user. A request that waits is let go of; and one that is yet to come (its key can be
++    /// late, and a room's messages can come by a second time) is known by it.
++    pub fn note_over(&mut self, said_by: &UserId, flow_id: &FlowId) {
++        let waiting = self.waiting.len();
++        let ours = said_by == self.own_user_id;
++        self.waiting.retain(|kept| kept.flow_id != *flow_id || !(ours || kept.sender == said_by));
++        let waited = self.waiting.len() < waiting;
++
++        // What is sent to a device comes once, and in order.
++        let can_come = waited || flow_id.room_id().is_some();
++        let known = self.over.iter().any(|over| over.said_by == said_by && over.flow_id == *flow_id);
++        if can_come && !known {
++            let over = Over {
++                said_by: said_by.to_owned(),
++                flow_id: flow_id.to_owned(),
++                heard: MilliSecondsSinceUnixEpoch::now(),
++            };
++            put(&mut self.over, over, WAITING, &self.own_user_id);
++        }
++    }
++
++    /// Whether a request that comes in is one of the past: over as far as we have heard
++    /// ([`EarlyRequests::note_over`]), or of a device that has asked again in a room since
++    /// `sent`. A room's messages can come a second time, and late; what is sent to a device
++    /// comes once, in order, with a time that is only as good as the sender's clock.
++    pub fn is_of_the_past(
++        &self,
++        sender: &UserId,
++        device_id: &DeviceId,
++        flow_id: &FlowId,
++        sent: MilliSecondsSinceUnixEpoch,
++    ) -> bool {
++        let over = self.over.iter().any(|over| {
++            over.flow_id == *flow_id
++                && (over.said_by == sender || over.said_by == self.own_user_id)
++        });
++        let of_known = self.asked.get(&(sender.to_owned(), device_id.to_owned())).copied();
++        let waiting = self
++            .waiting
++            .iter()
++            .filter(|kept| kept.sender == sender && kept.device_id() == device_id)
++            .map(|kept| kept.sent);
++        let asked_since = flow_id.room_id().is_some()
++            && of_known.into_iter().chain(waiting).any(|last| last > sent);
++
++        over || asked_since
++    }
++
++    /// Lets go of what is too old by now to matter, as `stands` says of when it was sent.
++    pub fn let_go_of_old(&mut self, stands: impl Fn(MilliSecondsSinceUnixEpoch) -> bool) {
++        self.waiting.retain(|kept| stands(kept.sent));
++        self.asked.retain(|_, sent| stands(*sent));
++        self.over.retain(|over| stands(over.heard));
++    }
++}
 diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 --- a/src/verification/machine.rs
 +++ b/src/verification/machine.rs
-@@ -11,8 +11,16 @@
+@@ -11,8 +11,19 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -978,7 +1576,10 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +//
 +// Changed for smaltino on 2026-12-01: what is due for the other side while our
 +// MAC is on its way can wait for it (`Sas::hold_until_mac_sent`); a start in a request that
-+// has ended here is ignored also once the request is gone (`ended_requests`). See
++// has ended here is ignored also once the request is gone (`ended_requests`). And on
++// 2026-12-26: a request from a device that we do not know yet waits for its keys, and one
++// that is over for this device, or was asked again since, is ignored when it comes by again
++// (`early_requests`); a request that is done does not have the next one cancelled. See
 +// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
 +use std::{
@@ -988,20 +1589,21 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  
  use matrix_sdk_common::locks::RwLock as StdRwLock;
  use ruma::{
-@@ -44,11 +52,25 @@
-     },
- };
- 
-+/// How many requests that have ended [`VerificationMachine::ended_requests`] keeps.
-+const ENDED_REQUESTS_KEPT: usize = 64;
-+
- #[derive(Clone, Debug)]
- pub struct VerificationMachine {
+@@ -31,6 +42,7 @@
+ use super::{
+     FlowId, Verification, VerificationResult, VerificationStore,
+     cache::{RequestInfo, VerificationCache},
++    early_requests::{EarlyRequest, EarlyRequests, EndedRequest},
+     event_enums::{AnyEvent, AnyVerificationContent, OutgoingContent},
+     requests::VerificationRequest,
+     sas::Sas,
+@@ -49,6 +61,20 @@
      pub(crate) store: VerificationStore,
      verifications: VerificationCache,
      requests: Arc<StdRwLock<HashMap<OwnedUserId, HashMap<String, VerificationRequest>>>>,
 +    /// The other user and the flow ID of the latest requests that were done or cancelled
-+    /// and then removed by [`VerificationMachine::garbage_collect`], newest last.
++    /// and then removed by [`VerificationMachine::garbage_collect`], newest last; of each
++    /// user a few.
 +    ///
 +    /// A start of the other device's can arrive after its request has ended here, as when
 +    /// we cancel a request and send a new one while the other device is accepting the
@@ -1010,41 +1612,204 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
 +    /// request (the kind MSC3122 deprecated) and a SAS was made of it. That SAS counted as
 +    /// a verification going on with the user, and when the start in the new request came
 +    /// in the same sync response, `VerificationCache::insert` cancelled both.
-+    ended_requests: Arc<StdRwLock<VecDeque<(OwnedUserId, String)>>>,
++    ended_requests: Arc<StdRwLock<VecDeque<EndedRequest>>>,
++    /// (smaltino) The requests from devices that we do not know yet.
++    early_requests: Arc<StdRwLock<EarlyRequests>>,
  }
  
  impl VerificationMachine {
-@@ -61,9 +83,16 @@
+@@ -57,10 +83,163 @@
+         identity: Arc<Mutex<PrivateCrossSigningIdentity>>,
+         store: Arc<CryptoStoreWrapper>,
+     ) -> Self {
++        let early_requests = EarlyRequests::new(&account.user_id);
+         Self {
              store: VerificationStore { account, private_identity: identity, inner: store },
              verifications: VerificationCache::new(),
              requests: Default::default(),
 +            ended_requests: Default::default(),
-         }
-     }
- 
++            early_requests: Arc::new(StdRwLock::new(early_requests)),
++        }
++    }
++
 +    /// Whether `flow_id` is that of a request with `user_id` that has ended and was
 +    /// removed (see [`VerificationMachine::ended_requests`]).
 +    fn request_has_ended(&self, user_id: &UserId, flow_id: &str) -> bool {
-+        self.ended_requests.read().iter().any(|(user, flow)| user == user_id && flow == flow_id)
++        let ended_requests = self.ended_requests.read();
++        ended_requests.iter().any(|r| r.with == user_id && r.flow_id.as_str() == flow_id)
 +    }
 +
-     pub(crate) fn own_user_id(&self) -> &UserId {
-         &self.store.account.user_id
++    /// (smaltino) Takes over from `previous`, in whose place this machine comes, the requests
++    /// that wait for keys, and what it remembers of those that are over: that is in memory
++    /// alone. (Those that it has taken up stay behind. They work with its store.)
++    pub fn take_over_requests(&self, previous: &Self) {
++        std::mem::swap(
++            &mut *self.early_requests.write(),
++            &mut *previous.early_requests.write(),
++        );
++        std::mem::swap(
++            &mut *self.ended_requests.write(),
++            &mut *previous.ended_requests.write(),
++        );
++    }
++
++    /// (smaltino) Whether the request `flow_id` of `user_id` waits here for the keys of the
++    /// device it is from. Where they have come in, it is taken up by the time this returns,
++    /// and waits no more.
++    pub async fn is_request_waiting(
++        &self,
++        user_id: &UserId,
++        flow_id: &str,
++    ) -> Result<bool, CryptoStoreError> {
++        let holds =
++            || self.early_requests.read().holds(user_id, flow_id, Self::is_timestamp_valid);
++        if !holds() {
++            return Ok(false);
++        }
++        self.take_up_early_requests(Some(user_id)).await?;
++
++        Ok(holds())
++    }
++
++    /// (smaltino) Takes up the requests that wait for the keys of the device they are from,
++    /// where that device is known by now: to be called when keys have come in. Those of
++    /// everybody, or of one person.
++    ///
++    /// Of one person's the latest is taken up, and none while another verification with them
++    /// is going on: that one is not to end for a request that comes in its midst out of the
++    /// past. Whoever asked is told, as they are where a request comes in the midst of another.
++    pub(crate) async fn take_up_early_requests(
++        &self,
++        of: Option<&UserId>,
++    ) -> Result<(), CryptoStoreError> {
++        let mut waiting = {
++            let mut early_requests = self.early_requests.write();
++            early_requests.let_go_of_old(Self::is_timestamp_valid);
++            early_requests.latest_first()
++        };
++        waiting.retain(|early| of.is_none_or(|of| early.sender == of));
++
++        for early in waiting {
++            let device_id = early.device_id();
++            let Some(device_data) = self.store.get_device(&early.sender, device_id).await? else {
++                continue;
++            };
++
++            // Held until the request is there, so that a cancellation that comes in now finds
++            // one or the other.
++            let mut early_requests = self.early_requests.write();
++            if !early_requests.let_go(&early.sender, early.flow_id.as_str()) {
++                // Called off in the meantime, or taken up.
++                continue;
++            }
++
++            // The device can have become known in another way than by an answer about keys, and
++            // have asked again since.
++            let flow_id = early.flow_id.as_str();
++            if self.request_has_ended(&early.sender, flow_id)
++                || early_requests.is_of_the_past(
++                    &early.sender,
++                    device_id,
++                    &early.flow_id,
++                    early.sent,
++                )
++            {
++                debug!(sender = ?early.sender, flow_id, "A request that waited is of the past");
++                continue;
++            }
++
++            let request = VerificationRequest::from_request(
++                self.verifications.clone(),
++                self.store.clone(),
++                &early.sender,
++                early.flow_id.clone(),
++                &early.content(),
++                device_data,
++            );
++            if self.get_requests(&early.sender).iter().any(|r| !r.is_cancelled() && !r.is_done()) {
++                info!(sender = ?early.sender, flow_id, "Calling off a request that waited");
++                early_requests.note_over(&early.sender, &early.flow_id);
++                if let Some(r) = request.cancel() {
++                    self.verifications.add_request(r.into());
++                }
++                continue;
++            }
++
++            info!(sender = ?early.sender, flow_id, "Taking up a request whose device is known now");
++            early_requests.note_asked(&early.sender, device_id, &early.flow_id, early.sent);
++            self.insert_request(request);
++        }
++
++        Ok(())
++    }
++
++    /// (smaltino) Hears of a message that follows a request, whatever it says, for the
++    /// requests that this device has not taken up: see [`EarlyRequests::note_over`]. And if it
++    /// is our user's, for one that this device has, and has not answered.
++    fn hear_what_follows(&self, event: &AnyEvent<'_>, flow_id: &FlowId) {
++        // (What was sent longer ago than a request stands is about none that could come.)
++        if event.timestamp().is_some_and(|sent| !Self::is_timestamp_valid(sent)) {
++            return;
++        }
++
++        // Held while we look whether it is one of those we have, as where one is taken up.
++        let mut early_requests = self.early_requests.write();
++        // (By the whole of the flow ID. Anybody can make a request under the ID that somebody
++        // else's has in a room.)
++        let sender = event.sender();
++        let is_ours = sender == self.own_user_id() && event.is_room_event();
++        let request = if is_ours {
++            // (Kept by who the request is with, which our own messages do not say.)
++            let requests = self.requests.read();
++            let of_the_id = requests.values().filter_map(|r| r.get(flow_id.as_str()));
++            of_the_id.into_iter().find(|r| r.flow_id() == flow_id).cloned()
++        } else {
++            self.get_request(sender, flow_id.as_str()).filter(|r| r.flow_id() == flow_id)
++        };
++        if let Some(request) = request {
++            if is_ours {
++                request.answered_elsewhere();
++            }
++            return;
++        }
++
++        let has_ended = {
++            let ended_requests = self.ended_requests.read();
++            ended_requests.iter().any(|r| r.flow_id == *flow_id && (is_ours || r.with == sender))
++        };
++        if !has_ended {
++            early_requests.note_over(sender, flow_id);
+         }
      }
-@@ -254,9 +283,20 @@
+ 
+@@ -183,7 +362,8 @@
+         // have for this user if someone tries to have two verifications going
+         // on at once.
+         for old_verification in user_requests.values_mut() {
+-            if !old_verification.is_cancelled() {
++            // (smaltino) Nor one that is done and was not removed yet.
++            if !old_verification.is_cancelled() && !old_verification.is_done() {
+                 warn!(
+                     user_id = ?request.other_user(),
+                     old_flow_id = old_verification.flow_id().as_str(),
+@@ -251,12 +431,24 @@
+     pub fn garbage_collect(&self) -> Vec<Raw<AnyToDeviceEvent>> {
+         let mut events = vec![];
+ 
++        self.early_requests.write().let_go_of_old(Self::is_timestamp_valid);
++
          let mut requests: Vec<OutgoingVerificationRequest> = {
              let mut requests = self.requests.write();
  
 +            let mut ended_requests = self.ended_requests.write();
              for user_verification in requests.values_mut() {
 -                user_verification.retain(|_, v| !(v.is_done() || v.is_cancelled()));
-+                user_verification.retain(|flow_id, v| {
++                user_verification.retain(|_, v| {
 +                    let ended = v.is_done() || v.is_cancelled();
 +                    if ended {
-+                        if ended_requests.len() == ENDED_REQUESTS_KEPT {
-+                            ended_requests.pop_front();
-+                        }
-+                        ended_requests.push_back((v.other_user().to_owned(), flow_id.clone()));
++                        let with = v.other_user().to_owned();
++                        let request = EndedRequest { with, flow_id: v.flow_id().to_owned() };
++                        request.remember_in(&mut ended_requests, self.own_user_id());
 +                    }
 +                    !ended
 +                });
@@ -1053,7 +1818,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
              requests.retain(|_, v| !v.is_empty());
  
              requests.values().flatten().filter_map(|(_, v)| v.cancel_if_timed_out()).collect()
-@@ -290,7 +330,7 @@
+@@ -290,7 +482,7 @@
      ) -> Result<(), CryptoStoreError> {
          match sas.mark_as_done().await? {
              VerificationResult::Ok => {
@@ -1062,7 +1827,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -302,7 +342,7 @@
+@@ -302,7 +494,7 @@
              VerificationResult::SignatureUpload(r) => {
                  self.verifications.add_request(r.into());
  
@@ -1071,7 +1836,103 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                      self.queue_up_content(sas.other_user_id(), sas.other_device_id(), c, None);
                  }
              }
-@@ -451,6 +491,15 @@
+@@ -343,6 +535,9 @@
+         };
+ 
+         let Some(content) = event.verification_content() else { return Ok(()) };
++        if !matches!(content, AnyVerificationContent::Request(_)) {
++            self.hear_what_follows(&event, &flow_id);
++        }
+         match &content {
+             AnyVerificationContent::Request(r) => {
+                 info!(
+@@ -389,26 +584,67 @@
+                     return Ok(());
+                 }
+ 
+-                let Some(device_data) =
+-                    self.store.get_device(event.sender(), r.from_device()).await?
+-                else {
+-                    warn!(
+-                        "Could not retrieve the device data for the incoming verification request, \
+-                         ignoring it"
+-                    );
+-                    return Ok(());
+-                };
++                let device_data = self.store.get_device(event.sender(), r.from_device()).await?;
+ 
+-                let request = VerificationRequest::from_request(
+-                    self.verifications.clone(),
+-                    self.store.clone(),
+-                    event.sender(),
+-                    flow_id,
+-                    r,
+-                    device_data,
+-                );
++                // (smaltino) From here on nothing else comes in between, as it can while the
++                // store is asked: held until the request is with the others, or kept.
++                let is_kept = {
++                    let mut early_requests = self.early_requests.write();
++
++                    // A room's messages can come by a second time, and late. A new request made
++                    // of one of the past would end the one that is going on.
++                    if self.request_has_ended(event.sender(), flow_id.as_str())
++                        || early_requests.is_of_the_past(
++                            event.sender(),
++                            r.from_device(),
++                            &flow_id,
++                            timestamp,
++                        )
++                    {
++                        info!(
++                            from_device = r.from_device().as_str(),
++                            "The received verification request has ended or was asked again \
++                             since, ignoring it",
++                        );
++                        return Ok(());
++                    }
+ 
+-                self.insert_request(request);
++                    if let Some(device_data) = device_data {
++                        early_requests.note_asked(
++                            event.sender(),
++                            r.from_device(),
++                            &flow_id,
++                            timestamp,
++                        );
++                        self.insert_request(VerificationRequest::from_request(
++                            self.verifications.clone(),
++                            self.store.clone(),
++                            event.sender(),
++                            flow_id,
++                            r,
++                            device_data,
++                        ));
++                        false
++                    } else {
++                        // 0.21.0 ignores the request here.
++                        warn!(
++                            "Could not retrieve the device data for the incoming verification \
++                             request, keeping it until the device is known"
++                        );
++                        early_requests.keep(EarlyRequest::new(
++                            event.sender(),
++                            flow_id,
++                            r,
++                            timestamp,
++                        ));
++                        true
++                    }
++                };
++
++                if is_kept {
++                    // The keys can have come in since we looked.
++                    Box::pin(self.take_up_early_requests(Some(event.sender()))).await?;
++                }
+             }
+             AnyVerificationContent::Cancel(c) => {
+                 if let Some(verification) = self.get_request(event.sender(), flow_id.as_str()) {
+@@ -451,6 +687,15 @@
                      } else {
                          flow_id_mismatch();
                      }
@@ -1087,7 +1948,7 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
                  } else if let FlowId::ToDevice(_) = flow_id {
                      // TODO remove this soon, this has been deprecated by
                      // MSC3122
-@@ -514,6 +563,8 @@
+@@ -514,6 +759,8 @@
                      // side of the verification process, but the other side has
                      // not yet sent their "done".
                      let Some((content, request_id)) = content else { return Ok(()) };
@@ -1096,29 +1957,33 @@ diff -ruN a/src/verification/machine.rs b/src/verification/machine.rs
  
                      self.queue_up_content(
                          s.other_user_id(),
-@@ -608,6 +659,7 @@
+@@ -608,6 +855,8 @@
              store,
              verifications: VerificationCache::new(),
              requests: Default::default(),
 +            ended_requests: Default::default(),
++            early_requests: Arc::new(super::StdRwLock::new(super::EarlyRequests::new(alice_id()))),
          };
  
          (machine, bob_store)
 diff -ruN a/src/verification/mod.rs b/src/verification/mod.rs
 --- a/src/verification/mod.rs
 +++ b/src/verification/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,8 +11,13 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
-+// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// disabled. And on 2026-12-26: the module `early_requests`. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
 +// smaltino repository.
  
  mod cache;
++mod early_requests;
  mod event_enums;
-@@ -648,7 +652,19 @@
+ mod machine;
+ #[cfg(feature = "qrcode")]
+@@ -648,7 +653,19 @@
      async fn request_missing_secrets(&self) -> Result<Vec<GossipRequest>, CryptoStoreError> {
          let mut secrets = self.private_identity.get_missing_secrets().await;
  
@@ -1342,8 +2207,8 @@ diff -ruN a/src/verification/requests.rs b/src/verification/requests.rs
  
 +// Changed for smaltino on 2026-12-25: a done that arrives before our user has
 +// confirmed the scan of our QR code does not end the request, and a request can be
-+// cancelled with a code of the caller's. See vendor/README.md and
-+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
++// cancelled with a code of the caller's. And on 2026-12-26: `answered_elsewhere`. See
++// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 +
  use std::{ops::Add, sync::Arc, time::Duration};
  
@@ -1398,7 +2263,26 @@ diff -ruN a/src/verification/requests.rs b/src/verification/requests.rs
              let mut guard = self.inner.write();
              if let Some(updated) = guard.receive_done(content) {
                  ObservableWriteGuard::set(&mut guard, updated);
-@@ -1027,6 +1059,10 @@
+@@ -781,6 +813,18 @@
+         }
+     }
+ 
++    /// (smaltino) Our user has answered this request on another device of theirs, or declined
++    /// it there. If it was not answered here, it is over for this device, as if the other side
++    /// had said so; there is nothing to tell anybody.
++    pub(crate) fn answered_elsewhere(&self) {
++        let mut guard = self.inner.write();
++        if matches!(*guard, InnerRequest::Requested(_))
++            && let Some(over) = guard.cancel(false, &CancelCode::Accepted)
++        {
++            ObservableWriteGuard::set(&mut guard, over);
++        }
++    }
++
+     pub(crate) fn receive_cancel(&self, sender: &UserId, content: &CancelContent<'_>) {
+         if sender != self.other_user() {
+             return;
+@@ -1027,6 +1071,10 @@
  
  impl<S: Clone> RequestState<S> {
      fn into_done(self, _: &DoneContent<'_>) -> RequestState<Done> {

@@ -1,11 +1,11 @@
 //! Trust and history: whether this device is vouched for by its owner, and whether the keys
 //! to old messages are safe on the server under a recovery key.
 
-use futures_util::{StreamExt, pin_mut, stream};
-use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
+use futures_util::{Stream, StreamExt, future::ready, pin_mut, stream};
+use std::{collections::BTreeMap, time::Duration};
 
 use matrix_sdk::{
-    EncryptionState, RoomState,
+    Client, EncryptionState, RoomState,
     encryption::{
         CrossSigningResetAuthType, Encryption, VerificationState,
         backups::BackupState,
@@ -17,8 +17,6 @@ use matrix_sdk::{
             keys::get_keys,
             uiaa::{AuthData, MatrixUserIdentifier, UserIdentifier},
         },
-        events::GlobalAccountDataEventType,
-        serde::Raw,
         time::Instant,
     },
     sleep::sleep,
@@ -28,6 +26,7 @@ use serde::Serialize;
 
 use crate::{
     App, Callback, Error, IdentityReplaced, Result, Subscription, app::while_leaving, replaced,
+    reset_left::GivenUp,
 };
 
 /// How often, and how far apart, `recover` looks for this device's keys on the server
@@ -83,6 +82,11 @@ pub struct Security {
     /// unverified then, whatever the new identity vouches for. Gone once this device is
     /// confirmed again.
     pub replaced: Option<IdentityReplaced>,
+    /// For a device that is not verified: whether the account has another one that could confirm
+    /// it, which is one its identity vouches for. `None` where that is not known (yet), and for
+    /// a device that needs no confirming. With `recovery` disabled and none of these, nothing
+    /// can confirm this device.
+    pub other_device: Option<bool>,
 }
 
 fn read(encryption: &Encryption) -> Security {
@@ -102,9 +106,42 @@ fn read(encryption: &Encryption) -> Security {
             encryption.backups().state(),
             BackupState::Enabled | BackupState::Downloading
         ),
-        // (Read from the store: `App::subscribe_security`.)
+        // (Both read from the store: `App::subscribe_security`.)
         replaced: None,
+        other_device: None,
     }
+}
+
+/// Whether the account has another device that could confirm this one ([`Security::other_device`]),
+/// as this device has them: nothing is asked of the server, which may be out of reach.
+async fn other_device(client: &Client) -> Option<bool> {
+    let encryption = client.encryption();
+    let own = client.user_id()?;
+    // (Without the identity, nothing has been heard of the account's devices yet either.)
+    encryption.get_user_identity(own).await.ok()??;
+    let devices = encryption.get_user_devices(own).await.ok()?;
+    let found = devices.devices().any(|device| {
+        Some(device.device_id()) != client.device_id()
+            && device.is_cross_signed_by_owner()
+            && device.curve25519_key().is_some()
+            && !device.is_dehydrated()
+    });
+    Some(found)
+}
+
+/// Tells whenever a device of the account itself comes, changes or goes.
+async fn news_of_own_devices(client: &Client) -> impl Stream<Item = ()> + use<> {
+    let own = client.user_id().map(ToOwned::to_owned);
+    let news = client.encryption().devices_stream().await;
+    if let Err(e) = &news {
+        tracing::warn!("no news of the account's devices: {e}");
+    }
+    stream::iter(news.ok()).flatten().filter_map(move |news| {
+        let ours = own
+            .as_ref()
+            .is_some_and(|own| news.new.contains_key(own) || news.changed.contains_key(own));
+        ready(ours.then_some(()))
+    })
 }
 
 /// Whether this device holds the keys the account's identity vouches with.
@@ -157,6 +194,8 @@ pub(crate) struct WaitingReset {
     /// The account's master key when the reset began (`None`: it had none), to tell
     /// afterwards whether the server took the new one.
     master_before: Option<String>,
+    /// What it gives up.
+    given_up: GivenUp,
 }
 
 impl App {
@@ -191,6 +230,7 @@ impl App {
             // (The identity itself too: confirmed here, it is no longer in question, before
             // anything else changes.)
             let changes = stream::select(changes, replaced::news_of_the_identity(&client).await);
+            let changes = stream::select(changes, news_of_own_devices(&client).await);
             pin_mut!(changes);
             let mut looked_before = false;
             let mut signing_since = None;
@@ -219,6 +259,9 @@ impl App {
                     if signs_within.is_some() {
                         now.device = DeviceTrust::Unknown;
                     }
+                }
+                if now.device == DeviceTrust::Unverified {
+                    now.other_device = other_device(&client).await;
                 }
                 if now != last {
                     last = now.clone();
@@ -252,7 +295,7 @@ impl App {
         // identity has signed it (#7325), before all that, and the apps offer a new recovery
         // key from then on (2026-12-01: the web's test of a reset, 6 times in 20). Where a
         // request failed in the middle of that, what was left undone is done first.
-        self.finish_identity_reset().await?;
+        self.identity_reset_left.finish(&self.client).await?;
         let recovery = encryption.recovery();
         Ok(match recovery.state() {
             RecoveryState::Enabled => recovery.reset_key().await?,
@@ -393,6 +436,7 @@ impl App {
         self.cancel_identity_reset().await;
         let encryption = self.client.encryption();
         encryption.wait_for_e2ee_initialization_tasks().await;
+        let given_up = GivenUp::of(&self.client).await?;
         self.sync.stop().await;
         let master_before = self.own_master_key().await;
         let handle = match encryption.recovery().reset_identity().await {
@@ -404,7 +448,7 @@ impl App {
             }
             Err(error) => {
                 let after = if self.taken_since(master_before.as_deref()).await {
-                    self.finish_after(&error).await
+                    self.finish_after(&error, given_up).await
                 } else {
                     Err(error.into())
                 };
@@ -424,6 +468,7 @@ impl App {
         let waiting = std::sync::Arc::new(WaitingReset {
             handle,
             master_before,
+            given_up,
         });
         *self.identity_reset.lock().expect("identity reset") = Some(waiting);
         Ok(waits)
@@ -440,8 +485,8 @@ impl App {
     pub async fn confirm_identity_reset(&self, password: Option<String>) -> Result<()> {
         let waiting = self.identity_reset.lock().expect("identity reset").clone();
         let Some(waiting) = waiting else {
-            if self.identity_reset_unfinished.load(Ordering::SeqCst) {
-                return self.finish_identity_reset().await;
+            if self.identity_reset_left.is_some() {
+                return self.identity_reset_left.finish(&self.client).await;
             }
             return Err(Error::NoIdentityReset);
         };
@@ -463,7 +508,7 @@ impl App {
             // Approved at the server's page: the session of that approval.
             (CrossSigningResetAuthType::OAuth(info), _) => info.as_auth_data(),
         };
-        let finishing = self.identity_reset_finishing.lock().await;
+        let finishing = self.identity_reset_left.finishing.lock().await;
         let reset = handle.reset(auth).await;
         drop(finishing);
         let error = match reset {
@@ -478,7 +523,8 @@ impl App {
         // (called again it says it is done), so the reset waits no more.
         if self.taken_since(waiting.master_before.as_deref()).await {
             self.identity_reset.lock().expect("identity reset").take();
-            let after = self.finish_after(&error).await;
+            let given_up = waiting.given_up.clone();
+            let after = self.finish_after(&error, given_up).await;
             self.sync_back().await;
             return after;
         }
@@ -506,9 +552,7 @@ impl App {
             waiting.handle.cancel().await;
             self.sync_back().await;
         }
-        if self.identity_reset_unfinished.load(Ordering::SeqCst)
-            && let Err(e) = self.finish_identity_reset().await
-        {
+        if let Err(e) = self.identity_reset_left.finish(&self.client).await {
             tracing::warn!("{}", e.message());
         }
     }
@@ -522,79 +566,11 @@ impl App {
     }
 
     /// After a reset of the identity that the server took failed in what comes after it:
-    /// that done here.
-    async fn finish_after(&self, error: &RecoveryError) -> Result<()> {
+    /// that done here (`reset_left.rs`).
+    async fn finish_after(&self, error: &RecoveryError, given_up: GivenUp) -> Result<()> {
         tracing::warn!("the server took the new identity, and then the reset failed: {error}");
-        self.identity_reset_unfinished.store(true, Ordering::SeqCst);
-        self.finish_identity_reset().await
-    }
-
-    /// Switches off what a reset of the identity that the server took gives up of the old
-    /// identity, where a request failed before the SDK had done it; nothing where none did.
-    /// A new recovery key waits for it, as for the reset itself.
-    async fn finish_identity_reset(&self) -> Result<()> {
-        let _finishing = self.identity_reset_finishing.lock().await;
-        if !self.identity_reset_unfinished.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        self.give_up_old_recovery()
-            .await
-            .map_err(|e| Error::IdentityResetUnfinished(Box::new(e)))?;
-        self.identity_reset_unfinished
-            .store(false, Ordering::SeqCst);
-        Ok(())
-    }
-
-    /// What `IdentityResetHandle::reset` does once the server has taken the new identity
-    /// (in `CrossSigningResetHandle::auth` from the upload on, then in
-    /// `Recovery::reset_backup_and_recovery`, which the SDK keeps to itself), each part again
-    /// as it may be the one that failed: this device signed with the new identity, the old
-    /// recovery switched off and the old backup deleted, and a new backup made where the SDK
-    /// makes one by itself.
-    async fn give_up_old_recovery(&self) -> Result<()> {
-        let encryption = self.client.encryption();
-        if let Some(device) = encryption.get_own_device().await?
-            && !device.is_cross_signed_by_owner()
-        {
-            device.verify().await?;
-        }
-        // (Account data cannot be deleted: the SDK writes it empty.) Before the backup goes,
-        // since that makes the SDK work out anew whether there is recovery, and nothing else
-        // here does.
-        self.client
-            .account()
-            .set_account_data_raw(
-                GlobalAccountDataEventType::SecretStorageDefaultKey,
-                Raw::new(&serde_json::json!({}))?.cast_unchecked(),
-            )
-            .await?;
-        encryption.backups().disable_and_delete().await?;
-        if !encryption.backups().fetch_exists_on_server().await?
-            && !self.backups_switched_off().await?
-        {
-            encryption.recovery().enable_backup().await?;
-        }
-        Ok(())
-    }
-
-    /// Whether the account's backups were switched off on purpose (`m.key_backup`, or its
-    /// older unstable form), in which case the SDK makes none by itself.
-    async fn backups_switched_off(&self) -> Result<bool> {
-        let account = self.client.account();
-        if let Some(stable) = account
-            .fetch_account_data(GlobalAccountDataEventType::from("m.key_backup"))
-            .await?
-        {
-            return Ok(stable.get_field::<bool>("enabled").ok().flatten() == Some(false));
-        }
-        let unstable = account
-            .fetch_account_data(GlobalAccountDataEventType::from(
-                "m.org.matrix.custom.backup_disabled",
-            ))
-            .await?;
-        Ok(unstable
-            .and_then(|raw| raw.get_field::<bool>("disabled").ok().flatten())
-            .unwrap_or(false))
+        self.identity_reset_left.note(&self.client, given_up).await;
+        self.identity_reset_left.finish(&self.client).await
     }
 
     /// The public part of the account's master key as the server has it, or, when the server

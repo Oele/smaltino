@@ -8,6 +8,8 @@ import java.net.SocketException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -24,14 +26,14 @@ internal fun versionJson(offer: Updater.Offer, file: String, changes: String? = 
 internal class Question(val method: String, val path: String, val headers: Map<String, String>)
 
 /**
- * An answer of a [WebHere]. [slow]: its body comes in pieces, over a second or two.
+ * An answer of a [WebHere]. [rest]: the second half of its body comes once this is let go.
  * [cut]: the connection ends half way it.
  */
 internal class Answered(
     val status: Int,
     val body: ByteArray = ByteArray(0),
     val headers: Map<String, String> = emptyMap(),
-    val slow: Boolean = false,
+    val rest: CountDownLatch? = null,
     val cut: Boolean = false,
 )
 
@@ -68,39 +70,28 @@ internal open class WebHere(private val host: String = "127.0.0.1", private val 
         val more = said.headers.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
         out.write("HTTP/1.1 ${said.status} Said\r\nContent-Length: ${said.body.size}\r\n${more}Connection: close\r\n\r\n".toByteArray())
         if (method == "HEAD" || said.status == 304) return
-        if (said.cut) {
-            out.write(said.body, 0, said.body.size / 2)
-            return
-        }
-        if (!said.slow) {
-            out.write(said.body)
-            return
-        }
-        for (at in said.body.indices step PIECE) {
-            out.write(said.body, at, minOf(PIECE, said.body.size - at))
-            out.flush()
-            Thread.sleep(50)
-        }
+        val half = said.body.size / 2
+        out.write(said.body, 0, half)
+        if (said.cut) return
+        out.flush()
+        if (said.rest?.await(1, TimeUnit.MINUTES) == false) return
+        out.write(said.body, half, said.body.size - half)
     }
 
     override fun close() = server.close()
-
-    private companion object {
-        const val PIECE = 32 * 1024
-    }
 }
 
 /**
  * The project's own site as `scripts/publish-android.sh` leaves one: `version.json`, with what
  * changed ([changes], a JSON list as scripts/changes.py writes it) where given, and the file it
- * names, whose fetches are counted. [slow]: the file comes in pieces, over a second or two.
+ * names, whose fetches are counted. [rest]: the second half of the file comes once this is let go.
  * [tagged]: version.json comes with an ETag, as the project's site sends it, and asked for
  * with the same one again, the site answers that it is unchanged (304), which is counted.
  */
 internal class SiteHere(
     @Volatile var code: Int,
     @Volatile var apk: ByteArray,
-    private val slow: Boolean = false,
+    private val rest: CountDownLatch? = null,
     private val tagged: Boolean = false,
 ) : Closeable {
     private val web = WebHere { answer(it) }
@@ -115,7 +106,7 @@ internal class SiteHere(
     private fun answer(question: Question): Answered {
         val said = offer
         val file = "smaltino-${said.code}.apk"
-        if (question.path == "/$file") return Answered(200, apk, slow = slow).also { fetched.incrementAndGet() }
+        if (question.path == "/$file") return Answered(200, apk, rest = rest).also { fetched.incrementAndGet() }
         if (question.path != "/version.json") return Answered(404)
         val body = versionJson(said, file, changes)
         if (!tagged) return Answered(200, body)

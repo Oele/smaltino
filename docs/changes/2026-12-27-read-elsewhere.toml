@@ -1,0 +1,4 @@
+en = "Read a message on another device? Its notification now goes from this one too, if your server says so."
+nl = "Een bericht op een ander apparaat gelezen? De melding verdwijnt nu ook van dit apparaat, als je server het laat weten."
+es = "La notificación de un mensaje leído en otro dispositivo desaparece también de este, si tu servidor avisa."
+platforms = ["android", "ios"]

@@ -20,7 +20,8 @@ use matrix_sdk::{
     room::{IncludeRelations, RelationsOptions},
     ruma::{
         EventId, OwnedEventId,
-        events::{TimelineEventType, relation::RelationType},
+        events::{AnySyncTimelineEvent, TimelineEventType, relation::RelationType},
+        serde::Raw,
         time::Instant,
         uint,
     },
@@ -32,7 +33,8 @@ use vermiculatum::Member;
 use crate::{
     Error, Result,
     calls::{CallEmoji, CallUpdate},
-    rings::now_ms,
+    clock::{self, Dated},
+    redactions::Named,
     status::is_one_emoji,
 };
 
@@ -47,8 +49,8 @@ const SHOWN_FOR: Duration = Duration::from_secs(3);
 const SHOWN_AT_LEAST: Duration = Duration::from_secs(1);
 /// How many are shown at once: the newest.
 const MOST_SHOWN: usize = 6;
-/// How old an emoji may be, by the clocks of the homeservers, to be shown still: those that come
-/// with a sync after an outage are over.
+/// How old an emoji may be to be shown still: those that come with a sync after an outage are
+/// over.
 const FRESH_MS: u64 = 30_000;
 /// How long what refers to a membership that this device has not seen (yet) is kept, and how
 /// many: the two can come in either order.
@@ -83,6 +85,8 @@ pub(crate) enum Heard {
         by: String,
         membership: String,
         emoji: String,
+        /// When it was sent: by the homeserver's clock as it is read, by this device's as it
+        /// is [`Heard::dated`].
         sent: u64,
     },
     /// An event was redacted: a hand lowered, maybe.
@@ -97,16 +101,24 @@ pub(crate) enum Heard {
 }
 
 impl Heard {
-    /// Reads an event as the homeserver, or its decryption, gives it.
-    pub(crate) fn read(event: &Value) -> Option<Self> {
+    /// The same, of an event that was dated by that clock.
+    fn dated(mut self, dated: Dated) -> Self {
+        if let Self::Emoji { sent, .. } = &mut self {
+            *sent = dated.ours(*sent);
+        }
+        self
+    }
+
+    /// Reads an event as the homeserver, or its decryption, gives it, in a room where
+    /// redactions name the event they take away as `named` says.
+    pub(crate) fn read(event: &Value, named: Named) -> Option<Self> {
         let text = |value: &Value| value.as_str().map(str::to_owned);
         let content = &event["content"];
         let relates = &content["m.relates_to"];
         let sent = event["origin_server_ts"].as_u64().unwrap_or_default();
         match event["type"].as_str()? {
-            // (In the content from room version 11 on.)
             "m.room.redaction" => Some(Self::Redacted {
-                event_id: text(&content["redacts"]).or_else(|| text(&event["redacts"]))?,
+                event_id: named.event(event)?.to_owned(),
             }),
             "m.reaction" if relates["rel_type"] == "m.annotation" && is_hand(&relates["key"]) => {
                 Some(Self::Hand {
@@ -126,6 +138,12 @@ impl Heard {
             _ => None,
         }
     }
+}
+
+/// What an event of `room` says, by the clock it was `dated` by, if it is one of these.
+pub(crate) fn heard(raw: &Raw<AnySyncTimelineEvent>, room: &Room, dated: Dated) -> Option<Heard> {
+    let event = raw.deserialize_as_unchecked().ok()?;
+    Some(Heard::read(&event, Named::of(room))?.dated(dated))
 }
 
 /// Whether the key of a reaction is the hand, with or without the sign that it is to be drawn
@@ -201,7 +219,7 @@ impl Gestures {
         }
     }
 
-    /// The room said `heard`, now.
+    /// The room said `heard`, now: `now_ms` by this device's clock.
     pub(crate) fn hear(&mut self, heard: Heard, at: Instant, now_ms: u64) {
         match heard {
             Heard::Redacted { event_id } => {
@@ -431,33 +449,38 @@ impl Steps {
     }
 
     async fn send_all(self, room: &Room, heard: &mut Vec<Heard>) -> Result<()> {
-        let said = |e: matrix_sdk::Error| Error::Call(e.to_string());
-        let sent = now_ms();
+        let clock = clock::of(&room.client());
         match self.send {
             Some(Wanted::Emoji(emoji)) => {
                 let content = json!({
                     "emoji": emoji, "name": name_of(&emoji),
                     "m.relates_to": { "rel_type": "m.reference", "event_id": self.membership },
                 });
-                let answer = room.send_raw(EMOJI_EVENT, content).await.map_err(said)?;
+                let answer = match room.send_raw(EMOJI_EVENT, content).await {
+                    Ok(answer) => answer,
+                    Err(e) => return Err(refused(room, e).await),
+                };
                 heard.push(Heard::Emoji {
                     event_id: answer.response.event_id.to_string(),
                     by: self.by,
                     membership: self.membership,
                     emoji,
-                    sent,
+                    sent: clock.here(),
                 });
             }
             Some(Wanted::Hand(_) | Wanted::Renew) => {
                 let content = json!({
                     "m.relates_to": { "rel_type": "m.annotation", "event_id": self.membership, "key": HAND },
                 });
-                let answer = room.send_raw("m.reaction", content).await.map_err(said)?;
+                let answer = match room.send_raw("m.reaction", content).await {
+                    Ok(answer) => answer,
+                    Err(e) => return Err(refused(room, e).await),
+                };
                 heard.push(Heard::Hand {
                     event_id: answer.response.event_id.to_string(),
                     by: self.by,
                     membership: self.membership,
-                    sent,
+                    sent: clock.now(),
                 });
             }
             None => {}
@@ -468,10 +491,19 @@ impl Steps {
             };
             room.redact(&id, None, None)
                 .await
-                .map_err(|e| said(e.into()))?;
+                .map_err(|e| Error::Call(e.to_string()))?;
             heard.push(Heard::Redacted { event_id });
         }
         Ok(())
+    }
+}
+
+/// Why it was not said in `room`: whose changed identity holds it back, where that is why
+/// (`held.rs`).
+async fn refused(room: &Room, error: matrix_sdk::Error) -> Error {
+    match crate::held::told(room, error).await {
+        Error::Sdk(e) => Error::Call(e.to_string()),
+        held => held,
     }
 }
 
@@ -507,13 +539,14 @@ pub(crate) async fn ask(
             ),
             ..Default::default()
         };
+        let named = Named::of(&room);
         match room.relations(id, options).await {
             Ok(listed) => {
                 let hands = listed
                     .chunk
                     .iter()
                     .filter_map(|event| event.raw().deserialize_as_unchecked::<Value>().ok())
-                    .filter_map(|event| Heard::read(&event))
+                    .filter_map(|event| Heard::read(&event, named))
                     .filter(|heard| matches!(heard, Heard::Hand { .. }))
                     .collect();
                 let told = Heard::Listed {
@@ -533,6 +566,7 @@ pub(crate) async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::{Clock, now_ms};
 
     const ELI: &str = "@eli:lab";
     const TOM: &str = "@tom:lab";
@@ -555,7 +589,7 @@ mod tests {
         Heard::read(&json!({
             "type": "m.reaction", "event_id": event_id, "sender": by, "origin_server_ts": 1,
             "content": { "m.relates_to": { "event_id": membership, "key": "🖐️", "rel_type": "m.annotation" } },
-        }))
+        }), Named::InContent)
         .unwrap()
     }
 
@@ -566,7 +600,7 @@ mod tests {
                 "emoji": emoji, "name": "generic",
                 "m.relates_to": { "event_id": membership, "rel_type": "m.reference" },
             },
-        }))
+        }), Named::InContent)
         .unwrap()
     }
 
@@ -596,7 +630,7 @@ mod tests {
             "type": "m.reaction", "event_id": "$hand", "sender": ELI, "origin_server_ts": 7,
             "content": { "m.relates_to": { "event_id": "$in", "key": "🖐️", "rel_type": "m.annotation" } },
         });
-        let read = Heard::read(&raised);
+        let read = Heard::read(&raised, Named::InContent);
         let Some(Heard::Hand {
             event_id,
             by,
@@ -614,15 +648,19 @@ mod tests {
         // version 11 on and before.
         assert_eq!(
             Heard::read(
-                &json!({ "type": "m.reaction", "event_id": "$hand", "sender": ELI, "content": {} })
+                &json!({ "type": "m.reaction", "event_id": "$hand", "sender": ELI, "content": {} }),
+                Named::InContent
             ),
             None
         );
-        for lowered in [
-            json!({ "type": "m.room.redaction", "content": { "redacts": "$hand" } }),
-            json!({ "type": "m.room.redaction", "redacts": "$hand", "content": {} }),
-        ] {
-            assert_eq!(Heard::read(&lowered), Some(redaction("$hand")));
+        let within = json!({ "type": "m.room.redaction", "content": { "redacts": "$hand" } });
+        let beside = json!({ "type": "m.room.redaction", "redacts": "$hand", "content": {} });
+        for (lowered, named) in [(&within, Named::InContent), (&beside, Named::Beside)] {
+            assert_eq!(Heard::read(lowered, named), Some(redaction("$hand")));
+        }
+        // Named where no homeserver of this room looked at it, it lowers nothing.
+        for (lowered, named) in [(&within, Named::Beside), (&beside, Named::InContent)] {
+            assert_eq!(Heard::read(lowered, named), None);
         }
         let shown = |emoji: &str| {
             json!({
@@ -631,16 +669,20 @@ mod tests {
             })
         };
         assert!(
-            matches!(Heard::read(&shown("👍")), Some(Heard::Emoji { emoji, .. }) if emoji == "👍")
+            matches!(Heard::read(&shown("👍"), Named::InContent), Some(Heard::Emoji { emoji, .. }) if emoji == "👍")
         );
         // One emoji, and nothing else.
         for other in ["", "ok", "👍👍", "a", "👍 come here", "1"] {
-            assert_eq!(Heard::read(&shown(other)), None, "{other:?}");
+            assert_eq!(
+                Heard::read(&shown(other), Named::InContent),
+                None,
+                "{other:?}"
+            );
         }
         // An ordinary reaction to a message.
         let mut thumb = raised;
         thumb["content"]["m.relates_to"]["key"] = "👍".into();
-        assert_eq!(Heard::read(&thumb), None);
+        assert_eq!(Heard::read(&thumb, Named::InContent), None);
     }
 
     #[test]
@@ -676,6 +718,36 @@ mod tests {
         assert_eq!(told(&mut gestures, at), Some((vec![], vec![])));
         gestures.members(&[member(TOM, "$tom"), member(ELI, "$eli3")], at);
         assert_eq!(told(&mut gestures, at), None);
+    }
+
+    #[test]
+    fn an_emoji_shows_on_a_device_whose_clock_is_wrong() {
+        let eli = member(ELI, "$eli");
+        let shown = |ago: u64, wrong_by: i64| {
+            let sent = now_ms() - ago;
+            let event = json!({
+                "type": EMOJI_EVENT, "event_id": "$1", "sender": ELI, "origin_server_ts": sent,
+                "content": {
+                    "m.relates_to": { "rel_type": "m.reference", "event_id": "$eli" },
+                    "emoji": "👍", "name": "thumbsup",
+                },
+                "unsigned": { "age": ago },
+            });
+            let clock = Clock::wrong_by(wrong_by);
+            let dated = clock.by(&Raw::<Value>::new(&event).unwrap());
+            let heard = Heard::read(&event, Named::InContent).unwrap().dated(dated);
+            let (at, mut gestures) = (Instant::now(), Gestures::default());
+            gestures.members(std::slice::from_ref(&eli), at);
+            gestures.hear(heard, at, clock.here());
+            told(&mut gestures, at).is_some_and(|(_, emoji)| !emoji.is_empty())
+        };
+        for wrong_by in [0, 60_000, -60_000] {
+            assert!(shown(300, wrong_by), "just sent, {wrong_by} ms off");
+            assert!(
+                !shown(FRESH_MS + 2_500, wrong_by),
+                "long ago, {wrong_by} ms off"
+            );
+        }
     }
 
     #[test]

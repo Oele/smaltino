@@ -36,7 +36,9 @@ final class TrustTests: AppTest {
         let later = element("continue-unconfirmed")
         XCTAssertFalse(room.exists)
         XCTAssertTrue(showing("Confirm it is you to read your message history on this device.").exists)
-        XCTAssertTrue(element("verify-with-key").exists && element("verify-with-device").exists)
+        // The account has no recovery key, and is not asked for one.
+        XCTAssertTrue(element("no-recovery-key").exists && element("verify-with-device").exists)
+        XCTAssertFalse(element("recovery-key-entry").exists || element("verify-with-key").exists, "no field for a key there is not")
         XCTAssertTrue(element("device-check-sign-out").exists)
         XCTAssertEqual(help.label, "Can't confirm?")
         shot("confirm-device")
@@ -60,7 +62,8 @@ final class TrustTests: AppTest {
         app.launch()
         XCTAssertTrue(room.waitForExistence(timeout: 60), "a restored device is not asked again")
         XCTAssertFalse(element("device-check-title").exists)
-        tap(verify, until: element("recovery-key-entry"), "verification is still offered")
+        tap(verify, until: element("verify-with-device"), "verification is still offered")
+        XCTAssertFalse(element("recovery-key-entry").exists)
         XCTAssertTrue(element("security-close").exists)
     }
 
@@ -87,9 +90,37 @@ final class TrustTests: AppTest {
         XCTAssertTrue(element("verification-accept").waitForExistence(timeout: 60), "the incoming offer")
         XCTAssertFalse(app.buttons["account"].exists)
         shot("confirm-incoming")
-        tap(app.buttons["That is not me"], until: element("recovery-key-entry"), "declining keeps the step open")
+        tap(app.buttons["That is not me"], until: element("verify-with-device"), "declining keeps the step open")
         XCTAssertFalse(app.buttons["account"].exists || element("device-check-continue").exists)
-        tap(element("device-check-sign-out"), until: app.textFields["server"], "sign out before opening the rooms")
+        let asked = app.alerts["Sign out?"]
+        tap(element("device-check-sign-out"), until: asked, "signing out before opening the rooms, asked first")
+        asked.buttons["device-check-sign-out-confirm"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form")
+    }
+
+    /// Where no recovery key and no other device is left, the step says so and lets go on; the
+    /// account's Security page then has starting over, and nothing that cannot work.
+    func testWithNothingToConfirmWithTheStepSaysSo() async throws {
+        let lab = try Lab()
+        let name = "uno\(Lab.run)"
+        let first = try await firstDevice(lab, name, "uno-secret-1")
+        try await first.client.logout()
+        signIn(lab, name, "uno-secret-1", device: .alone)
+        let alone = element("nothing-confirms")
+        XCTAssertTrue(alone.waitForExistence(timeout: 60), "that nothing can confirm this device")
+        notNowToSavingThePassword()
+        XCTAssertFalse(app.buttons["account"].exists, "no room list before that")
+        let useless = ["recovery-key-entry", "verify-with-key", "verify-with-device", "cannot-confirm"]
+        XCTAssertFalse(useless.contains { element($0).exists }, "nothing that cannot work")
+        shot("confirm-nothing")
+        tap(element("continue-unconfirmed"), until: app.buttons["account"], "the room list")
+        let startOver = element("notice Start over")
+        XCTAssertTrue(startOver.waitForExistence(timeout: 60), "the warning remains, with the way that is left")
+        XCTAssertFalse(element("notice Verify").exists, "nothing asked for that cannot be done")
+        tap(startOver, until: alone, "the same on the security screen")
+        XCTAssertTrue(element("reset-identity").exists, "the way that is left")
+        XCTAssertFalse(useless.contains { element($0).exists }, "nothing that cannot work")
+        shot("security-nothing")
     }
 
     func testTheRecoveryKeyVerifiesANewSignIn() async throws {
@@ -284,7 +315,7 @@ final class TrustTests: AppTest {
     /// Chooses light, dark or black (as the segment says it) in the settings, and comes back
     /// to the rooms.
     private func appearance(_ which: String) {
-        openSettings()
+        openSettings("appearance")
         let choices = app.segmentedControls["appearance"]
         reach(choices, "the choice of light or dark")
         choices.buttons[which].tap()
@@ -294,9 +325,33 @@ final class TrustTests: AppTest {
 
     /// Opens the account and touches "Sign out", drawn up to it.
     private func askToSignOut() {
-        openAccount()
+        openSettings()
         reach(app.buttons["sign-out"], "Sign out")
         app.buttons["sign-out"].tap()
+    }
+
+    /// Signing out is always asked first, also where nothing can be lost: a short question with
+    /// the account's name. "Cancel" keeps the session, "Sign out" signs out.
+    func testSigningOutIsAskedFirstWhereNothingCanBeLost() async throws {
+        let lab = try Lab()
+        let name = "nell\(Lab.run)"
+        let me = try await lab.register(name, "nell-secret-1")
+        signIn(lab, name, "nell-secret-1")
+        let asked = app.alerts["Sign out?"]
+        for (which, look) in [("Light", "light"), ("Dark", "dark"), ("Black", "black")] {
+            if look != "light" { appearance(which) }
+            askToSignOut()
+            XCTAssertTrue(asked.waitForExistence(timeout: 30), "the question, \(look)")
+            XCTAssertTrue(asked.staticTexts["You are signing out of \(me.userId) on this device."].exists, "of which account")
+            shot("signout-nothing-lost-\(look)")
+            if look == "black" { break }
+            asked.buttons["sign-out-cancel"].firstMatch.tap()
+            XCTAssertTrue(asked.waitForNonExistence(timeout: 10), "the question gone, \(look)")
+            XCTAssertTrue(app.buttons["sign-out"].isEnabled, "still signed in")
+            closeAccount()
+        }
+        asked.buttons["sign-out-confirm"].firstMatch.tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form")
     }
 
     /// Signing out asks first what it would cost, as on Android and the web. The account's
@@ -393,7 +448,7 @@ final class TrustTests: AppTest {
         // The other device signs out; once this one has heard (a sync later), it is the last.
         try await other.client.logout()
         let strong = app.alerts["Sign out without recovery?"]
-        openAccount()
+        openSettings()
         reach(app.buttons["sign-out"], "Sign out")
         let until = Date().addingTimeInterval(60)
         while true {

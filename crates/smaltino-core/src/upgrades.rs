@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    RoomMemberships,
+    Room, RoomMemberships,
     ruma::{
-        OwnedRoomId, RoomId, RoomOrAliasId,
+        OwnedRoomId, RoomOrAliasId,
         api::client::{discovery::get_capabilities::v3::RoomVersionStability, room::upgrade_room},
         events::room::join_rules::JoinRule,
     },
@@ -21,25 +21,24 @@ use crate::{App, Error, Result, joins::Way};
 const KNOWN_CHECKS: u32 = 100;
 const KNOWN_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
-impl App {
-    /// The version a room would be upgraded to: the server's own choice for new rooms,
-    /// where that is another than the room's; or any stable one, where the room's own is
-    /// one the server calls unstable. None where there is nothing better to go to.
-    pub(crate) async fn upgrade_to(&self, room_id: &RoomId) -> Option<String> {
-        let room = self.client.get_room(room_id)?;
-        let now = room.version()?;
-        let versions = self
-            .client
-            .homeserver_capabilities()
-            .room_versions()
-            .await
-            .ok()?;
-        let unstable = versions.available.get(&now) == Some(&RoomVersionStability::Unstable);
-        (versions.default != now
-            && (unstable || version_number(&versions.default) > version_number(&now)))
-        .then(|| versions.default.to_string())
-    }
+/// The version a room would be upgraded to: the server's own choice for new rooms,
+/// where that is another than the room's; or any stable one, where the room's own is
+/// one the server calls unstable. None where there is nothing better to go to.
+pub(crate) async fn upgrade_to(room: &Room) -> Option<String> {
+    let now = room.version()?;
+    let client = room.client();
+    let versions = client
+        .homeserver_capabilities()
+        .room_versions()
+        .await
+        .ok()?;
+    let unstable = versions.available.get(&now) == Some(&RoomVersionStability::Unstable);
+    (versions.default != now
+        && (unstable || version_number(&versions.default) > version_number(&now)))
+    .then(|| versions.default.to_string())
+}
 
+impl App {
     /// Upgrades a room to the version the server would make a room of now: a new room,
     /// which the user is in at once, and a note in this one that leads there. A room that
     /// not anyone may join keeps that rule, so its members are invited to the new one, as

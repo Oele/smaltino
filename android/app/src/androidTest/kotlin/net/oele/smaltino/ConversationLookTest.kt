@@ -142,7 +142,7 @@ class ConversationLookTest : AppTest() {
         val readers = listOf("ada", "bo", "cy")
         val others = readers.map { register("$it$run", "$it-secret-1") }
         val sem = peer("sem$run", "sem-secret-1")
-        val picture = runBlocking { sem.uploadForPack("image/png", cobalt()) }
+        val picture = runBlocking { sem.uploadForPack("picture", cobalt()).url }
         // The preview of this test's page alone: of two rules that match, the proxy applies
         // the one added first, and LinkTest and SteadyTest answer for pages of their own,
         // which may be asked for through the same proxy at the same time.
@@ -184,7 +184,7 @@ class ConversationLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atSem(words: String) = seen.get().filterIsInstance<TimelineItem.Event>()
             .firstOrNull { (it.body as? EventBody.Text)?.text == words && it.eventId != null }
         fun semSays(words: String, html: String? = null): String {
@@ -205,7 +205,7 @@ class ConversationLookTest : AppTest() {
                 "<blockquote>\n<p>slow cool, then open</p>\n</blockquote>\n",
         )
         waitFor("sem's messages", hasText("slow cool, then open", substring = true))
-        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { riks.sendText(asked) }
         waitFor("rik's question", hasText(asked))
         runBlocking { sems.sendText(linked) }
@@ -218,7 +218,7 @@ class ConversationLookTest : AppTest() {
             sems.toggleReaction(atSem(asked)!!.id, "🔥")
         }
         val root = atSem(first)!!.eventId!!
-        val thread = runBlocking { sem.openThread(room, root, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) = Unit }) }
+        val thread = runBlocking { sem.openThread(room, root, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) = Unit }) }.kept()
         runBlocking { thread.sendText("At five.") }
         runBlocking { sem.setPinned(room, root, true) }
         // Read by four: three pictures and "+1".
@@ -259,6 +259,7 @@ class ConversationLookTest : AppTest() {
             }
         }
         waitFor("the beginning", hasText(t("This is the beginning of the conversation.")))
+        revealRoomChange(hasText(t("{who} joined", "who" to "").trim(), substring = true))
         // A line of narration: its picture (14) 4 from its words, 4 in its edge.
         measuring("a line of narration") {
             waitForInside("a line of who joined", hasText(t("{who} joined", "who" to "").trim(), substring = true))
@@ -275,11 +276,9 @@ class ConversationLookTest : AppTest() {
         waitFor("sem typing", hasText(t("{name} is typing…", "name" to "sem$run")))
         // (Measured at once: the line goes as what sem says comes in, or as its time runs out.)
         measuring("the typing line") { measure("the typing line in from the side", at(hasTestTag("typing")).left, 20f) }
-        runBlocking {
-            sems.sendText("One more thing.")
-            sems.sendText("And another.")
-        }
-        waitFor("the way down, with what came", hasTestTag("jump-latest-count") and hasText("2"))
+        // (More than the few from the end that need no way down.)
+        runBlocking { for (words in listOf("One more thing.", "And one beside it.", "Still not all.", "And another.")) sems.sendText(words) }
+        waitFor("the way down, with what came", hasTestTag("jump-latest-count") and hasText("4"))
         still("typing-and-jumps")
         runBlocking { sem.setTyping(room, false) }
         app.onNodeWithTag("jump-latest").performClick()
@@ -408,7 +407,7 @@ class ConversationLookTest : AppTest() {
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        val sems = runBlocking { sem.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val sems = runBlocking { sem.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         // More than a screen of it, the latest a long one.
         val latest = "Notes from the pottery workshop. Today we fired the new bowls alongside the glazed tiles from last week. " +
             "The second shelf was the warmest, and the blue glaze on the rims turned out particularly well. " +

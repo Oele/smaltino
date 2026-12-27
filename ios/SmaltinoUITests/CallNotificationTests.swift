@@ -166,6 +166,7 @@ final class CallNotificationTests: RoomTest {
         try await fay.ring(in: roomId, for: 90)
         let told = element("ring-told")
         try await eventually("the ring", seconds: 60) { told.exists && told.label == "fay\(run) is calling" }
+        XCTAssertEqual(element("ring-kind").label, "Incoming voice call")
         try await fay.leaveCall(in: roomId)
         try await eventually("the ring gone, given up", seconds: 60) { !self.element("ring").exists }
         let missed = notification("Missed call")
@@ -606,6 +607,9 @@ final class CallNotificationTests: RoomTest {
             try await fay.ring(in: roomId, for: 90)
         }
         try await eventually("the ring", seconds: 60) { told.exists && told.label == "invf\(run) is calling" }
+        // (An invitation says nothing of voice or video, and so neither does the ring; the first
+        // form's here says that it is by voice.)
+        XCTAssertEqual(element("ring-kind").label, sticky ? "Incoming call" : "Incoming voice call")
         try await fay.leaveCall(in: roomId)
         try await eventually("the ring gone, given up", seconds: 60) { !self.element("ring").exists }
         XCTAssertTrue(notification("Missed call").waitForExistence(timeout: 30), "the missed call, over the app")
@@ -916,7 +920,7 @@ private final class PeerCallHeard: CallListener, @unchecked Sendable {
     func onUpdate(update: CallUpdate) {
         switch update {
         case let .declined(userId, _): lock.withLock { declined = userId }
-        case let .members(members, _, _): lock.withLock { count = members.count }
+        case let .members(members, _, _, _): lock.withLock { count = members.count }
         default: break
         }
     }

@@ -67,6 +67,7 @@ use crate::{
     App, Callback, Error, Person, Result, Subscription,
     joins::Way,
     room_address::new_room_alias,
+    stickers::hidden,
     timeline::describe,
     unread_gaps::{Counted, Filling},
 };
@@ -235,6 +236,10 @@ pub struct RoomSummary {
     /// For a conversation with one other person: who that is (their presence and status
     /// go with the conversation).
     pub direct_with: Option<String>,
+    /// The other one of a conversation of two, with nobody else in it or invited: what either says
+    /// there needs no name or picture to tell who said it. (Somebody may have written in it who
+    /// has left since; what they wrote does.)
+    pub alone_with: Option<String>,
     /// Who can be called here by voice or by video: the other one of an encrypted conversation
     /// of two, with nobody else in it or invited (`person_calls.rs`).
     pub call_partner: Option<String>,
@@ -342,7 +347,7 @@ pub(crate) async fn in_call_as_read(room: &Room) -> Option<Vec<Person>> {
 /// Keep the event identity of each device for distinguishing an answer from replayed history.
 pub(crate) async fn call_members_as_read(room: &Room) -> Option<Vec<vermiculatum::Member>> {
     let events = vermiculatum_matrix_sdk::member_events(room).await.ok()?;
-    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+    let now = crate::clock::of(&room.client()).now();
     let slot = vermiculatum::Slot::room_call();
     let mut members: Vec<vermiculatum::Member> =
         vermiculatum::room_state::memberships(&events, &slot, now)
@@ -355,9 +360,10 @@ pub(crate) async fn call_members_as_read(room: &Room) -> Option<Vec<vermiculatum
 }
 
 /// The devices in the room's call by their memberships in sticky events, longest in it
-/// first. Of the memberships the SDK keeps those that count (MSC4354: of each sender's
-/// under one key, the one that runs out last), from what sync brings in the timeline and
-/// beside it, decrypted once their key is there, until they run out; vermiculatum says
+/// first, `now` by the homeserver's clock. Of the memberships the SDK keeps those that count
+/// (MSC4354: of each sender's under one key, the one that runs out last), from what sync brings
+/// in the timeline and beside it, decrypted once their key is there, until they run out;
+/// vermiculatum says
 /// which of them put a device in the call. None do in a slot that the room's state closes
 /// (MSC4143), as vermiculatum has it in a call; a room without the slot's event goes by
 /// the memberships alone.
@@ -383,7 +389,9 @@ async fn sticky_members(
 
 /// The memberships of calls in sticky events that the SDK keeps of the room, as vermiculatum
 /// reads them: of each sender's under one key the one that counts (MSC4354), decrypted once
-/// its key is there, until it runs out; whatever each says, a leave as well.
+/// its key is there, until it runs out; whatever each says, a leave as well. All by the
+/// homeserver's clock, `now` too. (The SDK reckons by this device's when one runs out, from
+/// the time the homeserver says is left of it.)
 pub(crate) fn sticky_memberships(
     room: &Room,
     now: u64,
@@ -395,6 +403,7 @@ pub(crate) fn typed_sticky_memberships(
     room: &Room,
     now: u64,
 ) -> impl Iterator<Item = (TimelineEventType, vermiculatum::sticky::StickyEvent)> {
+    let ahead = crate::clock::of(&room.client()).ahead();
     room.sticky_events()
         .live()
         .into_iter()
@@ -403,7 +412,7 @@ pub(crate) fn typed_sticky_memberships(
             let event_type =
                 vermiculatum::sticky::EventType::of(&event.key.event_type.to_string())?;
             let read: StickyMembership = event.raw().deserialize_as_unchecked().ok()?;
-            let sticky_until = u64::from(event.expires_at.get());
+            let sticky_until = ahead.theirs(event.expires_at.get().into());
             let started = read.origin_server_ts.min(now);
             let membership = vermiculatum::sticky::StickyEvent {
                 event_id: event.event_id.to_string(),
@@ -739,6 +748,24 @@ fn latest_event(value: LatestEventValue) -> Option<LatestEvent> {
     })
 }
 
+/// Summarizes `rooms`, in the order in which they are shown: what was said last comes first, by the
+/// time that is shown beside it. The SDK's own order goes by a count the server keeps, which
+/// follows that time closely but not exactly. Rooms in which nothing shows, invitations among them,
+/// keep the SDK's order, after the others.
+async fn summarize_in_order(
+    rooms: &[&RoomListItem],
+    gaps: &Filling,
+    heard: &NotificationSettings,
+) -> Vec<RoomSummary> {
+    let mut summaries = Vec::with_capacity(rooms.len());
+    for room in rooms {
+        summaries.push(summarize(room, gaps, heard).await);
+    }
+    summaries
+        .sort_by_key(|room| std::cmp::Reverse(room.latest.as_ref().map(|latest| latest.timestamp)));
+    summaries
+}
+
 async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) -> RoomSummary {
     // Only the name the SDK has worked out itself. Computing it here as well would race
     // with the SDK doing so after each sync, and the older result could be the one that
@@ -791,6 +818,10 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         },
         // For an invitation this reads the invitation's own flag.
         is_direct: room.is_direct().await.unwrap_or(false),
+        alone_with: direct_with
+            .as_deref()
+            .filter(|other| crate::person_calls::alone_with(room, other))
+            .map(ToString::to_string),
         call_partner: direct_with
             .as_deref()
             .filter(|other| crate::person_calls::callable(room, other))
@@ -944,6 +975,11 @@ fn let_go_of_rooms_left(client: &Client) {
                         !matches!(room.state(), RoomState::Left | RoomState::Banned)
                     }))
         });
+}
+
+/// Whether the list shows this room as an invitation.
+pub(crate) fn is_invitation(room: &Room) -> bool {
+    room.state() == RoomState::Invited && !accepted_lately(room) && !hidden(room)
 }
 
 /// Whether the user joined the room through this device a moment ago.
@@ -1126,8 +1162,8 @@ impl App {
         self.parental.check()?;
         let id = <&RoomId>::try_from(room_id)?;
         // Whoever invited may have written already, a request to verify among it. The
-        // SDK takes such a request only from a device it knows, and cannot be handed it
-        // again later, so their devices are fetched before the room's events come.
+        // SDK takes such a request only from a device it knows, so their devices are fetched
+        // before the room's events come, and it need not wait for them.
         if let Some(room) = self.client.get_room(id)
             && let Some(inviter) = who_invited(&room).await
             && let Err(e) = self
@@ -1156,7 +1192,7 @@ impl App {
     /// seconds later on Synapse after a join from an invitation (but for the inviter's
     /// devices, when `join_room` could fetch them before), and on both lab servers after a
     /// join without one (2026-12-02). Meanwhile a request to verify that they send
-    /// in the room is dropped, and their first message carries a shield for a moment (its
+    /// in the room waits, and their first message carries a shield for a moment (its
     /// key comes by the encryption sync, which then asks). So the list is loaded here; that
     /// the device follows more people then has the encryption sync go round at once
     /// (`key_queries.rs`).
@@ -1471,7 +1507,8 @@ impl App {
     }
 
     /// Calls `on_update` with the room list, most recently active first, now and whenever
-    /// anything in it changes. Rooms the user has left are not included. The list starts
+    /// anything in it changes. Rooms the user has left are not included, nor is the one that
+    /// holds their own emoji (`stickers/own.rs`). The list starts
     /// with the first two hundred rooms; the handle that is returned narrows it down to
     /// the rooms whose name matches a text, and asks for more. Updates stop when the
     /// handle is dropped.
@@ -1517,6 +1554,8 @@ impl App {
         // Parental control: while it holds, only what it allows is listed; and the list
         // is made again when that changes.
         let mut rules = self.parental.rules();
+        let invitations = self.invitations.clone();
+        let mut folds = invitations.changes();
         let (ask, mut asked) = mpsc::unbounded_channel();
         let updates = Subscription::spawn(async move {
             let room_list = match service.all_rooms().await {
@@ -1552,6 +1591,8 @@ impl App {
                     _ = choices.recv() => {}
                     // (The sender lives as long as the process.)
                     _ = unmarked.changed() => {}
+                    // (And this one as long as this task, which holds it.)
+                    _ = folds.changed() => {}
                     diffs = updates.next() => {
                         let Some(diffs) = diffs else { break };
                         for diff in diffs {
@@ -1583,8 +1624,13 @@ impl App {
                 let shown = pages * page;
                 let allowed: Vec<&RoomListItem> = {
                     let rules = rules.borrow_and_update();
-                    rooms.iter().filter(|room| rules.allows(room)).collect()
+                    rooms
+                        .iter()
+                        .filter(|room| rules.allows(room) && !hidden(room))
+                        .collect()
                 };
+                // (All there are, whatever is searched for or filtered here.)
+                let invited = invitations.here(|room| rules.borrow().allows(room));
                 let mut visible = Vec::with_capacity(shown.min(allowed.len()));
                 let mut has_more = false;
                 for room in allowed {
@@ -1601,20 +1647,10 @@ impl App {
                 }
                 // Watch before summarizing so a change cannot fall in between.
                 sticky_calls.watch(visible.iter().map(|room| &***room));
-                let mut summaries = Vec::with_capacity(visible.len());
-                for room in visible {
-                    summaries.push(summarize(room, &gaps, &heard).await);
-                }
-                // What was said last comes first, by the time that is shown beside it. The
-                // SDK's own order goes by a count the server keeps, which follows that time
-                // closely but not exactly. Rooms in which nothing shows, invitations among
-                // them, keep the SDK's order, after the others.
-                summaries.sort_by_key(|room| {
-                    std::cmp::Reverse(room.latest.as_ref().map(|latest| latest.timestamp))
-                });
                 let list = RoomList {
                     has_more,
-                    rooms: summaries,
+                    rooms: summarize_in_order(&visible, &gaps, &heard).await,
+                    invitations_folded: invitations.are_folded(invited).await,
                 };
                 if reported.as_ref() != Some(&list) {
                     reported = Some(list.clone());
@@ -1646,6 +1682,9 @@ pub struct RoomList {
     /// Whether there are more rooms than these; [`RoomListHandle::show_more`] adds the
     /// next ones.
     pub has_more: bool,
+    /// Whether the invitations among them are folded away under their heading: only where the
+    /// user did that ([`App::fold_invitations`]) and no new one came since.
+    pub invitations_folded: bool,
 }
 
 /// A room list that is being kept up to date. Updates stop when it is dropped.

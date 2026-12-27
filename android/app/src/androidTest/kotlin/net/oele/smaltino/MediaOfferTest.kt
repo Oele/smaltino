@@ -11,7 +11,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.ShowMedia
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -106,7 +106,7 @@ class MediaOfferTest : AppTest() {
         }
         val bytes = cobalt()
         for ((at, picture) in pictures.withIndex()) {
-            val url = runBlocking { bea.uploadForPack("image/png", bytes) }
+            val url = runBlocking { bea.uploadForPack("picture", bytes).url }
             send(
                 "PUT",
                 "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/picture-$at-$run",
@@ -168,10 +168,10 @@ class MediaOfferTest : AppTest() {
 
         // "More choices": the setting, in sight. Nothing is chosen by looking.
         app.onNode(hasText(t("More choices")) and hasAnyAncestor(offer)).performClick()
-        waitFor("the settings", hasTestTag("tab-settings") and isSelected())
+        waitFor("the settings, at the page it is on", hasTestTag("settings-page-conversations"))
         waitFor("the choice", hasTestTag("show-media"))
         waitUntil("the choice, in sight") { runCatching { app.onNodeWithTag("show-media").assertIsDisplayed() }.isSuccess }
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("still offered", offer)
 
@@ -231,7 +231,7 @@ class MediaOfferTest : AppTest() {
         app.onNode(privateRooms).performClick()
         asAnotherClient("fayo$run", "fayo-secret-1") { token -> waitUntilKept(fay, token, "private") }
         waitFor("still shown chosen", privateRooms and isSelected())
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
         waitFor("the conversation again", hasTestTag("composer"))
         waitUntil("no offer") { count(offer) == 0 }
         waitFor("the picture, still waiting", waiting("shelf.png"))
@@ -242,9 +242,7 @@ class MediaOfferTest : AppTest() {
         }
         back()
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        waitFor("the account's tabs", hasTestTag("tab-settings"))
-        app.onNodeWithTag("tab-settings").performClick()
+        openSettings(SettingsPage.CONVERSATIONS)
         app.onNode(privateRooms).performScrollTo()
         app.onNode(privateRooms).performClick()
         Thread.sleep(2000)

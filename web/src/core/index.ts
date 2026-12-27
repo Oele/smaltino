@@ -48,6 +48,11 @@ import type { LinkedPacks } from "./generated/LinkedPacks";
 import type { PackDetails } from "./generated/PackDetails";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
+import type { Bringing } from "./generated/Bringing";
+import type { Brought } from "./generated/Brought";
+import type { ServerEmoji } from "./generated/ServerEmoji";
+import type { ServerEmojiList } from "./generated/ServerEmojiList";
+import type { SignalPack } from "./generated/SignalPack";
 import type { Joining } from "./generated/Joining";
 import type { SignInWays } from "./generated/SignInWays";
 import type { Levels } from "./generated/Levels";
@@ -55,6 +60,7 @@ import type { Role } from "./generated/Role";
 import type { RoomSettings } from "./generated/RoomSettings";
 import type { LinkTarget } from "./generated/LinkTarget";
 import type { PackImage } from "./generated/PackImage";
+import type { PictureForMessage } from "./generated/PictureForMessage";
 import type { Pinned } from "./generated/Pinned";
 import type { Pins } from "./generated/Pins";
 import type { PublicRoom } from "./generated/PublicRoom";
@@ -66,6 +72,7 @@ import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { MarkedText } from "./generated/MarkedText";
 import type { MessageLink } from "./generated/MessageLink";
 import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
@@ -154,6 +161,7 @@ export type { MediaKind } from "./generated/MediaKind";
 export type { Reaction } from "./generated/Reaction";
 export type { Reader } from "./generated/Reader";
 export type { ReplyPreview } from "./generated/ReplyPreview";
+export type { SmallPicture } from "./generated/SmallPicture";
 export type { ForwardedFrom } from "./generated/ForwardedFrom";
 export type { Banned } from "./generated/Banned";
 export type { Member } from "./generated/Member";
@@ -194,6 +202,11 @@ export type {
   PackDetails,
   EmojiPermissions,
   EmojiZipPreview,
+  Bringing,
+  Brought,
+  ServerEmoji,
+  ServerEmojiList,
+  SignalPack,
   Joining,
   Levels,
   RoomSettings,
@@ -268,6 +281,16 @@ function ask<T = void>(request: Ask<Request>, transfer: Transferable[] = []): Pr
     waiting.set(id, { resolve: resolve as (value: unknown) => void, reject });
     worker.postMessage({ id, ...request }, transfer);
   });
+}
+
+/** A call of the core that takes long and can be left. */
+export interface Stoppable<T> {
+  done: Promise<T>;
+  /**
+   * Ends it, and `done` with an error. Resolves to false where that comes too late: it is over, or
+   * writes by now what it is not to leave half written, and goes on to its end.
+   */
+  stop(): Promise<boolean>;
 }
 
 /** What a QR sign-in under way waits for from the user: the check code, the approval opened. */
@@ -419,6 +442,14 @@ export interface EmojiFile {
   bytes: Uint8Array;
 }
 
+/**
+ * A picture for a pack, by the name it is to have there. `file` is what the user knows it by, its
+ * file's name with its ending: one that cannot go into a pack is refused in words that say it.
+ */
+export interface PictureForPack extends EmojiFile {
+  file?: string;
+}
+
 /** Someone a message points at: `text` is what stands for them in the message, "@Ann" say. */
 export interface Mention {
   user_id: string;
@@ -517,11 +548,12 @@ export class Timeline {
   /**
    * Forwards messages, in the order given, to each of several rooms, side by side; `onSent`
    * hears how it went in each as it comes, and it resolves to all of them, in the order of
-   * `roomIds`.
+   * `roomIds`. `onQueued` is called once each has them in its queue (or cannot): until then a
+   * file that is being fetched is nowhere but in this page.
    */
-  forwardToRooms(ids: string[], roomIds: string[], onSent: (sent: SentTo) => void): Promise<SentTo[]> {
+  forwardToRooms(ids: string[], roomIds: string[], onSent: (sent: SentTo) => void, onQueued?: () => void): Promise<SentTo[]> {
     const number = ++lastNumber;
-    listeners.set(number, onSent as (value: never) => void);
+    listeners.set(number, ((sent: SentTo | null) => (sent ? onSent(sent) : onQueued?.())) as (value: never) => void);
     return (ask({ op: "timelineTelling", handle: this.handle, method: "forwardToRooms", args: [ids, roomIds], listener: number }) as Promise<SentTo[]>).finally(() =>
       listeners.delete(number),
     );
@@ -542,12 +574,17 @@ export class Timeline {
     return this.call("vote", [id, answers]);
   }
 
-  /** Ends a poll: no more votes, and everyone sees what was chosen. */
   /** Asks a poll: a question and two to twenty answers; several may be chosen, or who chose what kept hidden until it has ended. */
   sendPoll(question: string, answers: string[], several: boolean, hidden: boolean, replyTo?: string): Promise<void> {
     return this.call("sendPoll", [question, answers, several, hidden, replyTo]);
   }
 
+  /** Changes the user's own poll before anyone votes or the poll ends. */
+  editPoll(id: string, question: string, answers: string[], several: boolean, hidden: boolean): Promise<void> {
+    return this.call("editPoll", [id, question, answers, several, hidden]);
+  }
+
+  /** Ends a poll: no more votes, and everyone sees what was chosen. */
   endPoll(id: string): Promise<void> {
     return this.call("endPoll", [id]);
   }
@@ -634,6 +671,14 @@ export class Timeline {
 
   markAsRead(): Promise<void> {
     return this.call("markAsRead");
+  }
+
+  /**
+   * Whether the reader has the end of the conversation before them, the page in front: nothing
+   * that comes in then is marked as new.
+   */
+  watching(watching: boolean): Promise<void> {
+    return this.call("watching", [watching]);
   }
 
   /**
@@ -919,9 +964,18 @@ export class Client {
 
   /** A call of the core that tells `listener` how far it has come, as it goes. */
   private telling<T, P>(method: string, args: unknown[], listener: (value: P) => void): Promise<T> {
+    return this.stoppable<T, P>(method, args, listener, false).done;
+  }
+
+  /** The same, for a call that can be stopped. */
+  private stoppable<T, P>(method: string, args: unknown[], listener: (value: P) => void, stoppable = true): Stoppable<T> {
     const number = ++lastNumber;
     listeners.set(number, listener as (value: never) => void);
-    return (ask({ op: "clientTelling", method, args, listener: number }) as Promise<T>).finally(() => listeners.delete(number));
+    const going = ask({ op: "clientTelling", method, args, listener: number, stoppable }) as Promise<T>;
+    return {
+      done: going.finally(() => listeners.delete(number)),
+      stop: () => ask({ op: "stop", listener: number }) as Promise<boolean>,
+    };
   }
 
   /** "Try again" for a room where sending to several went wrong: what waits there of it (`SentTo.waiting`) is sent once more, in its place. */
@@ -1329,6 +1383,11 @@ export class Client {
     return this.call("setAdultRoomsShown", [shown]);
   }
 
+  /** How a room is run, and what of that the user may change, now and on every change. */
+  onRoomSettings(roomId: string, listener: (settings: RoomSettings) => void): () => void {
+    return listen("subscribeRoomSettings", listener, [roomId]);
+  }
+
   /** How a room is run, and what of that the user may change. */
   roomSettings(roomId: string): Promise<RoomSettings> {
     return this.call("roomSettings", [roomId]);
@@ -1369,6 +1428,11 @@ export class Client {
     return this.call("setLevels", [roomId, before, levels]);
   }
 
+  /** Puts what it takes to do each thing in a room back to what it usually takes. Who has which role stays. */
+  resetLevels(roomId: string): Promise<void> {
+    return this.call("resetLevels", [roomId]);
+  }
+
   /** Gives someone in a room a role: member, moderator or admin. */
   setRole(roomId: string, userId: string, role: Role): Promise<void> {
     return this.call("setRole", [roomId, userId, role]);
@@ -1382,6 +1446,14 @@ export class Client {
   /** Tells when to ask for the pins again, initially and when the list of ignored people changes. */
   onPinVisibility(listener: (revision: number) => void): () => void {
     return listen("subscribePinVisibility", listener);
+  }
+
+  /**
+   * Tells when to ask for a room's pins again for what happened in it: another message is pinned,
+   * or one of them was deleted or corrected, however far back it lies.
+   */
+  onPinChanges(roomId: string, listener: (number: number) => void): () => void {
+    return listen("subscribePinChanges", listener, [roomId]);
   }
 
   /**
@@ -1544,29 +1616,80 @@ export class Client {
     return this.call("addPacks", [roomId, keys]);
   }
 
-  /** Uploads a picture into a pack of a room; resolves to the name it got there. */
-  addToPack(
-    roomId: string,
-    key: string,
-    picture: { name: string; mime: string; bytes: Uint8Array; width?: number; height?: number },
-    usage: PackUse = "both",
-  ): Promise<string> {
-    return this.call("addToPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height, usage], [picture.bytes.buffer]);
+  /**
+   * The name of the server that would be asked for its emoji, by what was typed so far;
+   * undefined where that is no server's. Asks nothing.
+   */
+  emojiServer(typed: string): Promise<string | undefined> {
+    return this.call("emojiServer", [typed]);
   }
 
-  /** Uploads a picture into a pack of a room, beside those that are there: a name that is taken gets a number. Resolves to the name it got. */
-  fillPack(roomId: string, key: string, picture: { name: string; mime: string; bytes: Uint8Array; width?: number; height?: number }): Promise<string> {
-    return this.call("fillPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height], [picture.bytes.buffer]);
+  /** The emoji of a Mastodon server, asked of it: it sees this browser's network address. */
+  serverEmoji(server: string): Promise<ServerEmojiList> {
+    return this.call("serverEmoji", [server]);
   }
 
-  /** Uploads a picture, for a pack; resolves to its `mxc://` address. */
-  uploadForPack(mime: string, bytes: Uint8Array): Promise<string> {
-    return this.call("uploadForPack", [mime, bytes], [bytes.buffer]);
+  /** The picture of one of them. */
+  serverEmojiPicture(url: string): Promise<Uint8Array> {
+    return this.call("serverEmojiPicture", [url]);
   }
 
   /**
-   * Puts uploaded pictures into the user's own pack, which is kept with the account and is
-   * with them in every room; `attribution` says whom they are owed to.
+   * Takes some of them along: into a new pack of a room, or into the user's own (no room).
+   * Stopped as long as not all pictures are there, it writes nothing.
+   */
+  bringServerEmoji(roomId: string | undefined, title: string, server: string, emoji: ServerEmoji[], onProgress: (progress: Bringing) => void): Stoppable<Brought> {
+    return this.stoppable("bringServerEmoji", [roomId, title, server, emoji], onProgress);
+  }
+
+  /** The sticker pack behind a link of Signal's, asked of it: it sees this browser's network address. */
+  signalPack(link: string): Promise<SignalPack> {
+    return this.call("signalPack", [link]);
+  }
+
+  /** The picture of one of its stickers. */
+  signalSticker(link: string, id: number): Promise<Uint8Array> {
+    return this.call("signalSticker", [link, id]);
+  }
+
+  /** Makes a pack of it: a new one of a room, or in the user's own (no room). Stopped: as `bringServerEmoji`. */
+  bringSignalPack(roomId: string | undefined, title: string, link: string, onProgress: (progress: Bringing) => void): Stoppable<Brought> {
+    return this.stoppable("bringSignalPack", [roomId, title, link], onProgress);
+  }
+
+  /**
+   * Uploads a picture into a pack of a room; resolves to the name it got there. The core makes a
+   * large one smaller; one that cannot go into a pack fails as `PictureRefused`, in words that
+   * name its file.
+   */
+  addToPack(roomId: string, key: string, picture: PictureForPack, usage: PackUse = "both"): Promise<string> {
+    return this.call("addToPack", [roomId, key, picture.name, picture.bytes, usage, picture.file], [picture.bytes.buffer]);
+  }
+
+  /** As `addToPack`, beside the pictures that are there: a name that is taken gets a number. Resolves to the name it got. */
+  fillPack(roomId: string, key: string, picture: PictureForPack): Promise<string> {
+    return this.call("fillPack", [roomId, key, picture.name, picture.bytes, picture.file], [picture.bytes.buffer]);
+  }
+
+  /**
+   * What goes of a picture in a message, or as someone's or a room's own: all of the picture,
+   * and nothing else that its file says (where it was taken, by which camera). Written anew
+   * where its file is damaged; what cannot be, or moves, fails as `PictureRefused`, in words
+   * that name it by its `name`. (The bytes are not handed over: of a kind that the core does
+   * not look after, "other", they are still the page's.)
+   */
+  pictureForMessage(file: Uint8Array, name: string): Promise<PictureForMessage> {
+    return this.call("pictureForMessage", [file, name]);
+  }
+
+  /** Uploads a picture, for a pack; resolves to what the pack is to hold of it (`putInOwnPack`). Made smaller or refused as by `addToPack`. */
+  uploadForPack(picture: PictureForPack): Promise<PackImage> {
+    return this.call("uploadForPack", [picture.name, picture.bytes, picture.file], [picture.bytes.buffer]);
+  }
+
+  /**
+   * Puts uploaded pictures into the user's own pack, which is kept in a private room of theirs
+   * that no list has, and is with them in every room; `attribution` says whom they are owed to.
    */
   putInOwnPack(images: PackImage[], attribution?: string, usage: PackUse = "both"): Promise<void> {
     return this.call("putInOwnPack", [images, attribution, usage]);
@@ -1948,6 +2071,14 @@ export class Client {
     return this.call<void>("leaveRoom", [roomId]).then(() => forgetLaidReady(this.userId, roomId));
   }
 
+  /**
+   * Folds the invitations in the list away, or opens them again: `RoomList` says so, and has them
+   * open again once a new one comes.
+   */
+  foldInvitations(folded: boolean): Promise<void> {
+    return this.call("foldInvitations", [folded]);
+  }
+
   invite(roomId: string, userId: string): Promise<void> {
     return this.call("invite", [roomId, userId]);
   }
@@ -2050,6 +2181,11 @@ export class Client {
   /** The first link in `text` that a preview could be of, as a preview names it: what the box keys its preview by. */
   async firstLink(text: string): Promise<string | undefined> {
     return (await this.call<string | null>("firstLink", [text])) ?? undefined;
+  }
+
+  /** The words of the box with what lies between `start` and `end` hidden, or hidden no more: the formatting bar's "Spoiler". */
+  hideSelected(text: string, start: number, end: number): Promise<MarkedText> {
+    return this.call("hideSelected", [text, start, end]);
   }
 
   /**

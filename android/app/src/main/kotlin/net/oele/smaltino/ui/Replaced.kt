@@ -29,14 +29,14 @@ import net.oele.smaltino.t
 /** The device it was probably done on, as it is named: what it calls itself, else its ID. */
 private fun deviceOf(replaced: IdentityReplaced): String? = replaced.deviceName ?: replaced.deviceId
 
-/** The question, over the list. */
+/** The question, over the list of rooms and that of the settings. */
 @Composable
-fun ReplacedBanner(replaced: IdentityReplaced, onYes: () -> Unit, onNo: () -> Unit) {
+fun ReplacedBanner(replaced: IdentityReplaced, onYes: () -> Unit, onNo: () -> Unit, modifier: Modifier = Modifier) {
     val name = deviceOf(replaced)
     Banner(
         Tone.Warning,
         if (name != null) t("Was that you, on “{name}”?", "name" to name) else t("Was that you?"),
-        Modifier.testTag("identity-replaced"),
+        modifier.testTag("identity-replaced"),
         title = t("Your account's identity was replaced"),
         icon = Drawing.Unverified,
         actions = listOf(BannerAction(t("No"), onNo), BannerAction(t("Yes"), onYes, main = true)),
@@ -70,7 +70,7 @@ internal fun ReplacedNote(replaced: IdentityReplaced, onNotMe: () -> Unit) {
  * ([suspect], the first of the list; none where it is not known, or signed out already), change
  * the password, and only then start over with an identity of their own: whoever made this one
  * holds its keys, but while they are signed in another would only be replaced again. Nothing of
- * it is done by itself. [onStartOver] leads to the account's Security tab, which asks first.
+ * it is done by itself. [onStartOver] leads to the settings' page of security, which asks first.
  */
 @Composable
 internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?, onStartOver: () -> Unit) {

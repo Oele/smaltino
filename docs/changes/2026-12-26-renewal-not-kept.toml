@@ -1,0 +1,4 @@
+en = "Fixed: iOS could be signed out, or stop telling of messages, after a moment in which it could not store its renewed sign-in."
+nl = "Verholpen: iOS kon uitgelogd raken of geen berichten meer melden, als het een vernieuwde aanmelding even niet kon bewaren."
+es = "Corregido: iOS podía cerrar la sesión o dejar de avisar de mensajes si por un momento no podía guardar la sesión renovada."
+platforms = ["ios"]

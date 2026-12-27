@@ -50,7 +50,7 @@ final class ForwardedTests: RoomTest {
         shot("forwarded-light")
         // By night too.
         back()
-        openSettings()
+        openSettings("appearance")
         let appearance = app.segmentedControls["appearance"]
         reach(appearance, "the choice of light or dark")
         appearance.buttons["Dark"].tap()
@@ -103,7 +103,7 @@ private final class Seen: TimelineListener, @unchecked Sendable {
     /// The item of the message with these words, once it is with the server.
     func id(of words: String) -> String? {
         for item in lock.withLock({ items }) {
-            if case let .event(id, _, _, _, _, _, _, _, .text(text, _), _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _) = item,
+            if case let .event(id, _, _, _, _, _, _, _, .text(text, _), _, _, _, _, _, _, _, true, _, _, _, _, _, _, _, _, _, _, _, _, _) = item,
                text == words {
                 return id
             }

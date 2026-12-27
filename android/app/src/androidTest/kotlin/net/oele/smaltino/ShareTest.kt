@@ -31,7 +31,8 @@ internal fun AppTest.assertShareFailureShown(text: String, room: String? = null)
     message.assertIsDisplayed().fetchSemanticsNode()
         .config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
     val layout = laid.single()
-    assertTrue("the reason fits in ${room ?: "the remaining room"}", !layout.hasVisualOverflow)
+    // (Not `hasVisualOverflow`: see TabsTest.)
+    assertTrue("the reason fits in ${room ?: "the remaining room"}", !layout.didOverflowHeight)
     assertEquals("the whole reason is visible", text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
 }
 
@@ -64,7 +65,7 @@ class ShareTest : AppTest() {
         @Volatile
         var files: List<EventBody.Media> = emptyList()
             private set
-        val timeline = runBlocking { reader.openTimeline(room, this@Received) }
+        val timeline = runBlocking { reader.openTimeline(room, this@Received) }.kept()
 
         override fun onUpdate(items: List<TimelineItem>) {
             files = items.filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }

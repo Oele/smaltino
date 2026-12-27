@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// A word of what was done ("Link copied.", "Forwarded to …"), said for a moment over the
-/// foot of the conversation and gone again by itself, four seconds later (`MessageWork.tell`):
-/// one at a time, a new one in the place of the one before. On the theme's inverse surface,
+/// foot of the conversation and gone again by itself, four seconds later, or more for a long
+/// one (`MessageWork.tell`): one at a time, a new one in the place of the one before. On the theme's inverse surface,
 /// over what lies under it, so that nothing moves for it. As Android's and the web's toast.
 struct Toast: View {
     let words: String

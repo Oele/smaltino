@@ -27,13 +27,22 @@ matrix-sdk-base = { version = "0.21.0", default-features = false }
 # For what matrix-sdk does not pass on of it: how an identity stands (`identities.rs`).
 matrix-sdk-crypto = { version = "0.21.0", default-features = false }
 mime = "0.3"
+# Markdown, read here only for a message that hides something, with where in it each part was
+# typed (`spoilers.rs`); the SDK reads all others with the same one (ruma's `markdown`).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }
 # Read a browser's Uint8Array as a byte buffer in one operation.
 serde_bytes = "0.11"
 # (raw_value: a pack manifest is read without keeping what is not needed of it.)
 serde_json = { version = "1", features = ["raw_value"] }
-# The hash of parental control's code.
-sha2 = "0.10"
+# The hash of parental control's code; and with the next ones, what opens a sticker pack of
+# Signal's (`stickers/signal.rs`). The SDK's encryption (vodozemac) has them all already.
+sha2 = "0.11"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+hkdf = "0.13"
+hmac = "0.13"
+prost = "0.14"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 tracing = "0.1"
@@ -47,8 +56,8 @@ unicode-normalization = "0.1"
 emojis = "0.9"
 url = "2"
 # MatrixRTC signalling and its Matrix SDK adapter must use the same revision.
-vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "06127d5667c939236d6e2cc0bf6200001eddcdde" }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "06127d5667c939236d6e2cc0bf6200001eddcdde" }
+vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "bd6727e2bf233e44e0f1307401249ec17c61fd1f" }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "bd6727e2bf233e44e0f1307401249ec17c61fd1f" }
 ts-rs = { version = "12", optional = true }
 uniffi = { version = "0.32", optional = true }
 
@@ -65,20 +74,26 @@ matrix-sdk = { workspace = true, features = ["indexeddb", "js"] }
 # Two of a device's stores opened on their own, for the same.
 matrix-sdk-indexeddb = { version = "0.21.0", default-features = false, features = ["e2e-encryption", "state-store"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "06127d5667c939236d6e2cc0bf6200001eddcdde", features = ["js"] }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "bd6727e2bf233e44e0f1307401249ec17c61fd1f", features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+# (net: looking up the name of another service than the homeserver, `outside.rs`.)
+tokio = { version = "1", default-features = false, features = ["net"] }
 # The HTTP client the SDK is given, with what it does about dead connections: src/http.rs.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+# The time that passes while the device sleeps too, which the standard library does not tell:
+# src/clock.rs. (The SDK's store brings it along.)
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "form"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+# (test-util: a clock that does not wait, for how often something is tried: `src/nudges.rs`.)
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util", "test-util"] }
 # A homeserver that answers what a test says, for what no lab server does
 # (tests/sliding_sync_v4.rs); the SDK's own tests use it the same way.
 wiremock = "0.6.5"

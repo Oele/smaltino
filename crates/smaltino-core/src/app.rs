@@ -22,12 +22,16 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 use crate::{
     Callback, Error, Result, Session, SessionKeeper, Subscription,
     announcements::Announcer,
+    clock::Learning,
+    deleted_files::DeletingFiles,
     devices::DevicesChanged,
     full_rooms::FullRooms,
     ignored::Ignored,
+    nudges::Nudging,
     parental::Guard,
     pause::Pausing,
     renewals::{self, Shared},
+    restricted::Restrictions,
     rings::Ringer,
     session_end::{self, SessionEnd},
     verification::Verifier,
@@ -116,6 +120,8 @@ pub(crate) async fn while_leaving<T>(asked: impl Future<Output = Result<T>>) -> 
 /// One signed-in device: the entry point for a user interface.
 pub struct App {
     pub(crate) client: Client,
+    /// This device's clock beside the homeserver's (`clock.rs`).
+    pub(crate) clock: Learning,
     pub(crate) sync: Arc<SyncService>,
     session: Session,
     _key_backup: Subscription,
@@ -123,6 +129,8 @@ pub struct App {
     sync_log: Arc<SyncLog>,
     restored_memberships: Option<Subscription>,
     _resend_after_failures: Subscription,
+    /// What waits for somebody's changed identity to be settled (`held.rs`).
+    pub(crate) held: crate::held::Held,
     /// The people the user ignores, for the timelines.
     pub(crate) ignored: Ignored,
     _ignored: Subscription,
@@ -137,8 +145,9 @@ pub struct App {
     /// other order: how pictures show, rooms for adults, and sticker packs.
     pub(crate) setting: tokio::sync::Mutex<()>,
     pub(crate) verifier: Arc<Verifier>,
-    /// The devices of people newly followed, asked for at once (`key_queries.rs`).
-    _key_queries: Subscription,
+    /// What wakes the encryption sync, for whoever waits for something that comes with it
+    /// (`nudges.rs`).
+    pub(crate) nudging: Nudging,
     pub(crate) full_rooms: Arc<FullRooms>,
     /// The rooms of `full_rooms` asked for again whenever the sync stops or starts.
     _full_rooms_kept: Subscription,
@@ -151,6 +160,8 @@ pub struct App {
     pub(crate) announcer: Announcer,
     pub(crate) ringer: Ringer,
     pub(crate) parental: Guard,
+    /// Whether the invitations are folded away in the list (`invites.rs`).
+    pub(crate) invitations: Arc<crate::invites::Invitations>,
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
     pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
@@ -169,12 +180,14 @@ pub struct App {
     /// `security.rs`.
     pub(crate) identity_reset:
         std::sync::Mutex<Option<std::sync::Arc<crate::security::WaitingReset>>>,
-    /// Held while such a reset is being finished (`security.rs`): a new recovery key waits
-    /// for it.
-    pub(crate) identity_reset_finishing: tokio::sync::Mutex<()>,
-    /// Whether the server took a reset of the identity, but a request after that failed, so
-    /// that the old backup and recovery may still be there (`security.rs`).
-    pub(crate) identity_reset_unfinished: std::sync::atomic::AtomicBool,
+    /// What is left of one that the server took, but that failed after that
+    /// (`reset_left.rs`).
+    pub(crate) identity_reset_left: Arc<crate::reset_left::ResetLeft>,
+    /// What asks other services than the homeserver, once something is wanted of one
+    /// (`outside.rs`).
+    pub(crate) outside: std::sync::OnceLock<crate::outside::Outside>,
+    /// The pictures of the last ZIP or selection of files that was looked at.
+    pub(crate) pictures_looked_at: std::sync::Mutex<crate::stickers::Looked>,
     /// The account's notification settings, made once and kept: they follow what sync
     /// brings and what is changed here (`hearing.rs`).
     pub(crate) notification_settings:
@@ -190,9 +203,14 @@ pub struct App {
     /// What the server said a room keeps pinned, for the rooms whose pinned state this
     /// device did not hold yet when it was asked, and those whose pins it changed
     /// (`pins.rs`).
-    pub(crate) pinned_at_server: std::sync::Mutex<
-        std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
+    pub(crate) pinned_at_server: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
+        >,
     >,
+    /// What the server said pinned messages are that this device holds from before a gap in
+    /// what sync brought (`pins.rs`).
+    pub(crate) pinned_as_said: Arc<crate::pins::AsSaid>,
     /// Whose turn it is to change a room's pinned messages: one change at a time in each
     /// room (`pins.rs`), apart from the turns to send in it.
     pub(crate) pin_turns: crate::turns::Turns,
@@ -202,10 +220,12 @@ pub struct App {
     /// Whether the server's `/versions` was asked again, past the SDK's day-long cache, for
     /// the search's extension (`search.rs`).
     pub(crate) versions_asked_again: std::sync::atomic::AtomicBool,
+    /// The files of deleted messages that the server is still to delete (`deleted_files.rs`).
+    pub(crate) deleting_files: DeletingFiles,
     /// Where the app stands between awake and paused (`pause.rs`).
     pub(crate) pausing: Arc<Pausing>,
     /// Whether the server's admin locked or suspended the account (`restricted.rs`).
-    pub(crate) restrictions: crate::restricted::Restrictions,
+    pub(crate) restrictions: Restrictions,
     _restrictions: Subscription,
     /// Whose turn it is to send, in each room with a conversation open (`turns.rs`).
     pub(crate) turns: crate::turns::Turns,
@@ -225,6 +245,23 @@ pub struct App {
     /// The agreement to the community rules on its way to the account's data, where it
     /// could not be written when it was made (`rules.rs`).
     pub(crate) rules_on_their_way: std::sync::Mutex<Option<Subscription>>,
+}
+
+/// The service that syncs `client`.
+///
+/// Every start begins its sliding sync anew, and does not go on from where the last one
+/// stood. The SDK keeps that position when a sync is answered, and writes the events the
+/// answer brought to its store a moment later, by itself: a page loaded again (or an app
+/// stopped) in between goes on from after events it never kept, and the server does not send
+/// them twice. Seen as a message that was not there after a reload
+/// (.lab/findings/room-order-after-reload-2026-11-13). Begun anew, the server says where each
+/// conversation stands, and what is missing is fetched.
+async fn sync_from_anew(client: &Client) -> Result<SyncService> {
+    Ok(SyncService::builder(client.clone())
+        .with_offline_mode()
+        .with_share_pos(false)
+        .build()
+        .await?)
 }
 
 /// Puts the key of a message into the backup as soon as the message is sent.
@@ -318,7 +355,8 @@ fn resume_sending_after_failures(
                 Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => break,
             };
-            if !failure.is_recoverable {
+            // (What waits for a changed identity goes out once that is settled: `held.rs`.)
+            if !failure.is_recoverable || crate::held::held_back(&failure.error) {
                 continue;
             }
             let now = Instant::now();
@@ -562,8 +600,10 @@ impl App {
             store: before.store.clone(),
             matrix,
             oauth_client,
-            renewals: 0,
+            // (Counted on, so that nothing of the time before is taken for newer.)
+            renewals: before.renewals + 1,
         };
+        renewals::forget_unkept(&client).await;
         if let Some(shared) = &shared {
             shared.signed_in(&session);
         }
@@ -603,6 +643,10 @@ impl App {
         keeper: Option<Arc<dyn SessionKeeper>>,
     ) -> Result<Self> {
         let client = client_again(&session, key).await?;
+        let session = match &keeper {
+            Some(_) => renewals::newest(&client, session).await,
+            None => session,
+        };
         let mut shared = None;
         match &session.oauth_client {
             Some(app_id) => {
@@ -626,6 +670,7 @@ impl App {
 
     /// The app of `client`, signed in as `session`; `shared` where its renewals are shared
     /// with another process (`renewals.rs`).
+    #[allow(clippy::too_many_lines)] // one part after the other
     pub(crate) async fn with_client(
         client: Client,
         session: Session,
@@ -634,23 +679,12 @@ impl App {
         // Before anything here asks the server anything: a refusal of the session is not to
         // come before anyone listens for it (`session_end.rs`).
         let session_changes = client.subscribe_to_session_changes();
-        // Every start begins its sliding sync anew, and does not go on from where the last
-        // one stood. The SDK keeps that position when a sync is answered, and writes the
-        // events the answer brought to its store a moment later, by itself: a page loaded
-        // again (or an app stopped) in between goes on from after events it never kept,
-        // and the server does not send them twice. Seen as a message that was not there
-        // after a reload (.lab/findings/room-order-after-reload-2026-11-13). Begun anew,
-        // the server says where each conversation stands, and what is missing is fetched.
+        // Before what asks it, and before the first answer of the sync, which tells it most.
+        let clock = Learning::begin(&client);
         // (Shared with what stops it when the server ends the session, `session_end.rs`. In
         // the browser nothing here is `Send`, and nothing needs to be: one thread.)
         #[allow(clippy::arc_with_non_send_sync)]
-        let sync = Arc::new(
-            SyncService::builder(client.clone())
-                .with_offline_mode()
-                .with_share_pos(false)
-                .build()
-                .await?,
-        );
+        let sync = Arc::new(sync_from_anew(&client).await?);
         let (ended, _) = watch::channel(None);
         let session_end = session_end::watch(
             client.clone(),
@@ -665,6 +699,7 @@ impl App {
         let resend = resume_sending_when_syncing(&client, &sync, sync_log.clone());
         let resend_after_failures =
             resume_sending_after_failures(&client, &pausing, ended.subscribe());
+        let held = crate::held::Held::watch(&client, &pausing);
         #[cfg(not(target_family = "wasm"))]
         let brought = pausing.watch(&client, &sync);
         // In the browser nothing here is `Send`, and nothing needs to be: one thread.
@@ -673,20 +708,28 @@ impl App {
         let full_rooms_kept = full_rooms.keep_through_expiries(&sync);
         let full_rooms_let_go = full_rooms.let_go_in_time();
         let (gaps_filled, gaps) = crate::unread_gaps::fill(&client, &pausing);
-        let verifier = Verifier::new(&client, full_rooms.clone());
-        let key_queries = crate::key_queries::ask_at_once(&client, &verifier);
+        let nudging = Nudging::begin(&client, &sync, &pausing);
+        let verifier = Verifier::new(&client, &full_rooms, &pausing, &ended, &nudging.nudges);
         let announcer = Announcer::new(&client).await;
         let parental = Guard::load(&client).await;
         let (ignored, ignored_task) = Ignored::watch(&client).await;
         let presence = crate::privacy::watch(&client, &sync).await;
-        let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
+        let ringer = Ringer::new(
+            &client,
+            parental.rules(),
+            full_rooms.clone(),
+            clock.clock().clone(),
+        );
+        let identity_reset_left = crate::reset_left::ResetLeft::load(&client).await;
         let own_lists = Arc::new(crate::own_lists::OwnLists::default());
         own_lists.follow(&client);
         let account_data_seen = crate::sources::note_account_data(&client);
         let (statuses_unset, statuses_unset_task) = crate::status::Unset::watch(&client);
-        let (restrictions, restrictions_task) =
-            crate::restricted::Restrictions::watch(&client).await;
+        let (restrictions, restrictions_task) = Restrictions::watch(&client).await;
         Ok(Self {
+            invitations: crate::invites::Invitations::load(&client).await,
+            clock,
+            deleting_files: DeletingFiles::begin(&client, &sync, &pausing, &ended).await,
             client,
             sync,
             session,
@@ -695,6 +738,7 @@ impl App {
             sync_log,
             restored_memberships: None,
             _resend_after_failures: resend_after_failures,
+            held,
             ignored,
             _ignored: ignored_task,
             presenting: presence,
@@ -702,7 +746,7 @@ impl App {
             own_lists,
             setting: tokio::sync::Mutex::default(),
             verifier,
-            _key_queries: key_queries,
+            nudging,
             full_rooms,
             _full_rooms_kept: full_rooms_kept,
             _full_rooms_let_go: full_rooms_let_go,
@@ -717,13 +761,15 @@ impl App {
             ways_in: std::sync::Mutex::default(),
             space_walks: std::sync::Mutex::default(),
             identity_reset: std::sync::Mutex::default(),
-            identity_reset_finishing: tokio::sync::Mutex::new(()),
-            identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
+            identity_reset_left,
+            outside: std::sync::OnceLock::new(),
+            pictures_looked_at: std::sync::Mutex::default(),
             notification_settings: tokio::sync::OnceCell::new(),
             hearing_changes: tokio::sync::Mutex::new(()),
             mailings: crate::emails::Mailings::default(),
             searched_to_start: std::sync::Mutex::default(),
-            pinned_at_server: std::sync::Mutex::default(),
+            pinned_at_server: Arc::default(),
+            pinned_as_said: Arc::default(),
             pin_turns: crate::turns::Turns::default(),
             emoji_picked_here: crate::recent_emoji::PickedHere::default(),
             versions_asked_again: std::sync::atomic::AtomicBool::default(),

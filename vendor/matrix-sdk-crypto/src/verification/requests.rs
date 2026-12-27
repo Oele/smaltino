@@ -14,8 +14,8 @@
 
 // Changed for smaltino on 2026-12-25: a done that arrives before our user has
 // confirmed the scan of our QR code does not end the request, and a request can be
-// cancelled with a code of the caller's. See vendor/README.md and
-// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+// cancelled with a code of the caller's. And on 2026-12-26: `answered_elsewhere`. See
+// vendor/README.md and vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 use std::{ops::Add, sync::Arc, time::Duration};
 
@@ -810,6 +810,18 @@ impl VerificationRequest {
             if let Some(updated) = guard.receive_done(content) {
                 ObservableWriteGuard::set(&mut guard, updated);
             }
+        }
+    }
+
+    /// (smaltino) Our user has answered this request on another device of theirs, or declined
+    /// it there. If it was not answered here, it is over for this device, as if the other side
+    /// had said so; there is nothing to tell anybody.
+    pub(crate) fn answered_elsewhere(&self) {
+        let mut guard = self.inner.write();
+        if matches!(*guard, InnerRequest::Requested(_))
+            && let Some(over) = guard.cancel(false, &CancelCode::Accepted)
+        {
+            ObservableWriteGuard::set(&mut guard, over);
         }
     }
 

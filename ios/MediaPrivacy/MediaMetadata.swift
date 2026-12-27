@@ -1,12 +1,14 @@
 import Foundation
 
-/// What a picture, a sound or a video says about where, when and by whom it was made, taken
-/// out of it before it is sent: the camera's notes (EXIF, with the place among them), XMP and
-/// IPTC, comments, tags of sounds, and the place and dates of videos, with their tracks of
-/// timed metadata (where it was, moment by moment). Losslessly: the parts that hold such notes
-/// are dropped, or blanked where the file must keep its length (MP4 and its kin, Matroska),
-/// and nothing of the picture or the sound is coded again, so that quality, frames, timing and
-/// transparency stay as they were.
+/// What a sound, a video or a photo in HEIC or AVIF says about where, when and by whom it was
+/// made, taken out of it before it is sent: the camera's notes (EXIF, with the place among them),
+/// XMP, tags of sounds, and the place and dates of videos, with their tracks of timed metadata
+/// (where it was, moment by moment). Losslessly: the parts that hold such notes are dropped, or
+/// blanked where the file must keep its length (MP4 and its kin, Matroska), and nothing of the
+/// picture or the sound is coded again, so that quality and timing stay as they were.
+///
+/// Not of a JPEG, PNG, GIF or WebP: the core takes those out, once for all three apps
+/// (`withoutNotes`, Attachments.swift, asks it).
 ///
 /// The same as the web app's (web/src/metadata.ts) and Android's (ui/MediaMetadata.kt), line
 /// for line where it can be; the sample files in tests/fixtures/metadata are stripped by the
@@ -14,11 +16,8 @@ import Foundation
 /// (In a folder of its own, which the UI tests are built with too, to test it directly.)
 enum MediaMetadata {
     /// `data` without its private metadata, if it is a kind of file this knows; as it is
-    /// otherwise, and where it is not as its kind says it should be.
-    ///
-    /// A JPEG, PNG or WebP picture whose orientation note says it is to be turned keeps that
-    /// note alone, so that it is still shown upright; the app puts such a photo upright before
-    /// this, where it can.
+    /// otherwise (a JPEG, PNG, GIF or WebP too: those are the core's), and where it is not as
+    /// its kind says it should be.
     static func withoutMetadata(_ data: Data) -> Data {
         var b = [UInt8](data)
         // (Something read beyond the end throws: not what its first bytes said it was.)
@@ -26,26 +25,10 @@ enum MediaMetadata {
         return Data(made)
     }
 
-    /// The orientation a JPEG, PNG or WebP picture's EXIF note gives (1 to 8), or 1 for none.
-    static func orientationOf(_ data: Data) -> Int {
-        let b = [UInt8](data)
-        let exif: [UInt8]?
-        if isJpeg(b) { exif = try? jpegExif(b) }
-        else if isPng(b) { exif = try? pngExif(b) }
-        else if isRiff(b, "WEBP") { exif = try? webpExif(b) }
-        else { exif = nil }
-        guard let exif else { return 1 }
-        return (try? tiffOrientation(tiffOf(exif))) ?? 1
-    }
-
     private struct Beyond: Error {}
 
     private static func stripped(_ b: inout [UInt8]) throws -> [UInt8]? {
-        if isJpeg(b) { return try jpeg(b) }
-        if isPng(b) { return try png(b) }
-        if ascii(b, 0, 6) == "GIF87a" || ascii(b, 0, 6) == "GIF89a" { return try gif(b) }
-        if isRiff(b, "WEBP") { return try webp(b) }
-        if isRiff(b, "WAVE") { return try wave(b) }
+        if isWave(b) { return try wave(b) }
         if ascii(b, 0, 4) == "OggS" { return try ogg(b) }
         if ascii(b, 0, 4) == "fLaC" { return try flac(b) }
         if ascii(b, 0, 3) == "ID3" { return try id3(b) }
@@ -76,7 +59,6 @@ enum MediaMetadata {
     private static func u32be(_ b: [UInt8], _ at: Int) throws -> Int {
         try u8(b, at) << 24 | u8(b, at + 1) << 16 | u8(b, at + 2) << 8 | u8(b, at + 3)
     }
-    private static func u16le(_ b: [UInt8], _ at: Int) throws -> Int { try u8(b, at) | u8(b, at + 1) << 8 }
     private static func u32le(_ b: [UInt8], _ at: Int) throws -> Int {
         try u8(b, at) | u8(b, at + 1) << 8 | u8(b, at + 2) << 16 | u8(b, at + 3) << 24
     }
@@ -111,254 +93,19 @@ enum MediaMetadata {
         return Array(b[from..<end])
     }
 
-    // MARK: EXIF orientation
+    // MARK: WAVE
 
-    /// The orientation in a TIFF structure's first directory (as EXIF is), or 1.
-    private static func tiffOrientation(_ tiff: [UInt8]) throws -> Int {
-        let little = ascii(tiff, 0, 2) == "II"
-        if !little && ascii(tiff, 0, 2) != "MM" { return 1 }
-        func u16(_ at: Int) throws -> Int { try little ? u16le(tiff, at) : u16be(tiff, at) }
-        func u32(_ at: Int) throws -> Int { try little ? u32le(tiff, at) : u32be(tiff, at) }
-        if try u16(2) != 42 { return 1 }
-        let directory = try u32(4)
-        let entries = try u16(directory)
-        for i in 0..<entries {
-            let entry = directory + 2 + i * 12
-            if try u16(entry) == 0x0112, try u16(entry + 2) == 3 {
-                let value = try u16(entry + 8)
-                return (1...8).contains(value) ? value : 1
-            }
-        }
-        return 1
-    }
-
-    /// A TIFF structure that says only the orientation, as EXIF: all that is kept of a turned picture's notes.
-    private static func orientationTiff(_ orientation: Int) -> [UInt8] {
-        [0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, UInt8(orientation), 0, 0, 0, 0, 0, 0]
-    }
-
-    /// The TIFF in an EXIF block that may start with "Exif\0\0".
-    private static func tiffOf(_ exif: [UInt8]) -> [UInt8] {
-        ascii(exif, 0, 4) == "Exif" && peek(exif, 4) == 0 ? Array(exif.dropFirst(6)) : exif
-    }
-
-    // MARK: JPEG
-
-    private static func isJpeg(_ b: [UInt8]) -> Bool { b.count > 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff }
-
-    private static func jpegExif(_ b: [UInt8]) throws -> [UInt8]? {
-        var i = 2
-        while i + 3 < b.count {
-            if try u8(b, i) != 0xff { return nil }
-            while peek(b, i + 1) == 0xff { i += 1 }
-            let marker = try u8(b, i + 1)
-            if marker == 0xd9 || marker == 0xda { return nil }
-            if (0xd0...0xd7).contains(marker) || marker == 0x01 {
-                i += 2
-                continue
-            }
-            let end = i + 2 + (try u16be(b, i + 2))
-            if marker == 0xe1 && ascii(b, i + 4, 4) == "Exif" { return try part(b, i + 10, end) }
-            i = end
-        }
-        return nil
-    }
-
-    /// A JPEG without its APP segments other than JFIF, the colour profile and Adobe's (which
-    /// says how its colours are coded), without comments, and without what follows its end
-    /// (the other pictures of an MPF file: depth, a gain map, a camera maker's own data).
-    private static func jpeg(_ b: [UInt8]) throws -> [UInt8]? {
-        var out: [UInt8] = []
-        out.reserveCapacity(b.count)
-        out += b[0..<2]
-        var i = 2
-        while true {
-            if i >= b.count { break }
-            if try u8(b, i) != 0xff { return nil }
-            while peek(b, i + 1) == 0xff { i += 1 }
-            let marker = try u8(b, i + 1)
-            if marker == 0xd9 {
-                out += try part(b, i, i + 2)
-                break
-            }
-            if (0xd0...0xd7).contains(marker) || marker == 0x01 {
-                out += try part(b, i, i + 2)
-                i += 2
-                continue
-            }
-            let end = i + 2 + (try u16be(b, i + 2))
-            if end > b.count { return nil }
-            let payload = i + 4
-            if marker == 0xe1 {
-                // EXIF (with the place, the camera, the times, a small copy), XMP: all of it,
-                // but a turned picture's orientation.
-                if ascii(b, payload, 4) == "Exif" {
-                    let orientation = try tiffOrientation(part(b, payload + 6, end))
-                    if orientation != 1 {
-                        let tiff = orientationTiff(orientation)
-                        out += [0xff, 0xe1, 0, UInt8(2 + 6 + tiff.count)] + latin1("Exif\0\0") + tiff
-                    }
-                }
-            } else if (marker == 0xe0 && ascii(b, payload, 5) == "JFIF\0")
-                || (marker == 0xe2 && ascii(b, payload, 12) == "ICC_PROFILE\0")
-                || (marker == 0xee && ascii(b, payload, 5) == "Adobe")
-                || ((marker < 0xe0 || marker > 0xef) && marker != 0xfe) {
-                out += try part(b, i, end)
-            }
-            i = end
-            if marker == 0xda {
-                // The coded picture, to the next marker: 0xff 0x00 is a 0xff of the picture,
-                // and the restart markers are part of it.
-                let from = i
-                while i < b.count {
-                    if b[i] != 0xff {
-                        i += 1
-                        continue
-                    }
-                    var next = i + 1
-                    while peek(b, next) == 0xff { next += 1 }
-                    if next >= b.count {
-                        i = b.count
-                        break
-                    }
-                    let after = b[next]
-                    if after == 0 || (0xd0...0xd7).contains(after) {
-                        i = next + 1
-                        continue
-                    }
-                    break
-                }
-                out += try part(b, from, i)
-            }
-        }
-        return out
-    }
-
-    // MARK: PNG
-
-    private static func isPng(_ b: [UInt8]) -> Bool {
-        b.count > 8 && b[0] == 0x89 && ascii(b, 1, 3) == "PNG" && b[4] == 0x0d && b[5] == 0x0a && b[6] == 0x1a && b[7] == 0x0a
-    }
-
-    /// The chunks a PNG keeps besides its critical ones: how it is drawn, its colours, its frames.
-    private static let pngKept: Set<String> = [
-        "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "mDCv", "cLLi", "sBIT", "bKGD", "hIST", "sPLT", "pHYs", "acTL", "fcTL", "fdAT",
-    ]
-
-    private static func pngExif(_ b: [UInt8]) throws -> [UInt8]? {
-        var i = 8
-        while i + 12 <= b.count {
-            let length = try u32be(b, i)
-            if ascii(b, i + 4, 4) == "eXIf" { return try part(b, i + 8, i + 8 + length) }
-            i += 12 + length
-        }
-        return nil
-    }
-
-    /// A PNG without its words (tEXt, zTXt, iTXt), EXIF, time and other notes.
-    private static func png(_ b: [UInt8]) throws -> [UInt8]? {
-        var out = Array(b[0..<8])
-        var i = 8
-        while i + 12 <= b.count {
-            let length = try u32be(b, i)
-            let kind = ascii(b, i + 4, 4)
-            let end = i + 12 + length
-            if end > b.count { return nil }
-            let critical = b[i + 4] & 0x20 == 0
-            if critical || pngKept.contains(kind) {
-                out += b[i..<end]
-            } else if kind == "eXIf" {
-                let orientation = try tiffOrientation(tiffOf(part(b, i + 8, i + 8 + length)))
-                if orientation != 1 { out += pngChunk("eXIf", orientationTiff(orientation)) }
-            }
-            i = end
-            if kind == "IEND" { break }
-        }
-        return out
-    }
-
-    private static func pngChunk(_ kind: String, _ data: [UInt8]) -> [UInt8] {
-        var chunk = [UInt8](repeating: 0, count: 12 + data.count)
-        putU32be(&chunk, 0, data.count)
-        chunk.replaceSubrange(4..<8, with: latin1(kind))
-        chunk.replaceSubrange(8..<(8 + data.count), with: data)
-        putU32be(&chunk, 8 + data.count, Int(crc32(chunk[4..<(8 + data.count)])))
-        return chunk
-    }
-
-    private static let crcTable: [UInt32] = (0..<256).map { n -> UInt32 in
-        var c = UInt32(n)
-        for _ in 0..<8 { c = c & 1 != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1 }
-        return c
-    }
-
-    /// The CRC of PNG (and zlib).
-    private static func crc32(_ data: ArraySlice<UInt8>) -> UInt32 {
-        var crc: UInt32 = 0xffffffff
-        for value in data { crc = crcTable[Int((crc ^ UInt32(value)) & 0xff)] ^ (crc >> 8) }
-        return crc ^ 0xffffffff
-    }
-
-    // MARK: GIF
-
-    /// After `at`, the end of a run of sub-blocks (past its empty one).
-    private static func subBlocksEnd(_ b: [UInt8], _ at: Int) throws -> Int {
-        var i = at
-        while true {
-            let size = try u8(b, i)
-            i += 1 + size
-            if size == 0 { return i }
-        }
-    }
-
-    /// A GIF without its comments and its application blocks (XMP, a program's own), but the
-    /// one that says how often it plays (NETSCAPE2.0, or ANIMEXTS1.0, which says the same);
-    /// every frame, with its timing, as it was.
-    private static func gif(_ b: [UInt8]) throws -> [UInt8]? {
-        let packed = try u8(b, 10)
-        var i = 13 + (packed & 0x80 != 0 ? 3 << ((packed & 7) + 1) : 0)
-        var out = try part(b, 0, i)
-        while true {
-            // (Some programs leave out the trailer at the end.)
-            let kind = i < b.count ? Int(b[i]) : 0x3b
-            if kind == 0x3b {
-                out.append(0x3b)
-                break
-            }
-            if kind == 0x2c {
-                let local = try u8(b, i + 9)
-                let data = i + 10 + (local & 0x80 != 0 ? 3 << ((local & 7) + 1) : 0)
-                let end = try subBlocksEnd(b, data + 1)
-                out += try part(b, i, end)
-                i = end
-            } else if kind == 0x21 {
-                let label = try u8(b, i + 1)
-                let end = try subBlocksEnd(b, i + 2)
-                let loop = try label == 0xff && u8(b, i + 2) == 11 && ["NETSCAPE2.0", "ANIMEXTS1.0"].contains(ascii(b, i + 3, 11))
-                // A frame's timing and what is drawn: kept; comments and other applications' blocks not.
-                if label == 0xf9 || label == 0x01 || loop { out += try part(b, i, end) }
-                i = end
-            } else {
-                return nil
-            }
-        }
-        return out
-    }
-
-    // MARK: RIFF: WebP and WAVE
-
-    private static func isRiff(_ b: [UInt8], _ form: String) -> Bool {
-        b.count >= 12 && ascii(b, 0, 4) == "RIFF" && ascii(b, 8, 4) == form
+    private static func isWave(_ b: [UInt8]) -> Bool {
+        b.count >= 12 && ascii(b, 0, 4) == "RIFF" && ascii(b, 8, 4) == "WAVE"
     }
 
     private struct Chunk {
         let kind: String
         let start: Int
-        let size: Int
         let end: Int
     }
 
-    /// The chunks of a RIFF file: their kind, where they start and end (padding included).
+    /// The chunks of a RIFF file, as a WAVE is: their kind, where they start and end (padding included).
     private static func riffChunks(_ b: [UInt8]) throws -> [Chunk] {
         // (A file written as it was recorded may say 0, or more than there is.)
         let said = 8 + (try u32le(b, 4))
@@ -368,58 +115,10 @@ enum MediaMetadata {
         while i + 8 <= last {
             let size = try u32le(b, i + 4)
             let end = min(last, i + 8 + size + (size & 1))
-            chunks.append(Chunk(kind: ascii(b, i, 4), start: i, size: size, end: end))
+            chunks.append(Chunk(kind: ascii(b, i, 4), start: i, end: end))
             i = end
         }
         return chunks
-    }
-
-    private static func riff(_ form: String, _ chunks: [[UInt8]]) -> [UInt8] {
-        let length = chunks.reduce(12) { $0 + $1.count }
-        var out = latin1("RIFF") + [0, 0, 0, 0] + latin1(form)
-        putU32le(&out, 4, length - 8)
-        for chunk in chunks { out += chunk }
-        return out
-    }
-
-    private static func riffChunk(_ kind: String, _ data: [UInt8]) -> [UInt8] {
-        var chunk = latin1(kind) + [0, 0, 0, 0] + data
-        putU32le(&chunk, 4, data.count)
-        if data.count & 1 == 1 { chunk.append(0) }
-        return chunk
-    }
-
-    private static func webpExif(_ b: [UInt8]) throws -> [UInt8]? {
-        guard let chunk = try riffChunks(b).first(where: { $0.kind == "EXIF" }) else { return nil }
-        return tiffOf(try part(b, chunk.start + 8, chunk.start + 8 + chunk.size))
-    }
-
-    /// A WebP picture without its EXIF and XMP; its frames (ANIM, ANMF), transparency and colour profile kept.
-    private static func webp(_ b: [UInt8]) throws -> [UInt8]? {
-        var kept: [[UInt8]] = []
-        var header: Int?
-        var orientation = 1
-        for chunk in try riffChunks(b) {
-            switch chunk.kind {
-            case "VP8X":
-                header = kept.count
-                kept.append(try part(b, chunk.start, chunk.end))
-            case "VP8 ", "VP8L", "ICCP", "ANIM", "ANMF", "ALPH":
-                kept.append(try part(b, chunk.start, chunk.end))
-            case "EXIF":
-                orientation = try tiffOrientation(tiffOf(part(b, chunk.start + 8, chunk.start + 8 + chunk.size)))
-            default:
-                break
-            }
-        }
-        // Without a picture found, it is not what this knows: as it is.
-        if !kept.contains(where: { ["VP8 ", "VP8L", "ANMF"].contains(ascii($0, 0, 4)) }) { return nil }
-        if orientation != 1 { kept.append(riffChunk("EXIF", orientationTiff(orientation))) }
-        if let header, kept[header].count > 8 {
-            // Its flags: no XMP, and EXIF only for the orientation kept.
-            kept[header][8] = (kept[header][8] & ~0x0c) | (orientation != 1 ? 0x08 : 0)
-        }
-        return riff("WEBP", kept)
     }
 
     /// The chunks a WAVE file keeps: its sound, how it is coded, and where its cues and loops are.
@@ -427,9 +126,12 @@ enum MediaMetadata {
 
     /// A WAVE file without its LIST (INFO: name, artist, date, program; labels), ID3, bext, iXML and XMP chunks.
     private static func wave(_ b: [UInt8]) throws -> [UInt8]? {
-        let kept = try riffChunks(b).filter { waveKept.contains($0.kind) }.map { try part(b, $0.start, $0.end) }
-        if !kept.contains(where: { ascii($0, 0, 4) == "data" }) { return nil }
-        return riff("WAVE", kept)
+        let kept = try riffChunks(b).filter { waveKept.contains($0.kind) }
+        if !kept.contains(where: { $0.kind == "data" }) { return nil }
+        var out = try part(b, 0, 12)
+        for chunk in kept { out += try part(b, chunk.start, chunk.end) }
+        putU32le(&out, 4, out.count - 8)
+        return out
     }
 
     // MARK: BMP

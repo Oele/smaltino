@@ -9,6 +9,7 @@ const LOCALE = locale;
 const time = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
 const weekday = new Intl.DateTimeFormat(LOCALE, { weekday: "short" });
 const shortDate = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
+const monthAndYear = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric" });
 const longDate = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long" });
 const fullDate = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "long", year: "numeric" });
 const dateAndTime = new Intl.DateTimeFormat(LOCALE, { dateStyle: "full", timeStyle: "medium" });
@@ -18,28 +19,49 @@ const shortDateAndTime = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month
 
 const DAY = 24 * 60 * 60 * 1000;
 
+const LATEST = Date.UTC(9999, 11, 30);
+
+/**
+ * When something happened, as a date. An event's time is what its sender's server says it is,
+ * any whole number, and beyond the year 275760 there is no date: to write one threw, which took
+ * the page down. No later than the last days of the year 9999, therefore.
+ */
+export function dateOf(timestamp: number): Date {
+  return new Date(Math.min(timestamp, LATEST));
+}
+
+/** The same for a machine to read (`<time dateTime>`). */
+export function machineTime(timestamp: number): string {
+  return dateOf(timestamp).toISOString();
+}
+
 export function clockTime(timestamp: number): string {
-  return time.format(timestamp);
+  return time.format(dateOf(timestamp));
+}
+
+/** The month something was sent in, as the clock of this device has it ("January 2024"). */
+export function monthOf(timestamp: number): string {
+  return monthAndYear.format(dateOf(timestamp));
 }
 
 /** The day something happened, with its year, as the user's language writes it shortly ("3 Mar 2024"). */
 export function dayOf(timestamp: number): string {
-  return mediumDate.format(timestamp);
+  return mediumDate.format(dateOf(timestamp));
 }
 
 /** The day and the time something happened, shortly ("1 Dec 2026, 19:52"): a forward's original. */
 export function dayAndTime(timestamp: number): string {
-  return dayAndClock.format(timestamp);
+  return dayAndClock.format(dateOf(timestamp));
 }
 
 /** All of when something happened, to the second: for when the pointer rests on its time. */
 export function fullTime(timestamp: number): string {
-  return dateAndTime.format(timestamp);
+  return dateAndTime.format(dateOf(timestamp));
 }
 
 /** Compact "when" for the room list: a time today, a weekday this week, else a date. */
 export function recency(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return time.format(then);
   if (now - timestamp < 6 * DAY) return weekday.format(then);
   return shortDate.format(then);
@@ -53,7 +75,7 @@ function yesterday(now: number): string {
 }
 
 export function dayLabel(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return t("Today");
   if (then.toDateString() === yesterday(now)) return t("Yesterday");
   return then.getFullYear() === new Date(now).getFullYear() ? longDate.format(then) : fullDate.format(then);
@@ -66,7 +88,7 @@ export function dayLabel(timestamp: number, now = Date.now()): string {
  * where that is another year's. As on Android and iOS.
  */
 export function readAt(timestamp: number, now = Date.now()): string {
-  const then = new Date(timestamp);
+  const then = dateOf(timestamp);
   if (then.toDateString() === new Date(now).toDateString()) return time.format(then);
   if (then.toDateString() === yesterday(now)) return `${t("Yesterday")}, ${time.format(then)}`;
   return then.getFullYear() === new Date(now).getFullYear() ? shortDateAndTime.format(then) : dayAndClock.format(then);
@@ -172,6 +194,8 @@ export function narration(body: EventBody, sender: string, own = false): string 
       return held(STATE, body.event_type)?.(sender);
     case "call":
       return callLine(body.standing, sender);
+    case "verification_request":
+      return own ? t("You asked to verify") : t("{who} asked to verify", { who: sender });
     default:
       return undefined;
   }
@@ -242,6 +266,7 @@ export function messageText(body: EventBody): { text: string; quiet: boolean } {
     case "text":
     case "notice":
     case "emote":
+    case "gallery":
       return { text: body.text, quiet: false };
     case "location":
       // A place that can be shown is drawn by itself (`PlaceCard`), its words with it.
@@ -285,7 +310,7 @@ export function oneLine(text: string): string {
   if (text.startsWith("[Location] ")) return `[${t("Location")}] ${text.slice(11)}`;
   if (text === "[Live location]") return `[${t("Live location")}]`;
   // A message with something hidden in it, and why, in its writer's words.
-  if (text.startsWith("New message (")) return `${t("New message")}${text.slice(11)}`;
+  if (text.startsWith("Message with a spoiler (")) return `${t("Message with a spoiler")}${text.slice(22)}`;
   return text;
 }
 
@@ -295,11 +320,13 @@ const ONE_LINERS: Record<string, () => string> = {
   "Waiting for this message": () => t("Waiting for this message"),
   "Room updated": () => t("Room updated"),
   Call: () => t("Call"),
+  "Verification request": () => t("Verification request"),
   "Unsupported message": () => t("Unsupported message"),
   // What a notification says of a sticker, a poll, or a message this device cannot read yet.
   Sticker: () => t("Sticker"),
   Poll: () => t("Poll"),
   "New message": () => t("New message"),
+  "Message with a spoiler": () => t("Message with a spoiler"),
 };
 
 const MEDIA_KINDS: Record<string, () => string> = {

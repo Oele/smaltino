@@ -113,7 +113,7 @@ class SteadyTest : AppTest() {
         val rik = register("rik$run", "rik-secret-1")
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
-        val picture = runBlocking { sem.uploadForPack("image/png", cobalt()) }
+        val picture = runBlocking { sem.uploadForPack("picture", cobalt()).url }
         // The preview of this test's page alone: of two rules that match, the proxy applies
         // the one added first, and LinkTest and ConversationLookTest answer for pages of
         // their own, which may be asked for through the same proxy at the same time.
@@ -154,7 +154,7 @@ class SteadyTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         fun atSem(words: String) = seen.get().filterIsInstance<TimelineItem.Event>().firstOrNull { (it.body as? EventBody.Text)?.text == words }
 
         val first = "Fired the second batch this morning."
@@ -166,7 +166,7 @@ class SteadyTest : AppTest() {
         // box in focus, the keyboard's room comes and goes as the sheet of what can be done
         // with a message takes the focus and gives it back, and the conversation moves with
         // that (a part of the screen the keyboard takes, not something said in it).
-        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val riks = runBlocking { account.everyone().single().openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { riks.sendText(asked) }
         waitFor("rik's question", hasText(asked))
         runBlocking { sems.sendText(linked) }
@@ -178,7 +178,7 @@ class SteadyTest : AppTest() {
             sems.toggleReaction(atSem(asked)!!.id, "👍")
             sems.toggleReaction(atSem(linked)!!.id, "🎉")
         }
-        waitFor("the reactions", hasTestTag("reaction"))
+        waitUntil("both reactions") { app.onAllNodes(hasTestTag("reaction")).fetchSemanticsNodes().size == 2 }
         // Sem has read it all: who has read up to where is settled before anything is measured
         // (its row moves the conversation as it goes from one message to the next, as it should).
         runBlocking { sems.markAsRead() }

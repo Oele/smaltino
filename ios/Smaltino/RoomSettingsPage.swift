@@ -28,19 +28,31 @@ private func historyChoices() -> [(History, String, String)] {
 }
 
 /// What each thing in a room takes, in the order it is listed: what it is called, the name
-/// the tests know it by, and where it stands among the levels.
-private func levelChoices(isSpace: Bool) -> [(String, String, WritableKeyPath<Levels, Role>)] {
-    let all: [(String, String, WritableKeyPath<Levels, Role>)] = [
-        (t("Write messages"), "say", \.say),
-        (t("Invite people"), "invite", \.invite),
-        (t("Remove people"), "remove", \.remove),
-        (t("Ban people"), "ban", \.ban),
-        (t("Delete what others wrote"), "delete", \.delete),
-        (t("Change name, topic and picture"), "describe", \.describe),
-        (t("Change these settings"), "settings", \.settings),
+/// the tests know it by, and where it stands among the levels: in one place, or in several that
+/// are chosen together as long as they agree.
+private typealias LevelChoice = (label: String, name: String, levels: [WritableKeyPath<Levels, Role>])
+
+private func levelChoices(isSpace: Bool) -> [LevelChoice] {
+    let all: [LevelChoice] = [
+        (t("Write messages"), "say", [\.say]),
+        (t("Invite people"), "invite", [\.invite]),
+        (t("Remove people"), "remove", [\.remove]),
+        (t("Ban people"), "ban", [\.ban]),
+        (t("Delete what others wrote"), "delete", [\.delete]),
+        (t("Change name, topic and picture"), "describe", [\.name, \.topic, \.avatar]),
+        (t("Change these settings"), "settings", [\.settings]),
     ]
     // Nobody writes in a space: what goes for messages says nothing there.
-    return isSpace ? all.filter { $0.1 != "say" && $0.1 != "delete" } : all
+    return isSpace ? all.filter { $0.name != "say" && $0.name != "delete" } : all
+}
+
+/// What describes a room, each with a role of its own: under "Advanced".
+private func describingChoices() -> [LevelChoice] {
+    [
+        (t("Change name"), "name", [\.name]),
+        (t("Change topic"), "topic", [\.topic]),
+        (t("Change picture"), "avatar", [\.avatar]),
+    ]
 }
 
 /// The two pages a room's settings are on, as Element X has them: who may come in and read,
@@ -75,6 +87,10 @@ struct RoomSettingsPage: View {
     @State private var encrypting = false
     /// Whether upgrading the room is being asked about.
     @State private var upgrading = false
+    /// Whether putting the permissions back is being asked about.
+    @State private var resetting = false
+    /// Whether the roles under "Advanced" are shown.
+    @State private var advanced = false
     /// Whether the system is asked for less motion: the page then goes to what the server
     /// refused at once.
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -186,27 +202,55 @@ struct RoomSettingsPage: View {
     }
 
     /// What it takes to do each thing: the page "Roles & permissions".
-    private func levels(_ now: RoomSettings) -> some View {
+    @ViewBuilder private func levels(_ now: RoomSettings) -> some View {
         Section {
-            ForEach(levelChoices(isSpace: isSpace), id: \.1) { label, name, level in
-                Picker(label, selection: Binding(
-                    get: { now.levels[keyPath: level] },
-                    set: { role in
-                        var levels = now.levels
-                        levels[keyPath: level] = role
-                        change { try await client.setLevels(roomId: roomId, before: now.levels, levels: levels) }
-                    })) {
-                    Text(t("Everyone")).tag(Role.member)
-                    Text(t("Moderators and admins")).tag(Role.moderator)
-                    Text(t("Admins only")).tag(Role.admin)
-                }
-                .accessibilityIdentifier("level-\(name)")
-            }
+            ForEach(levelChoices(isSpace: isSpace), id: \.name) { level(now, $0) }
         } header: {
             SettingsHeader(t("Who may…"), id: "levels-head")
         }
-        .disabled(busy || !now.maySetLevels)
         .raised()
+        Section {
+            if advanced {
+                ForEach(describingChoices(), id: \.name) { level(now, $0) }
+            }
+        } header: {
+            // (Opened also by who may change nothing, to look.)
+            SectionHeader(t("Advanced"), tone: .primary, expanded: advanced, fold: { advanced.toggle() }, inCards: true)
+                .accessibilityIdentifier("levels-advanced")
+        }
+        .raised()
+        if !isSpace && now.maySetLevels && session.account != .suspended {
+            Section {
+                ListRow(t("Reset permissions"), leading: .icon("arrow.counterclockwise"), density: .oneLine, highlight: .card, wrap: true) {
+                    resetting = true
+                }
+                .disabled(busy)
+                .accessibilityIdentifier("reset-levels")
+            }
+            .raised()
+        }
+    }
+
+    /// Who may do one thing, or several that one role goes for. Where their roles differ it says
+    /// so, and they are chosen one by one: one for all of them would undo what was chosen there.
+    private func level(_ now: RoomSettings, _ choice: LevelChoice) -> some View {
+        let first = now.levels[keyPath: choice.levels[0]]
+        let role = choice.levels.allSatisfy { now.levels[keyPath: $0] == first } ? first : nil
+        return Picker(choice.label, selection: Binding<Role?>(
+            get: { role },
+            set: { role in
+                guard let role else { return }
+                var levels = now.levels
+                for level in choice.levels { levels[keyPath: level] = role }
+                change { try await client.setLevels(roomId: roomId, before: now.levels, levels: levels) }
+            })) {
+            if role == nil { Text(t("Different roles")).tag(Role?.none) }
+            Text(t("Everyone")).tag(Role?.some(.member))
+            Text(t("Moderators and admins")).tag(Role?.some(.moderator))
+            Text(t("Admins only")).tag(Role?.some(.admin))
+        }
+        .disabled(busy || !now.maySetLevels || role == nil)
+        .accessibilityIdentifier("level-\(choice.name)")
     }
 
     /// The name of the line that says what went wrong, to go to it.
@@ -229,11 +273,18 @@ struct RoomSettingsPage: View {
                 problem = said(error)
             }
         }
+        .task(id: roomId) { await follow() }
         .alert(t("Switch encryption on…"), isPresented: $encrypting) {
             Button(t("Switch on")) { change { try await client.encryptRoom(roomId: roomId) } }
             Button(t("Cancel"), role: .cancel) {}
         } message: {
             Text(t("Switch encryption on? It cannot be switched off again, and what was said before stays unencrypted."))
+        }
+        .alert(t("Reset permissions?"), isPresented: $resetting) {
+            Button(t("Reset permissions"), role: .destructive) { change { try await client.resetLevels(roomId: roomId) } }
+            Button(t("Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("Everyone will be able to write and invite people. The other actions shown here will require a moderator or admin. People keep their roles."))
         }
         .alert(t("Upgrade this room?"), isPresented: $upgrading) {
             Button(t("Upgrade"), action: upgrade)
@@ -262,6 +313,22 @@ struct RoomSettingsPage: View {
         let now = try await client.roomSettings(roomId: roomId)
         settings = now
         address = now.address ?? ""
+    }
+
+    /// Whatever the room says of its settings later: changed by someone else, or first known
+    /// where the room was only just made. An address being typed stays. (Listening can wait on
+    /// sync in the SDK: begun off the main actor.)
+    private func follow() async {
+        let (updates, send) = AsyncStream.makeStream(of: RoomSettings.self, bufferingPolicy: .bufferingNewest(1))
+        let client = client, roomId = roomId
+        let listening = await Task.detached {
+            try? client.subscribeRoomSettings(roomId: roomId, listener: RoomSettingsHeard { send.yield($0) })
+        }.value
+        defer { listening?.cancel() }
+        for await now in updates {
+            if address == settings?.address ?? "" { address = now.address ?? "" }
+            settings = now
+        }
     }
 
     /// Moves the room to the newer version, and goes to the room that takes its place.

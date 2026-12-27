@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import android.content.Context
 import android.text.format.DateUtils
 import java.util.Calendar
+import java.util.Locale
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.core.Announcement
@@ -176,6 +177,7 @@ fun narration(body: EventBody, sender: String, own: Boolean = false): String? = 
         else -> null
     }
     is EventBody.Call -> callLine(body.standing, sender)
+    is EventBody.VerificationRequest -> if (own) t("You asked to verify") else t("{who} asked to verify", "who" to sender)
     else -> null
 }
 
@@ -234,6 +236,7 @@ fun messageText(body: EventBody): Pair<String, Boolean> = when (body) {
     // A place that can be shown is drawn by itself (PlaceCard), its words with it.
     is EventBody.Location -> (if (body.place != null) "" else body.description ?: body.text) to false
     is EventBody.Media -> body.text to false
+    is EventBody.Gallery -> body.text to false
     is EventBody.Redacted -> t("Message deleted") to true
     is EventBody.UnableToDecrypt -> t("Waiting for the key to this message…") to true
     // Drawn by itself (with its answers; on a map).
@@ -279,6 +282,41 @@ fun wording(ring: Ring): String {
     }
 }
 
+/** Whether a ring is for a voice or a video call ([Ring.video]), said under who is calling; not where the caller's app does not say. */
+fun ringKind(video: Boolean?): String = when (video) {
+    true -> t("Incoming video call")
+    false -> t("Incoming voice call")
+    null -> t("Incoming call")
+}
+
+/**
+ * One file of a message, by an ID of its own (which the core forwards that file alone by): what it
+ * is called, and what was said under it, or else under all that were sent with it.
+ */
+class OneFile(val id: String, val body: EventBody.Media, val title: String, val caption: String?)
+
+/**
+ * What a message holds to be looked at, listened to or kept: its one file, or the several that
+ * were sent together (a gallery).
+ */
+fun filesOf(item: TimelineItem.Event): List<OneFile> = when (val body = item.body) {
+    is EventBody.Media -> fileTitle(body, item.words).let { listOf(OneFile(item.id, body, it, it.takeIf { body.text.isNotEmpty() })) }
+    is EventBody.Gallery -> {
+        val together = body.text.ifEmpty { null }?.let { item.words?.let(::oneLine) ?: it }
+        body.files.withIndex().mapNotNull { (at, file) ->
+            // (Of a file among others the core gives the plain words already.)
+            (file as? EventBody.Media)?.let {
+                val words = it.text.ifEmpty { null }
+                OneFile("${item.id} $at", it, fileTitle(it, words), words?.let(::oneLine) ?: together)
+            }
+        }
+    }
+    else -> emptyList()
+}
+
+/** The kind of a file, by the end of its name ("PDF"); none where it has no such end. */
+fun fileKind(name: String): String? = Regex("[^.]\\.([A-Za-z0-9]{1,5})$").find(name)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
+
 /** A file's size as people read it. */
 fun fileSize(bytes: Long): String = when {
     bytes < 1000 -> "$bytes B"
@@ -293,9 +331,9 @@ fun fileSize(bytes: Long): String = when {
  */
 fun oneLine(text: String): String {
     when (text) {
-        "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message" -> return t(text)
+        "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Verification request", "Unsupported message" -> return t(text)
         // What a notification says of a sticker, a poll, or a message this device cannot read yet.
-        "Sticker", "Poll", "New message" -> return t(text)
+        "Sticker", "Poll", "New message", "Message with a spoiler" -> return t(text)
         "[Live location]" -> return "[${t("Live location")}]"
     }
     for ((kind, name) in listOf("image" to "picture", "video" to "video", "audio" to "sound", "file" to "file")) {
@@ -304,7 +342,7 @@ fun oneLine(text: String): String {
     if (text == "[Location]") return "[${t("Location")}]"
     if (text.startsWith("[Location] ")) return "[${t("Location")}] ${text.removePrefix("[Location] ")}"
     // A message with something hidden in it, and why, in its writer's words.
-    if (text.startsWith("New message (")) return t("New message") + text.removePrefix("New message")
+    if (text.startsWith("Message with a spoiler (")) return t("Message with a spoiler") + text.removePrefix("Message with a spoiler")
     return if (text.startsWith("Poll: ")) t("Poll: {question}", "question" to text.removePrefix("Poll: ")) else text
 }
 

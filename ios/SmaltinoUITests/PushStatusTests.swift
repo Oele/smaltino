@@ -29,7 +29,7 @@ final class PushStatusTests: AppTest {
 
         app.launchArguments += ["--push-gateway", reached]
         signIn(lab, me, "xuxa-secret-1")
-        openSettings()
+        openSettings("notifications")
         let notify = toggle("notify")
         XCTAssertFalse(isOn(notify), "off until asked for")
         notify.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()

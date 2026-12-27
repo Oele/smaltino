@@ -272,8 +272,8 @@ async fn a_notification_reaches_apple_with_what_the_app_needs_and_no_more() {
 
 /// A pusher the app made with a tag for its account (`data.account`, which the homeserver
 /// passes back with every notification): Apple is told it beside the room and the event,
-/// for the app's extension to know whose the notification is. A number alone, for the
-/// app's icon, has no need of it.
+/// for the app's extension to know whose the notification is. Beside a number alone too, for
+/// the app, which is woken to hear what that account read elsewhere.
 #[tokio::test]
 async fn the_tag_of_the_account_goes_along_where_the_pusher_has_one() {
     let (gateway, apple) = started().await;
@@ -305,9 +305,48 @@ async fn the_tag_of_the_account_goes_along_where_the_pusher_has_one() {
                 "room_id": "!room:example.org",
                 "account": "3f9a0c2e",
             }),
-            &json!({ "aps": { "badge": 0 } }),
+            &json!({ "aps": { "badge": 0, "content-available": 1 }, "account": "3f9a0c2e" }),
         ]
     );
+}
+
+/// iOS puts a push's number on the icon itself, and at nothing takes away all of the app's
+/// notifications: those of the device's other accounts too, which were not read.
+#[tokio::test]
+async fn one_of_several_accounts_does_not_say_the_number_on_the_icon() {
+    let (gateway, apple) = started().await;
+    let mut phone = device("a1b2c3");
+    phone["data"]["account"] = json!("3f9a0c2e");
+    for (several, payload) in [
+        (
+            json!(true),
+            json!({ "aps": { "content-available": 1 }, "unread": 0, "account": "3f9a0c2e" }),
+        ),
+        // Anything else there is not that word.
+        (
+            json!("yes"),
+            json!({ "aps": { "badge": 0, "content-available": 1 }, "account": "3f9a0c2e" }),
+        ),
+    ] {
+        phone["data"]["several"] = several;
+        notify(
+            &gateway,
+            json!({ "counts": { "unread": 0 }, "devices": [phone] }),
+        )
+        .await;
+        let taken = apple.lock().unwrap().taken.pop().expect("a push");
+        assert_eq!(taken.payload, payload);
+    }
+    // Something new: the extension adds the number up before iOS sees it.
+    phone["data"]["several"] = json!(true);
+    notify(
+        &gateway,
+        json!({ "event_id": "$event", "room_id": "!room:example.org", "counts": { "unread": 2 }, "devices": [phone] }),
+    )
+    .await;
+    let taken = apple.lock().unwrap().taken.pop().expect("a push");
+    assert_eq!(taken.payload["aps"]["badge"], 2);
+    assert_eq!(taken.payload.get("unread"), None);
 }
 
 #[tokio::test]
@@ -326,10 +365,38 @@ async fn no_sound_where_the_rules_say_none_and_no_hurry_where_low_is_said() {
     assert_eq!(apple.taken[0].priority, "5");
 }
 
+/// The tweaks as a homeserver's rules hold them, a list of actions, rather than by name: a
+/// notification that is to be heard is, and one that is not is not.
+#[tokio::test]
+async fn a_sound_said_in_a_list_of_actions_is_heard_too() {
+    let (gateway, apple) = started().await;
+    for (tweaks, sound) in [
+        (
+            json!([{ "set_tweak": "highlight" }, { "set_tweak": "sound", "value": "default" }]),
+            Some("default"),
+        ),
+        (json!([{ "set_tweak": "highlight" }]), None),
+        (json!([]), None),
+        (json!(null), None),
+    ] {
+        let mut phone = device("a1b2c3");
+        phone["tweaks"] = tweaks.clone();
+        let (status, _) = notify(
+            &gateway,
+            json!({ "event_id": "$event", "room_id": "!room:example.org", "devices": [phone] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tweaks}");
+        let taken = apple.lock().unwrap().taken.pop().expect("a notification");
+        assert_eq!(taken.payload["aps"]["sound"].as_str(), sound, "{tweaks}");
+    }
+}
+
 #[tokio::test]
 async fn how_much_is_unread_alone_changes_the_number_and_announces_nothing() {
     let (gateway, apple) = started().await;
-    // Read on another device: the homeserver says the number and no event.
+    // Read on another device: the homeserver says the number and no event. The app is woken
+    // for it, to take away what it said of what was read.
     let (status, _) = notify(
         &gateway,
         json!({ "counts": { "unread": 0 }, "devices": [device("a1b2c3")] }),
@@ -342,7 +409,10 @@ async fn how_much_is_unread_alone_changes_the_number_and_announces_nothing() {
     let [taken] = &apple.taken[..] else {
         panic!("not one notification: {:?}", apple.taken)
     };
-    assert_eq!(taken.payload, json!({ "aps": { "badge": 0 } }));
+    assert_eq!(
+        taken.payload,
+        json!({ "aps": { "badge": 0, "content-available": 1 } })
+    );
     assert_eq!(
         (taken.push_type.as_str(), taken.priority.as_str()),
         ("alert", "5")

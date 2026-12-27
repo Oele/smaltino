@@ -16,7 +16,11 @@
 // Changed for smaltino on 2026-12-21: our secret requests go out only behind our
 // `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
 // 2026-12-25: no new cross-signing identity where the account shows signs of having had one
-// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
+// keys of its device, all the requests with a person, and a way in for a verification message
+// that could be read only late; and nothing encrypted goes straight to the devices of somebody
+// verified who has another identity since (`encrypt_and_send_raw_to_device`), which is told to
+// whoever listens (`HeldBackToDevices`). See vendor/README.md and vendor/matrix-sdk.patch in the
 // smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
@@ -68,7 +72,8 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::{executor::spawn, locks::Mutex as StdMutex};
 use ruma::{
-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
+    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
+    UserId,
     api::{
         client::{
             keys::{get_keys, upload_keys, upload_signing_keys},
@@ -84,9 +89,12 @@ use ruma::{
         error::{ErrorBody, StandardErrorBody},
     },
     assign,
-    events::room::{
-        MediaSource, ThumbnailInfo,
-        member::{MembershipChange, OriginalSyncRoomMemberEvent},
+    events::{
+        AnySyncMessageLikeEvent,
+        room::{
+            MediaSource, ThumbnailInfo,
+            member::{MembershipChange, OriginalSyncRoomMemberEvent},
+        },
     },
 };
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -97,6 +105,8 @@ use ruma::{
 };
 use serde::{Deserialize, de::Error as _};
 use tasks::BundleReceiverTask;
+#[cfg(feature = "experimental-send-custom-to-device")]
+use tokio::sync::broadcast;
 use tokio::sync::{Mutex, RwLockReadGuard};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::{Instrument, Span, debug, error, instrument, warn};
@@ -234,6 +244,10 @@ pub(crate) struct EncryptionData {
     /// none was made here (see `Encryption::shows_signs_of_an_identity`).
     pub identity_missing: AtomicBool,
 
+    /// (smaltino) Who listens to what `Encryption::encrypt_and_send_raw_to_device` holds back.
+    #[cfg(feature = "experimental-send-custom-to-device")]
+    pub held_back_to_devices: broadcast::Sender<HeldBackToDevices>,
+
     /// State for the dehydrated-devices manager (event channel, scheduled
     /// rotation task).
     #[cfg(feature = "unstable-msc3814")]
@@ -250,6 +264,8 @@ impl EncryptionData {
             recovery_state: Default::default(),
             secrets_behind_done: Default::default(),
             identity_missing: Default::default(),
+            #[cfg(feature = "experimental-send-custom-to-device")]
+            held_back_to_devices: broadcast::Sender::new(64),
             #[cfg(feature = "unstable-msc3814")]
             dehydrated_devices_state: Default::default(),
         }
@@ -1402,6 +1418,51 @@ impl Encryption {
             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
     }
 
+    /// (smaltino) Whether a request to verify that was received waits for the
+    /// keys of the device it is from. Once they have come in, by
+    /// [`Encryption::request_user_identity`] for one,
+    /// [`Encryption::get_verification_request`] gives the request.
+    pub async fn is_verification_request_waiting(
+        &self,
+        user_id: &UserId,
+        flow_id: impl AsRef<str>,
+    ) -> Result<bool> {
+        let olm = self.client.olm_machine().await;
+        let Some(olm) = olm.as_ref() else { return Ok(false) };
+
+        Ok(olm.is_verification_request_waiting(user_id, flow_id).await?)
+    }
+
+    /// (smaltino) All the `VerificationRequest` objects there are with the given
+    /// user.
+    pub async fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
+        let olm = self.client.olm_machine().await;
+        let requests = olm.as_ref().map(|olm| olm.get_verification_requests(user_id));
+
+        requests
+            .into_iter()
+            .flatten()
+            .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+            .collect()
+    }
+
+    /// (smaltino) Hands a verification message of a room to the crypto machine
+    /// that could be decrypted only after it had arrived. (The sync hands over
+    /// what it can decrypt itself.)
+    pub async fn receive_late_verification_event(
+        &self,
+        room_id: &RoomId,
+        event: AnySyncMessageLikeEvent,
+    ) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+
+        if let Some(olm) = olm.as_ref() {
+            olm.receive_verification_event(&event.into_full_event(room_id.to_owned())).await?;
+        }
+
+        Ok(())
+    }
+
     /// Get a specific device of a user.
     ///
     /// # Arguments
@@ -2549,6 +2610,14 @@ impl Encryption {
         });
     }
 
+    /// (smaltino) What [`Self::encrypt_and_send_raw_to_device`] holds back from now on. Whoever
+    /// listens sends it once it is settled, by the same function, which looks again: to whoever
+    /// called it, those devices have it.
+    #[cfg(feature = "experimental-send-custom-to-device")]
+    pub fn held_back_to_devices(&self) -> broadcast::Receiver<HeldBackToDevices> {
+        self.client.inner.e2ee.held_back_to_devices.subscribe()
+    }
+
     /// Encrypts then send the given content via the `/sendToDevice` end-point
     /// using Olm encryption.
     ///
@@ -2558,6 +2627,13 @@ impl Encryption {
     /// # Returns
     ///
     /// A list of failures. The list of devices that couldn't get the messages.
+    ///
+    /// (smaltino) Among them those of somebody whom the user had verified and who has another
+    /// identity since ([`has_changed_since_verified`]), whatever the strategy: what goes out
+    /// this way, such as the media key of a call, is not for whoever that is until the user has
+    /// settled it. The other devices get it, and the caller can try those again. Where somebody
+    /// listens ([`Self::held_back_to_devices`]) it is theirs to send later, and those devices are
+    /// not among the failures.
     #[cfg(feature = "experimental-send-custom-to-device")]
     pub async fn encrypt_and_send_raw_to_device(
         &self,
@@ -2576,9 +2652,50 @@ impl Encryption {
         let olm = self.client.olm_machine().await;
         let olm = olm.as_ref().expect("Olm machine wasn't started");
 
+        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
+
+        let mut changed: BTreeMap<OwnedUserId, bool> = Default::default();
+        let mut without = Vec::new();
+        let mut devices = Vec::new();
+        for device in recipient_devices {
+            let user_id = device.user_id();
+            let held_back = match changed.get(user_id) {
+                Some(held_back) => *held_back,
+                None => {
+                    // (Where their keys are being asked for, as when their identity is just
+                    // another: with the answer, for a few seconds.)
+                    let held_back = olm
+                        .get_identity(user_id, Some(Duration::from_secs(5)))
+                        .await?
+                        .is_some_and(|identity| has_changed_since_verified(&identity));
+                    changed.insert(user_id.to_owned(), held_back);
+                    held_back
+                }
+            };
+            if held_back {
+                without.push((user_id.to_owned(), device.device_id().to_owned()));
+            } else {
+                devices.push(device.deref().clone());
+            }
+        }
+        if !without.is_empty() {
+            let told = self.client.inner.e2ee.held_back_to_devices.send(HeldBackToDevices {
+                devices: without,
+                event_type: event_type.to_owned(),
+                content: content.clone(),
+                share_strategy: share_strategy.clone(),
+            });
+            if let Err(nobody_listens) = told {
+                failures.extend(nobody_listens.0.devices);
+            }
+        }
+        if devices.is_empty() {
+            return Ok(failures);
+        }
+
         let (requests, withhelds) = olm
             .encrypt_content_for_devices(
-                recipient_devices.into_iter().map(|d| d.deref().clone()).collect(),
+                devices,
                 event_type,
                 &content
                     .deserialize_as::<serde_json::Value>()
@@ -2586,8 +2703,6 @@ impl Encryption {
                 share_strategy,
             )
             .await?;
-
-        let mut failures: Vec<(OwnedUserId, OwnedDeviceId)> = Default::default();
 
         // Push the withhelds in the failures
         withhelds.iter().for_each(|(d, _)| {
@@ -2628,6 +2743,36 @@ impl Encryption {
 
         Ok(failures)
     }
+}
+
+/// (smaltino) What was to go to devices of somebody whom the user had verified and who has another
+/// identity since, as it was to go. (Not for a log: it may hold a key.)
+#[cfg(feature = "experimental-send-custom-to-device")]
+#[derive(Clone)]
+#[allow(missing_debug_implementations)]
+pub struct HeldBackToDevices {
+    /// The devices it did not go to.
+    pub devices: Vec<(OwnedUserId, OwnedDeviceId)>,
+    /// The type it was to go by.
+    pub event_type: String,
+    /// What it says.
+    pub content: Raw<AnyToDeviceEventContent>,
+    /// The strategy it was to go with.
+    pub share_strategy: CollectStrategy,
+}
+
+/// (smaltino) Whether this is the identity of somebody else whom the user had verified, and who
+/// has another one since: neither verified again, nor taken for it by the user, who withdraws
+/// the verification for that. Not where theirs is the identity that was verified, and it is the
+/// user who has another one, which never vouched for them.
+pub(crate) fn has_changed_since_verified(
+    identity: &matrix_sdk_base::crypto::UserIdentity,
+) -> bool {
+    identity.has_verification_violation()
+        && matches!(
+            identity,
+            matrix_sdk_base::crypto::UserIdentity::Other(other) if other.identity_needs_user_approval()
+        )
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

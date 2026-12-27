@@ -66,6 +66,8 @@ struct PersonPage: View {
     @State private var calling: PersonCallAsked?
     /// Whether they were asked to verify from here, and the comparing is followed.
     @State private var verifying = false
+    /// Whose identity changed in the room: said of them where the user had verified them.
+    @State private var changes = IdentityChanges()
 
     private var client: Client { session.client }
     private var room: RoomSummary? { session.rooms.first { $0.id == roomId } }
@@ -106,8 +108,14 @@ struct PersonPage: View {
                         if let line = presenceLine(presence) {
                             Text(line).font(.bodyMedium).accessibilityIdentifier("person-presence")
                         }
-                        if let marks = marks(member) {
+                        if let marks = marks(member, trust: false) {
                             Text(marks).font(.labelMedium).accessibilityIdentifier("person-marks")
+                        }
+                        // In the mark that the info of a conversation of two has for it.
+                        if member.verified == true {
+                            RoomMark(words: t("Verified"), symbol: "checkmark.shield.fill", id: "person-verified")
+                        } else if let lost = changes.lost(userId) {
+                            LostMark(change: lost, id: "person-lost")
                         }
                         if absent {
                             Text(notHere(banned: banned))
@@ -163,7 +171,7 @@ struct PersonPage: View {
                 }
                 // Someone whose keys are known and who has not been verified yet.
                 if member.verified == false && !member.isOwn && !invited {
-                    row(t("Verify"), "checkmark.shield") {
+                    row(changes.lost(userId) != nil ? t("Verify again") : t("Verify"), "checkmark.shield") {
                         attempt {
                             try await client.requestVerificationOfPerson(userId: userId)
                             verifying = true
@@ -229,7 +237,10 @@ struct PersonPage: View {
         .surfaces()
         .navigationTitle(t("About {name}", ["name": name]))
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(PersonSharing(userId: userId))
         .modifier(CallsPerson(session: session, person: userId, name: name, asked: $calling, problem: $problem, done: done))
+        .onAppear { changes.open(session, roomId: roomId) }
+        .onDisappear { changes.close() }
         .task(id: member.membership) {
             standing = try? await client.standing(roomId: roomId, userId: userId)
             ignored = standing?.ignored
@@ -401,5 +412,51 @@ extension EnvironmentValues {
     var showPerson: (String) -> Void {
         get { self[ShowPersonKey.self] }
         set { self[ShowPersonKey.self] = newValue }
+    }
+}
+
+/// Sharing someone, in the bar over who they are: the link to them copied, or handed to what the
+/// device offers for it, as a room's is from its info (RoomInfo.swift). Their Matrix ID and
+/// nothing else, not the room nor the words they were opened from. Not while parental control
+/// holds. As on Android (`PersonLinkRow`) and the web (personShare.tsx).
+struct PersonSharing: ViewModifier {
+    /// Whose; nil where nobody is known by the address.
+    let userId: String?
+    @State private var copied: UUID?
+
+    /// (The ID is one part of the link, with a slash or a percent sign in it escaped.)
+    private var link: URL? {
+        let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~@:")
+        guard !ParentalControl.shared.locked, let userId, userId.hasPrefix("@"),
+              let escaped = userId.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
+        return URL(string: "https://matrix.to/#/" + escaped)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if let link {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 0) {
+                            Button {
+                                UIPasteboard.general.string = link.absoluteString
+                                copied = UUID()
+                            } label: { Image(systemName: "link") }
+                                .accessibilityLabel(t("Copy link"))
+                                .accessibilityIdentifier("person-copy-link")
+                            ShareLink(item: link) { Image(systemName: "square.and.arrow.up") }
+                                .accessibilityLabel(t("Share"))
+                                .accessibilityIdentifier("person-share")
+                        }
+                        .buttonStyle(RoomBarButtonStyle())
+                    }
+                }
+            }
+            .toast(copied == nil ? nil : t("Link copied."), id: "person-link-copied")
+            .task(id: copied) {
+                guard copied != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { copied = nil }
+            }
     }
 }

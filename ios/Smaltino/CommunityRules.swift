@@ -96,8 +96,8 @@ private struct CommunityRules: View {
 }
 
 /// The way out of what is asked before the conversations show (the rules, and whether this device
-/// is the user's: DeviceCheckView.swift): signing out, asked first where that would cost
-/// encrypted messages, in the words the account's own "Sign out" uses.
+/// is the user's: DeviceCheckView.swift): signing out, asked first in the words the account's own
+/// "Sign out" uses.
 struct SignOutInstead: View {
     @Environment(Account.self) private var account
     let session: Session
@@ -109,19 +109,14 @@ struct SignOutInstead: View {
         Button(t("Sign out")) {
             busy = true
             Task {
-                let risk = await session.client.signOutRisk()
-                if risk == .nothingEncrypted {
-                    await account.signOut(session)
-                } else {
-                    question = risk
-                    busy = false
-                }
+                question = await session.client.signOutRisk()
+                busy = false
             }
         }
         .frame(maxWidth: .infinity)
         .disabled(busy)
         .accessibilityIdentifier(id)
-        .alert(title, isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } })) {
+        .alert(signOutTitle(question), isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } })) {
             Button(question == .lastDevice ? t("Sign out anyway") : t("Sign out"), role: question == .lastDevice ? .destructive : nil) {
                 question = nil
                 busy = true
@@ -130,23 +125,7 @@ struct SignOutInstead: View {
             .accessibilityIdentifier(id + "-confirm")
             Button(t("Cancel"), role: .cancel) {}
         } message: {
-            Text(message)
-        }
-    }
-
-    private var title: String {
-        switch question {
-        case .lastDevice: t("Sign out without recovery?")
-        case .otherDevices: t("Sign out?")
-        default: t("Do you have your recovery key?")
-        }
-    }
-
-    private var message: String {
-        switch question {
-        case .lastDevice: t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
-        case .otherDevices: t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
-        default: t("You need it to read your encrypted messages when you sign in again.")
+            Text(signOutMessage(question, session))
         }
     }
 }

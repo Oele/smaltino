@@ -59,12 +59,19 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 
 /// As `js_error`, with the error's `name` telling apart what the page says in its own place:
 /// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
-/// call whose SFU this device may not use, `MemberNotSecure` (said beside the call).
+/// call whose SFU this device may not use, `MemberNotSecure` (said beside the call); of a pack
+/// that is to be saved, `PackTooLarge` (trying again does not help); of a picture that cannot
+/// go into a pack, or with a message, `PictureRefused` (the others chosen with it can); of a
+/// call that was not begun for somebody's changed identity, `CallNotBegun` (its message the
+/// whole sentence to show).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
         smaltino_core::Error::RoomAddressInvalid(_) => Some("AddressInvalid"),
         smaltino_core::Error::MemberCallNotSecure(_) => Some("MemberNotSecure"),
+        smaltino_core::Error::PackTooLarge => Some("PackTooLarge"),
+        smaltino_core::Error::PictureRefused(..) => Some("PictureRefused"),
+        smaltino_core::Error::CallNotBegun(_) => Some("CallNotBegun"),
         _ => None,
     };
     let error = JsValue::from(js_error(e));
@@ -76,10 +83,10 @@ fn named_js_error(e: smaltino_core::Error) -> JsValue {
 }
 
 /// As `js_error`, for one of the account's own actions (its password, deleting it, signing its
-/// devices out, its email addresses, its recovery) and for joining a room, with a server not
-/// reached and a refusal told apart (`smaltino_core::Failure`) by the error's `name`, for the
-/// page to say them in plain words of its own (as `ClientError::NoConnection` and `Refused` in
-/// the app's bindings): `NoConnection`, its message what the core said, for the console, never
+/// devices out, its email addresses, its recovery), for joining a room and for changing a poll,
+/// with a server not reached and a refusal told apart (`smaltino_core::Failure`) by the error's
+/// `name`, for the page to say them in plain words of its own (as `ClientError::NoConnection`
+/// and `Refused` in the app's bindings): `NoConnection`, its message what the core said, for the console, never
 /// for the page, as it names the request's address; `Refused`, its message what the server said
 /// in its own words, empty where it said nothing.
 // By value, to be handed to `map_err` as it is.
@@ -367,6 +374,24 @@ pub async fn begin_sso_again(
         .await
         .map_err(js_error)?;
     Ok(OAuthSignIn(RefCell::new(Some(begun))))
+}
+
+/// Stops a call that takes long and was given this: see `smaltino_core::Stopper`.
+#[wasm_bindgen]
+pub struct Stopper(smaltino_core::Stopper);
+
+#[wasm_bindgen]
+impl Stopper {
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Stopper {
+        Stopper(smaltino_core::Stopper::default())
+    }
+
+    /// False where it comes too late: the call goes on to its end then.
+    pub fn stop(&self) -> bool {
+        self.0.stop()
+    }
 }
 
 /// A sign-in at the server's own page that has begun.
@@ -982,12 +1007,12 @@ impl Client {
     /// whatever happens in it: our own standing, who is in it, the keys media is encrypted
     /// with, and its end. The media is the page's to see to.
     #[wasm_bindgen(js_name = joinCall)]
-    pub async fn join_call(&self, room_id: String, on_update: Function) -> Result<Call, JsError> {
+    pub async fn join_call(&self, room_id: String, on_update: Function) -> Result<Call, JsValue> {
         let handle = self
             .app
             .join_call(&room_id, callback(on_update))
             .await
-            .map_err(js_error)?;
+            .map_err(named_js_error)?;
         Ok(Call {
             handle: RefCell::new(Some(Rc::new(handle))),
         })
@@ -1015,12 +1040,12 @@ impl Client {
         user_id: String,
         video: bool,
         on_update: Function,
-    ) -> Result<Call, JsError> {
+    ) -> Result<Call, JsValue> {
         let handle = self
             .app
             .join_person_call(&room_id, &user_id, video, callback(on_update))
             .await
-            .map_err(js_error)?;
+            .map_err(named_js_error)?;
         Ok(Call {
             handle: RefCell::new(Some(Rc::new(handle))),
         })
@@ -1186,10 +1211,32 @@ impl Client {
     }
 
     /// The first link in `text` that a preview could be of, as a preview names it (see
-    /// `smaltino_core::first_link`): what a box being written in keys its preview by.
+    /// `smaltino_core::first_link_written`: none that will be hidden): what a box being written in
+    /// keys its preview by.
     #[wasm_bindgen(js_name = firstLink)]
     pub fn first_link(&self, text: &str) -> Option<String> {
-        smaltino_core::first_link(text)
+        smaltino_core::first_link_written(text)
+    }
+
+    /// A `MarkedText`: the words of the box with what is selected hidden, or hidden no more (the
+    /// formatting bar's "Spoiler"): see `smaltino_core::hide_selected`.
+    #[wasm_bindgen(js_name = hideSelected)]
+    pub fn hide_selected(&self, text: &str, start: u32, end: u32) -> Result<JsValue, JsError> {
+        to_js(&smaltino_core::hide_selected(text, start, end))
+    }
+
+    /// A `PictureForMessage`: what goes of a picture in a message, or as someone's or a room's
+    /// own (see `smaltino_core::picture_for_message`). One that cannot go fails as
+    /// `PictureRefused`, in words that name it by its `name`, where it has one.
+    #[wasm_bindgen(js_name = pictureForMessage)]
+    pub fn picture_for_message(
+        &self,
+        file: &[u8],
+        name: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let picture = smaltino_core::picture_for_message(file, name).map_err(named_js_error)?;
+        // (Not through what makes JSON of a value: its bytes stay bytes.)
+        serde_wasm_bindgen::to_value(&picture).map_err(|e| shape_error(e).into())
     }
 
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a
@@ -1320,6 +1367,13 @@ impl Client {
     #[wasm_bindgen(js_name = leaveRoom)]
     pub async fn leave_room(&self, room_id: String) -> Result<(), JsError> {
         self.app.leave_room(&room_id).await.map_err(js_error)
+    }
+
+    /// Folds the invitations in the list away, or opens them again: `RoomList` says so, and has
+    /// them open again once a new one comes.
+    #[wasm_bindgen(js_name = foldInvitations)]
+    pub async fn fold_invitations(&self, folded: bool) -> Result<(), JsError> {
+        self.app.fold_invitations(folded).await.map_err(js_error)
     }
 
     /// Resolves to a `matrix.to` link to a room, to give to others.
@@ -1787,6 +1841,20 @@ impl Client {
         to_js(&self.app.ignored_people().await.map_err(js_error)?)
     }
 
+    /// `on_update` receives a `RoomSettings` now and whenever the room says something else of
+    /// them.
+    #[wasm_bindgen(js_name = subscribeRoomSettings)]
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: &str,
+        on_update: Function,
+    ) -> Result<Subscription, JsError> {
+        self.app
+            .subscribe_room_settings(room_id, callback(on_update))
+            .map(Subscription::new)
+            .map_err(js_error)
+    }
+
     /// Resolves to a `RoomSettings`: how a room is run, and what the user may change.
     #[wasm_bindgen(js_name = roomSettings)]
     pub async fn room_settings(&self, room_id: String) -> Result<JsValue, JsError> {
@@ -1865,6 +1933,13 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Puts what it takes to do each thing in a room back to what it usually takes. Who has
+    /// which role stays.
+    #[wasm_bindgen(js_name = resetLevels)]
+    pub async fn reset_levels(&self, room_id: String) -> Result<(), JsError> {
+        self.app.reset_levels(&room_id).await.map_err(js_error)
+    }
+
     /// Gives someone in a room a role: a `Role`.
     #[wasm_bindgen(js_name = setRole)]
     pub async fn set_role(
@@ -1919,6 +1994,7 @@ impl Client {
                 &device_name,
                 &language,
                 account.as_deref(),
+                false,
             )
             .await
             .map_err(js_error)
@@ -2076,11 +2152,11 @@ impl Client {
         &self,
         room_id: Option<String>,
         key: String,
-    ) -> Result<Vec<u8>, JsError> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.app
             .export_emoji_zip(room_id.as_deref(), &key)
             .await
-            .map_err(js_error)
+            .map_err(named_js_error)
     }
 
     #[wasm_bindgen(js_name = importEmojiZip)]
@@ -2182,58 +2258,132 @@ impl Client {
         self.app.add_packs(&room_id, &keys).await.map_err(js_error)
     }
 
-    /// Uploads a picture into a pack of a room; resolves to the name it got there.
-    #[allow(clippy::too_many_arguments)]
+    /// The name of the server that would be asked for its emoji, by what was typed so far
+    /// (`undefined` where that is no server's): asks nothing.
+    #[wasm_bindgen(js_name = emojiServer)]
+    pub fn emoji_server(&self, typed: &str) -> Option<String> {
+        self.app.emoji_server(typed)
+    }
+
+    /// Resolves to `ServerEmojiList`: the emoji of a Mastodon server, asked of it.
+    #[wasm_bindgen(js_name = serverEmoji)]
+    pub async fn server_emoji(&self, server: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.server_emoji(&server).await.map_err(js_error)?)
+    }
+
+    /// The picture of one of them.
+    #[wasm_bindgen(js_name = serverEmojiPicture)]
+    pub async fn server_emoji_picture(&self, url: String) -> Result<Vec<u8>, JsError> {
+        self.app.server_emoji_picture(&url).await.map_err(js_error)
+    }
+
+    /// Takes some of them (`ServerEmoji[]`) along, into a new pack of a room or into one's
+    /// own (`undefined`); resolves to `Brought`. `on_progress` is called with a `Bringing` as
+    /// it goes; stopped before all pictures are there, it writes nothing, and `stopper.stop()`
+    /// says whether it came in time.
+    #[wasm_bindgen(js_name = bringServerEmoji)]
+    pub async fn bring_server_emoji(
+        &self,
+        room_id: Option<String>,
+        title: String,
+        server: String,
+        emoji: JsValue,
+        stopper: &Stopper,
+        on_progress: Function,
+    ) -> Result<JsValue, JsError> {
+        let emoji = serde_wasm_bindgen::from_value(emoji).map_err(shape_error)?;
+        let room = room_id.as_deref();
+        let tell = callback(on_progress);
+        let brought = self
+            .app
+            .bring_server_emoji(room, &title, &server, emoji, tell, &stopper.0)
+            .await;
+        to_js(&brought.map_err(js_error)?)
+    }
+
+    /// Resolves to `SignalPack`: the sticker pack behind a link of Signal's, asked of it.
+    #[wasm_bindgen(js_name = signalPack)]
+    pub async fn signal_pack(&self, link: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.signal_pack(&link).await.map_err(js_error)?)
+    }
+
+    /// The picture of one of its stickers.
+    #[wasm_bindgen(js_name = signalSticker)]
+    pub async fn signal_sticker(&self, link: String, id: u32) -> Result<Vec<u8>, JsError> {
+        self.app.signal_sticker(&link, id).await.map_err(js_error)
+    }
+
+    /// Makes a pack of it, a new one of a room or in one's own (`undefined`); resolves to
+    /// `Brought`. `on_progress` and `stopper`: as for `bringServerEmoji`.
+    #[wasm_bindgen(js_name = bringSignalPack)]
+    pub async fn bring_signal_pack(
+        &self,
+        room_id: Option<String>,
+        title: String,
+        link: String,
+        stopper: &Stopper,
+        on_progress: Function,
+    ) -> Result<JsValue, JsError> {
+        let room = room_id.as_deref();
+        let tell = callback(on_progress);
+        let brought = self
+            .app
+            .bring_signal_pack(room, &title, &link, tell, &stopper.0)
+            .await;
+        to_js(&brought.map_err(js_error)?)
+    }
+
+    /// Uploads a picture into a pack of a room; resolves to the name it got there. A large one
+    /// is made smaller first; one that cannot go into a pack is refused (`PictureRefused`), in
+    /// words that name it as its `file` is called, where the user knows one.
     #[wasm_bindgen(js_name = addToPack)]
     pub async fn add_to_pack(
         &self,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
         usage: JsValue,
-    ) -> Result<String, JsError> {
+        file: Option<String>,
+    ) -> Result<String, JsValue> {
         let usage = serde_wasm_bindgen::from_value(usage).map_err(shape_error)?;
         self.app
-            .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
+            .add_to_pack(&room_id, &key, &name, bytes, usage)
             .await
-            .map_err(js_error)
+            .map_err(|e| named_js_error(e.of_file(file)))
     }
 
-    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
-    /// taken gets a number. Resolves to the name it got.
-    #[allow(clippy::too_many_arguments)]
+    /// As `add_to_pack`, beside the pictures that are there: a name that is taken gets a
+    /// number. Resolves to the name it got.
     #[wasm_bindgen(js_name = fillPack)]
     pub async fn fill_pack(
         &self,
         room_id: String,
         key: String,
         name: String,
-        mime: String,
         bytes: Vec<u8>,
-        width: Option<u32>,
-        height: Option<u32>,
-    ) -> Result<String, JsError> {
+        file: Option<String>,
+    ) -> Result<String, JsValue> {
         self.app
-            .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
+            .fill_pack(&room_id, &key, &name, bytes)
             .await
-            .map_err(js_error)
+            .map_err(|e| named_js_error(e.of_file(file)))
     }
 
-    /// Uploads a picture, for a pack: resolves to its `mxc://` address.
+    /// Uploads a picture, for a pack, called `name`: resolves to what the pack is to hold of it
+    /// (a `PackImage`), for `put_in_own_pack`. Made smaller or refused as by `add_to_pack`.
     #[wasm_bindgen(js_name = uploadForPack)]
-    pub async fn upload_for_pack(&self, mime: String, bytes: Vec<u8>) -> Result<String, JsError> {
-        self.app
-            .upload_for_pack(&mime, bytes)
-            .await
-            .map_err(js_error)
+    pub async fn upload_for_pack(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+        file: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let image = self.app.upload_for_pack(&name, bytes).await;
+        Ok(to_js(&image.map_err(|e| named_js_error(e.of_file(file)))?)?)
     }
 
-    /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack, kept
-    /// with the account.
+    /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack.
     #[wasm_bindgen(js_name = putInOwnPack)]
     pub async fn put_in_own_pack(
         &self,
@@ -2394,6 +2544,20 @@ impl Client {
     /// What the user hears of across the account: a `Hearing`.
     pub async fn hearing(&self) -> Result<JsValue, JsError> {
         to_js(&self.app.hearing().await.map_err(js_error)?)
+    }
+
+    /// `on_change` is told, with a number, whenever a room's pinned messages are to be asked
+    /// for anew: another is pinned, or one of them was deleted or corrected, however far back.
+    #[wasm_bindgen(js_name = subscribePinChanges)]
+    pub fn subscribe_pin_changes(
+        &self,
+        room_id: &str,
+        on_change: Function,
+    ) -> Result<Subscription, JsError> {
+        self.app
+            .subscribe_pin_changes(room_id, callback(on_change))
+            .map(Subscription::new)
+            .map_err(js_error)
     }
 
     /// Refresh pinned previews now and after changes to the ignore list.
@@ -2829,7 +2993,8 @@ impl Timeline {
 
     /// Forwards messages, in the order given, to each of several rooms, side by side;
     /// resolves to a `SentTo` for each room, in the order of `room_ids`, and `on_sent` is
-    /// called with each as it comes (`TimelineHandle::forward_to_rooms`).
+    /// called with each as it comes, and with null once every room has them in its queue: a
+    /// page closed before that would lose them (`TimelineHandle::forward_to_rooms_telling`).
     #[wasm_bindgen(js_name = forwardToRooms)]
     pub async fn forward_to_rooms(
         &self,
@@ -2837,10 +3002,11 @@ impl Timeline {
         room_ids: Vec<String>,
         on_sent: Function,
     ) -> Result<JsValue, JsError> {
+        let queued = callback::<()>(on_sent.clone());
         to_js(
             &self
                 .handle()?
-                .forward_to_rooms(&ids, &room_ids, callback(on_sent))
+                .forward_to_rooms_telling(&ids, &room_ids, callback(on_sent), queued)
                 .await,
         )
     }
@@ -2851,6 +3017,13 @@ impl Timeline {
             .report(&id, reason.as_deref())
             .await
             .map_err(js_error)
+    }
+
+    /// Whether the reader has the end of the conversation before them, the page in front:
+    /// nothing that comes in then is marked as new.
+    pub fn watching(&self, watching: bool) -> Result<(), JsError> {
+        self.handle()?.watching(watching);
+        Ok(())
     }
 
     /// Notes that the conversation was read up to this event and is being left.
@@ -2919,6 +3092,24 @@ impl Timeline {
             .send_poll_to(&question, &answers, several, hidden, reply_to.as_deref())
             .await
             .map_err(js_error)
+    }
+
+    /// Changes the user's own poll before anyone votes or the poll ends. The server is asked
+    /// whether anybody has: one that is not reached, or refuses, is told apart
+    /// (`account_js_error`), and nothing is changed.
+    #[wasm_bindgen(js_name = editPoll)]
+    pub async fn edit_poll(
+        &self,
+        id: String,
+        question: String,
+        answers: Vec<String>,
+        several: bool,
+        hidden: bool,
+    ) -> Result<(), JsValue> {
+        self.handle()?
+            .edit_poll(&id, &question, &answers, several, hidden)
+            .await
+            .map_err(account_js_error)
     }
 
     /// Sends a place: where the user is (`where_i_am`), or a pin placed on the map; in

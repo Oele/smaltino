@@ -34,7 +34,8 @@ import org.junit.runner.RunWith
  * the words the core gives for it: neither the Markdown it was typed in, nor what a spoiler
  * hides. Over the box as it is answered, as the mark that chooses it, and as what a picture is
  * called: while it waits, in the conversation, by itself, and as the viewer moves on to it.
- * Copying and correcting take the text it was sent with. As the web's and iOS's tests have it.
+ * Copying and correcting take what makes the same message again. As the web's and iOS's tests
+ * have it.
  */
 @RunWith(AndroidJUnit4::class)
 class PlainWordsTest : AppTest() {
@@ -79,7 +80,7 @@ class PlainWordsTest : AppTest() {
         }
         val bytes = picture()
         fun sayPicture(filename: String, caption: String, html: String?) {
-            val url = runBlocking { jop.uploadForPack("image/png", bytes) }
+            val url = runBlocking { jop.uploadForPack("picture", bytes).url }
             val info = JSONObject().put("mimetype", "image/png").put("size", bytes.size).put("w", 64).put("h", 48)
             say(content("m.image", caption, html).put("filename", filename).put("url", url).put("info", info))
         }
@@ -102,7 +103,7 @@ class PlainWordsTest : AppTest() {
             if (found != expected) wrong += "$where: $found, not $expected"
         }
         val messages = app.onNodeWithTag("messages")
-        val hidden = t("New message")
+        val hidden = t("Message with a spoiler")
         // (With why it is hidden, where its writer says so.)
         val coloured = "$hidden (colour)"
 
@@ -172,7 +173,9 @@ class PlainWordsTest : AppTest() {
         back()
         waitFor("the box again", hasTestTag("composer"))
 
-        // One's own is copied and corrected as it was typed.
+        // One's own is copied and corrected with the marks that say what is hidden, also where
+        // the app that sent it had it in the plain text as any other words.
+        val marked = "mine: ||**the lid** cracked||"
         val own = hasText("mine:", substring = true) and anyMessage
         app.onNode(own).performTouchInput { longClick() }
         waitFor("the way to copy it", hasText(t("Copy text")))
@@ -182,13 +185,13 @@ class PlainWordsTest : AppTest() {
         instrumentation.runOnMainSync {
             copied = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)?.primaryClip?.getItemAt(0)?.text?.toString()
         }
-        named("copied", listOf(typed), listOfNotNull(copied))
+        named("copied", listOf(marked), listOfNotNull(copied))
         app.onNode(own).performTouchInput { longClick() }
         waitFor("the way to correct it", hasText(t("Edit")))
         app.onNodeWithText(t("Edit")).performClick()
         waitFor("the card of what is corrected", hasContentDescription(t("Editing your message")))
         val box = app.onNodeWithTag("composer").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text
-        named("corrected", listOf(typed), listOfNotNull(box))
+        named("corrected", listOf(marked), listOfNotNull(box))
 
         assertEquals("what stood where the core's words should", emptyList<String>(), wrong)
     }

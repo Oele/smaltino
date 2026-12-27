@@ -8,6 +8,7 @@ import { ConfirmDialog, Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { ErrorText, errorWords } from "./ErrorText";
 import { t } from "./i18n";
+import { pictureId } from "./hue";
 import { IconButton } from "./Icon";
 import { ALL_CONVERSATIONS, useScopedRooms } from "./known-rooms";
 import { ListRow } from "./ListRow";
@@ -44,6 +45,8 @@ interface ChosenList {
   /** This choice, whatever the list is called and holds meanwhile. */
   key: number | undefined;
   choose: (name: string | undefined) => void;
+  /** Before it is renamed: the core can tell of the new name before the renaming is said to be done (`renamed`). */
+  renaming: (from: string, to: string) => void;
   /** Has a list that was renamed here stay the one that is shown. */
   renamed: (from: string, to: string) => void;
 }
@@ -70,6 +73,7 @@ export function useChosenList(client: Client): ChosenList {
     ids,
     key: list && choice?.key,
     choose: (name) => setChoice(name === undefined ? undefined : { names: [name], key: ++choices.current }),
+    renaming: (from, to) => setChoice((was) => (was?.names[0] === from ? { ...was, names: [from, to.trim().split(/\s+/).join(" ")] } : was)),
     renamed: (from, to) => setChoice((was) => (was?.names[0] === from ? { ...was, names: [to, from] } : was)),
   };
 }
@@ -81,7 +85,7 @@ type Asked = { what: "new" } | { what: "edit" | "delete"; list: OwnList };
  * The chips of the lists and of a new one, to stand among the filters; and what is asked from
  * them, over the page.
  */
-export function useListChips(client: Client, { lists, list: now, choose, renamed }: ChosenList, onSaid: (text: string) => void): {
+export function useListChips(client: Client, { lists, list: now, choose, renaming, renamed }: ChosenList, onSaid: (text: string) => void): {
   chips: ReactNode;
   /** The way to what can be done with the list that is shown. */
   more: ReactNode;
@@ -166,7 +170,7 @@ export function useListChips(client: Client, { lists, list: now, choose, renamed
         <EditList client={client} onClose={() => setAsked(undefined)} onDone={(name) => (setAsked(undefined), choose(name))} />
       )}
       {asked?.what === "edit" && (
-        <EditList client={client} list={asked.list} onRenamed={renamed} onClose={() => setAsked(undefined)} onDone={() => setAsked(undefined)} />
+        <EditList client={client} list={asked.list} onRenaming={renaming} onRenamed={renamed} onClose={() => setAsked(undefined)} onDone={() => setAsked(undefined)} />
       )}
       {asked?.what === "delete" && (
         <ConfirmDialog
@@ -193,10 +197,11 @@ const listable = (room: RoomSummary) => room.membership === "joined" && !room.is
  * is while it is ticked or not. Only what was ticked or not here is changed: what the list
  * holds that has not been shown stays.
  */
-function EditList({ client, list, begun = [], onRenamed, onDone, onClose }: {
+function EditList({ client, list, begun = [], onRenaming, onRenamed, onDone, onClose }: {
   client: Client;
   list?: OwnList;
   begun?: string[];
+  onRenaming?: (from: string, to: string) => void;
   onRenamed?: (from: string, to: string) => void;
   /** Called with its name, as it is kept. */
   onDone: (name: string) => void;
@@ -242,6 +247,7 @@ function EditList({ client, list, begun = [], onRenamed, onDone, onClose }: {
       const was = kept.current;
       if (was === undefined) kept.current = await client.makeOwnList(name);
       else if (name !== was) {
+        onRenaming?.(was, name);
         kept.current = await client.renameOwnList(was, name);
         onRenamed?.(was, kept.current);
       }
@@ -264,7 +270,7 @@ function EditList({ client, list, begun = [], onRenamed, onDone, onClose }: {
           <ListRow
             density="compact"
             headline={nameOf(r)}
-            leading={{ avatar: { client, id: r.id, url: r.avatar_url, name: nameOf(r) } }}
+            leading={{ avatar: { client, id: pictureId(r), url: r.avatar_url, name: nameOf(r) } }}
             trailing={{ check: { checked: ticked(r.id), onChange: (on) => tick(r.id, on), label: nameOf(r) } }}
           />
         </li>

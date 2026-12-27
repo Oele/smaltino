@@ -41,7 +41,7 @@ func offers(_ message: Message) -> Bool {
 /// correct, copy, a link to it, choose it with others, its earlier versions, pin, forward,
 /// a picture's or a video's details, report, delete. Only what the core says is possible
 /// for this message is there. A flat sheet, as Android's and the other sheets of people and
-/// rooms (`ListRow`): the reactions one touch away over a line, then a row of one line for
+/// rooms (`ListRow`): which message it is about, the reactions one touch away over a line, then a row of one line for
 /// each thing to do, with its drawing; reporting and deleting in the error colour.
 struct MessageActions: View {
     let message: Message
@@ -56,7 +56,7 @@ struct MessageActions: View {
     /// What the user may add to the room, by its power levels (`Conversation.posting`):
     /// answering and correcting go with writing, and reacting is offered only where the
     /// user may.
-    var posting = Posting(mayPost: true, mayReact: true)
+    var posting = Posting(mayPost: true, mayReact: true, heldBack: false)
 
     @Environment(\.dismiss) private var dismiss
     /// Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
@@ -81,6 +81,7 @@ struct MessageActions: View {
         case versions([MessageVersion])
         case forwarding
         case reporting
+        case polling
         case details
         case source(EventSource)
     }
@@ -104,6 +105,12 @@ struct MessageActions: View {
     private var more: MessageWork? { message.actionable ? work : nil }
     /// Whether it can be sent on: there is another conversation to send it to.
     private var forwards: Bool { more?.elsewhere.isEmpty == false && forwardable(message) }
+    private var editsPoll: Bool { !suspended && more?.mayEditPoll(message) == true }
+    /// What is said in it, in the box; a poll has a form of its own.
+    private var edits: Bool {
+        if case .poll = message.body { return false }
+        return message.editable && !suspended && posting.mayPost
+    }
     private var versioned: Bool { more != nil && message.edited }
     /// Whether it is pinned, for those who may change that; nil for everyone else.
     private var pinned: Bool? {
@@ -129,11 +136,12 @@ struct MessageActions: View {
     private var fitting: PresentationDetent {
         // (Choosing and forwarding come together; replying in a thread is offered with
         // replying, where there is a thread to reply in.)
-        let count = [message.actionable, message.editable, copiesText, onlyCode != nil, more != nil, forwards, forwards, versioned,
+        let count = [message.actionable, edits || editsPoll, copiesText, onlyCode != nil, more != nil, forwards, forwards, versioned,
                      pinned != nil, detailed, sourced, reports, deletes, message.actionable && work != nil].filter { $0 }.count + links.count
         let row = UIFontMetrics.default.scaledValue(for: RowDensity.oneLine.height)
         // (Under them, room for the sheet's round corners.)
-        return .height(CGFloat(count) * row + (message.actionable ? row + 1 : 0) + Space.xl)
+        return .height(CGFloat(count) * row + (message.actionable ? row + 1 : 0)
+            + UIFontMetrics.default.scaledValue(for: RowDensity.twoLine.height) + Space.xl)
     }
 
     var body: some View {
@@ -169,6 +177,8 @@ struct MessageActions: View {
                     work?.report(message, reason: reason, ignore: ignore)
                     dismiss()
                 }
+            case .polling:
+                if let work { PollSheet(changing: message, work: work) }
             case .details:
                 NavigationStack {
                     MediaDetails(session: work?.session, sender: message.who, sent: message.timestamp, media: message.body)
@@ -205,6 +215,14 @@ struct MessageActions: View {
         let code = onlyCode
         return List {
             Group {
+                // Which message it is about: who sent it, when, and its first words.
+                if let session = home?.session {
+                    ListRow(message.who, supporting: preview(message),
+                            leading: .picture(session, id: message.sender, name: message.who, mxc: message.senderAvatar),
+                            trailing: .meta(readAt(message.timestamp)), preview: true)
+                        .overlay(alignment: .bottom) { VStack(spacing: 0) { Divider() } }
+                        .accessibilityIdentifier("actions-about")
+                }
                 if message.actionable && !suspended && posting.mayReact {
                     HStack(spacing: 0) {
                         // The emoji picked most often, then the usual ones (as on the web and
@@ -249,15 +267,19 @@ struct MessageActions: View {
                         dismiss()
                     }
                 }
-                if message.editable && !suspended && posting.mayPost {
+                if edits {
                     action(t("Edit"), "pencil", "action-edit") {
                         edit()
                         dismiss()
                     }
+                } else if editsPoll {
+                    action(t("Edit poll"), "pencil", "action-edit-poll") { further = .polling }
                 }
                 if copiesText {
                     action(t("Copy text"), "doc.on.doc", "action-copy") {
-                        UIPasteboard.general.string = text
+                        // (What it hides with the marks that say so, not in the clear or not at
+                        // all: `links` is there then. As on the web and Android.)
+                        UIPasteboard.general.string = message.links == nil ? text : message.typed ?? text
                         dismiss()
                     }
                 }
@@ -419,19 +441,21 @@ private struct ReportingMessage: View {
     }
 }
 
-/// What a message answers, at its top: who sent that, over a line or two of it.
+/// What a message answers, at its top: who sent that, over a line or two of it, and its picture
+/// small beside them, where it is one.
 struct Quote: View {
-    let sender: String?
-    let text: String?
+    let session: Session
+    let reply: ReplyPreview
 
     var body: some View {
-        HStack(spacing: Space.s) {
+        HStack(alignment: .top, spacing: Space.s) {
             InChat.onSurfaceVariant.frame(width: 2)
+            if let picture = reply.picture { PictureBeside(session: session, picture: picture) }
             VStack(alignment: .leading, spacing: Space.xxs) {
-                if let sender {
+                if let sender = reply.sender {
                     Text(sender).font(.bodySmall.weight(.semibold))
                 }
-                Text(text.map(oneLine) ?? t("An earlier message"))
+                Text(reply.text.map(oneLine) ?? t("An earlier message"))
                     .font(.bodySmall)
                     .foregroundStyle(InChat.onSurfaceVariant)
                     .saidPreview(2)

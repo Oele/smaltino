@@ -7,6 +7,33 @@ import SwiftUI
 // begins, as a small grey word between two lines. Until 24 November 2026 iOS had bubbles of
 // its own (the time under them, the picture at their foot, one's own in the theme's tint).
 
+private struct AloneWithKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    /// The other one of a conversation of two, encrypted or not, with nobody else in it or invited
+    /// (the core says so): their messages stand without their name and picture, as the user's own
+    /// do (chosen on 26 December 2026; as on Android and the web). Nil in any other room.
+    var aloneWith: String? {
+        get { self[AloneWithKey.self] }
+        set { self[AloneWithKey.self] = newValue }
+    }
+}
+
+/// Who says a message of theirs, for a screen reader: where no name stands over it.
+struct SaidBy: View {
+    let name: String
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityLabel(name)
+            .accessibilityIdentifier("said-by")
+    }
+}
+
 /// The measures of a message in the conversation, in points: Android's, in dp.
 enum MessageMeasure {
     /// The sender's picture beside the first message of a run.
@@ -14,6 +41,14 @@ enum MessageMeasure {
     /// Where the words of every message start: a little inside the right edge of the
     /// sender's picture.
     static let gutter: CGFloat = 29
+    /// The same, or in a conversation of two (`aloneWith`) no more than the ground's own reach: no
+    /// picture stands there, nor is room kept for one, and it starts as far from its edge as the
+    /// user's own from theirs. Beside what a third one wrote there, who has left since, one does
+    /// (`sender`).
+    static func gutter(alone: String?, sender: String? = nil) -> CGFloat {
+        guard let alone, sender == nil || sender == alone else { return gutter }
+        return across + inset.trailing - inset.leading
+    }
     /// How far a message's ground reaches past what it holds: on the left, above and below
     /// (a point more inside), and on the right, where the time is.
     static let across: CGFloat = 12
@@ -173,6 +208,7 @@ struct MessageStamp: View {
             // (The shield is a button of its own: what it means is asked of it.)
             ShieldMark(of: message.id, doubt: onPicture ? .white : InChat.onSurfaceVariant)
             SharedMark(of: message.id, colour: onPicture ? .white : InChat.onSurfaceVariant)
+            PinMark(of: message)
             if message.edited { Text(t("(edited)")) }
             Text(clockTime(message.timestamp))
                 // Read with the message: whether it is still on its way, or why it could not go.
@@ -199,9 +235,9 @@ struct MessageStamp: View {
     /// Room for it after the last line of the words it stands beside: as wide as it is, in
     /// words of no colour, which go to a line of their own where the last one is full. The
     /// time itself is laid over that room (as on the web: styles.css, `.tail`).
-    static func room(for message: Message, shielded: Bool, shared: Bool = false) -> Text {
+    static func room(for message: Message, shielded: Bool, shared: Bool = false, pinned: Bool = false) -> Text {
         let words = (message.edited ? t("(edited)") + " " : "") + clockTime(message.timestamp) + (shielded ? "\u{2003}\u{2003}" : "")
-            + (shared ? "\u{2003}\u{2003}" : "")
+            + (shared ? "\u{2003}\u{2003}" : "") + (pinned ? "\u{2003}\u{2003}" : "")
         // (A space that does not break, then the room: some of the gap between the two.)
         return Text("\u{00A0}\u{2002}" + words).font(.labelSmall.monospacedDigit()).foregroundColor(.clear)
     }
@@ -265,37 +301,58 @@ struct NarrationLine: View {
     let line: String
     @Environment(\.showPerson) private var showPerson
     @Environment(\.joinCall) private var joinCall
+    @Environment(\.callBack) private var callBack
+    @Environment(\.foundHere) private var found
+    @Environment(\.aloneWith) private var aloneWith
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .center, spacing: Space.s) {
+        // (At an accessibility size of text what can be done about a call stands under its word.)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s)) : AnyLayout(HStackLayout(alignment: .center, spacing: Space.s))
+        layout {
             HStack(alignment: .center, spacing: Space.xs) {
                 Avatar(session: session, id: message.sender, name: message.who, mxc: message.senderAvatar, size: 14)
-                Text(line)
-                    .font(.bodySmall)
-                    .foregroundStyle(InChat.onSurfaceVariant)
+                words
+                    .foregroundStyle(found ? Theme.onTertiaryContainer : InChat.onSurfaceVariant)
                     .multilineTextAlignment(.leading)
             }
+            // (Gone to, it is marked as a message is.)
+            .background(found ? Theme.tertiaryContainer : .clear, in: RoundedRectangle(cornerRadius: Radius.xs))
+            .overlay(alignment: .topLeading) { if found { FoundSaid() } }
             .contentShape(Rectangle())
             .onTapGesture { showPerson(about) }
             .accessibilityElement(children: .combine)
             .accessibilityAction(named: t("About this person")) { showPerson(about) }
-            // A call that goes on, by its latest word: the way into it, beside the line.
-            if let joining {
-                Button(t("Join"), action: joining)
+            if let offer {
+                Button(offer.label, action: offer.act)
                     .buttonStyle(.borderless)
                     .font(.labelLarge)
-                    .accessibilityIdentifier("call-item-join")
+                    .accessibilityIdentifier(offer.id)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, MessageMeasure.gutter)
+        .padding(.leading, MessageMeasure.gutter(alone: aloneWith))
         .padding(.vertical, Space.xs)
     }
 
-    /// The way into the call this line is the word of, while it goes on and is offered.
-    private var joining: (() -> Void)? {
-        guard case .call(.ongoing) = message.body else { return nil }
-        return joinCall
+    /// The line; the word of a call with its time after it, as a message has.
+    private var words: Text {
+        let said = Text(line).font(.bodySmall)
+        guard case .call = message.body else { return said }
+        return said + Text(verbatim: "\u{2002}" + clockTime(message.timestamp)).font(.labelSmall.monospacedDigit())
+    }
+
+    /// What can be done about the call this line is the word of, where it is offered: the way
+    /// into it while it goes on, and to call back where nobody answered.
+    private var offer: (label: String, id: String, act: () -> Void)? {
+        guard case let .call(standing) = message.body else { return nil }
+        return switch standing {
+        case .ongoing: joinCall.map { (t("Join"), "call-item-join", $0) }
+        case .missed: callBack.map { (t("Call back"), "call-item-back", $0) }
+        case .unanswered: callBack.map { (t("Call again"), "call-item-back", $0) }
+        case .started, .ended: nil
+        }
     }
 
     /// Whom the line is about: who joined or left, which need not be who did it.
@@ -311,12 +368,23 @@ private struct JoinCallKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+private struct CallBackKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
 extension EnvironmentValues {
     /// The way into the room's call from the word of one that goes on (`NarrationLine`), as
     /// the bar over the conversation has it: a conversation sets it where it is offered.
     var joinCall: (() -> Void)? {
         get { self[JoinCallKey.self] }
         set { self[JoinCallKey.self] = newValue }
+    }
+
+    /// The first of the calls the room offers (in a conversation of two by voice), to call back
+    /// from the word of one nobody answered (`NarrationLine`): none while one goes on.
+    var callBack: (() -> Void)? {
+        get { self[CallBackKey.self] }
+        set { self[CallBackKey.self] = newValue }
     }
 }
 

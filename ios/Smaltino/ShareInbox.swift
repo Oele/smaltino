@@ -232,10 +232,10 @@ struct TakesShared: ViewModifier {
             guard let file = shared.file else { return shared.done() }
             preparing += 1
             Task {
-                if let read = await readPicked(file) {
-                    picked.append(read)
-                } else {
-                    tell(t("What was shared could not be read."))
+                do {
+                    picked.append(try await readPicked(file))
+                } catch {
+                    tell(notRead(error, t("What was shared could not be read.")))
                 }
                 shared.done()
                 preparing -= 1

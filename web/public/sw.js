@@ -71,6 +71,8 @@ const ENGLISH = {
   missedCalls: "{n} missed calls",
   nameIn: "{name} in {room}",
   incoming: "Incoming call",
+  incomingVoice: "Incoming voice call",
+  incomingVideo: "Incoming video call",
   lines: {
     "Voice message": "Voice message",
     "Message deleted": "Message deleted",
@@ -81,6 +83,7 @@ const ENGLISH = {
     Sticker: "Sticker",
     Poll: "Poll",
     "New message": "New message",
+    "Message with a spoiler": "Message with a spoiler",
     "[Live location]": "[Live location]",
   },
   kinds: { image: "picture", video: "video", audio: "sound", file: "file" },
@@ -179,7 +182,9 @@ function oneLine(text, say) {
   const media = /^\[(image|video|audio|file)\] /.exec(text);
   if (media) return `[${say.kinds[media[1]] ?? media[1]}] ${text.slice(media[0].length)}`;
   if (text.startsWith("Poll: ")) return filled(say.poll, { question: text.slice(6) });
-  if (text.startsWith("New message (")) return `${say.message}${text.slice(11)}`;
+  // A message with something hidden in it, and why, in its writer's words. (The words kept by an
+  // older page have no line for it.)
+  if (text.startsWith("Message with a spoiler (")) return `${say.lines["Message with a spoiler"] ?? "Message with a spoiler"}${text.slice(22)}`;
   if (text === "[Location]") return `[${say.location}]`;
   if (text.startsWith("[Location] ")) return `[${say.location}] ${text.slice(11)}`;
   return text;
@@ -203,9 +208,10 @@ function announced(announcement, say, showing) {
 
 /**
  * The title and the words below it of a call that the core found: who is calling, and where
- * if that is not said by who (Ringing.tsx, `saying`); or, rung for and over by now, that it
- * was missed (notify.ts, `announceMissed`), said by `showMissed`. Where `showing` is to say
- * nothing of who, that someone is calling, or that a call was missed.
+ * if that is not said by who, and whether by voice or by video, if the caller's app says
+ * (Ringing.tsx); or, rung for and over by now, that it was missed (notify.ts, `announceMissed`),
+ * said by `showMissed`. Where `showing` is to say nothing of who, that someone is calling, or
+ * that a call was missed.
  */
 function rung(ring, say, showing) {
   const name = ring.caller.display_name ?? localpart(ring.caller.user_id);
@@ -217,7 +223,10 @@ function rung(ring, say, showing) {
     return { title: say.missed, body, missed: true };
   }
   if (showing === "nothing") return { title: say.incoming, body: "" };
-  if (ring.rings) return { title: elsewhere ? filled(say.callingIn, { name, room }) : filled(say.calling, { name }), body: "" };
+  if (ring.rings) {
+    const body = ring.video == null ? say.incoming : ring.video ? say.incomingVideo : say.incomingVoice;
+    return { title: elsewhere ? filled(say.callingIn, { name, room }) : filled(say.calling, { name }), body };
+  }
   return { title: elsewhere ? filled(say.startedIn, { name, room }) : filled(say.started, { name }), body: "" };
 }
 

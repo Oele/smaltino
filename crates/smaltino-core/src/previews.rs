@@ -15,7 +15,10 @@ use std::{collections::HashMap, time::Duration};
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
-        api::client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+        api::{
+            client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+            error::ErrorKind,
+        },
         html::{Html, NodeRef},
         time::Instant,
     },
@@ -120,7 +123,8 @@ fn link_in(word: &str) -> Option<(&str, String)> {
         .find("https://")
         .or_else(|| word.find("http://"))
         .or_else(|| www_at(word))?;
-    let mut link = &word[start..];
+    // (No address has a `<` in it: there the mark that ends an underlining begins.)
+    let mut link = word[start..].split('<').next().unwrap_or_default();
     // A Markdown link, `[words](address)`, ends at its bracket; so does `<address>`.
     if start > 0 {
         let closing = match word.as_bytes()[start - 1] {
@@ -410,7 +414,11 @@ impl App {
                 .and_then(|data| serde_json::from_str::<Value>(data.get()).ok())
                 .and_then(|preview| read(&url, &preview)),
             // The server's "no" (it could not fetch the page, or does not make previews)
-            // is an answer; a request that never got one is tried again next time.
+            // is an answer; a request that never got one is tried again next time. So is one
+            // refused as too many at once, which says nothing of the page.
+            Err(e) if matches!(e.client_api_error_kind(), Some(ErrorKind::LimitExceeded(_))) => {
+                return Ok(None);
+            }
             Err(e) if e.as_client_api_error().is_some() => None,
             Err(_) => return Ok(None),
         };
@@ -636,6 +644,11 @@ mod tests {
             Some("https://example.org".into())
         );
         assert_eq!(link("http://localhost/x"), None);
+        // Underlined, as it is typed: the mark is no part of it.
+        assert_eq!(
+            link("<u>https://example.org/kiln</u>"),
+            Some("https://example.org/kiln".into())
+        );
         assert_eq!(
             link("https://user@example.org/x"),
             Some("https://user@example.org/x".into())

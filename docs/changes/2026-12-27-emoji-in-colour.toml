@@ -1,0 +1,4 @@
+en = "An emoji such as ❌ now has its colours where the system's own typeface drew it as a plain sign."
+nl = "Een emoji zoals ❌ heeft nu zijn kleuren, ook waar het lettertype van het systeem er een kaal teken van maakte."
+es = "Un emoji como ❌ tiene ahora sus colores, también donde la letra del sistema lo dibujaba como un signo simple."
+platforms = ["web"]

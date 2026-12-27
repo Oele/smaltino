@@ -286,7 +286,7 @@ final class CallOutOfSightTests: RoomTest {
     /// Sets parental control up with `code`, allows the person `allowed` and nothing else,
     /// switches it on, and is back at the rooms. As ParentalTests.
     private func allowOnly(_ allowed: Someone, code: String) {
-        openSettings()
+        openSettings("parental")
         let setup = element("parental-setup")
         reach(setup, "parental control, in the settings")
         clearOfTheFoot(setup)

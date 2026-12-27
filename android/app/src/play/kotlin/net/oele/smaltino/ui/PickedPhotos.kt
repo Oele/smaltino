@@ -85,19 +85,7 @@ private object Elsewhere : PhotoPart {
         add: (List<Uri>) -> Unit,
         gallery: () -> Unit,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Space.l),
-            horizontalArrangement = Arrangement.spacedBy(Space.xs),
-        ) {
-            camera(Modifier.size(PANEL_TILE))
-            PanelTile(
-                Drawing.Gallery,
-                t("Choose photos and videos"),
-                Modifier.weight(1f).height(PANEL_TILE).testTag("recent-pick"),
-                words = true,
-                onClick = gallery,
-            )
-        }
+        PhotoPromptRow(camera, t("Choose photos and videos"), "recent-pick", gallery)
     }
 }
 

@@ -38,7 +38,7 @@ struct FoundRoom: View {
     /// is not gone to once more.
     @State private var wanted: String?
     /// What holds for the whole of this stay in the room, whichever part of it is open.
-    @State private var stay = RoomStay()
+    @State private var stay: RoomStay
     /// Whether it is known yet where the message the room was opened for was said: in the
     /// room's own conversation, or in a thread (asked first, as on Android).
     @State private var placed: Bool
@@ -50,7 +50,10 @@ struct FoundRoom: View {
 
     /// With `sought`, the room is opened for that message; without, as any room is, and
     /// the reader may ask for a message from there.
-    init(session: Session, roomId: String, sought: String? = nil, close: @escaping () -> Void = {},
+    ///
+    /// Opened over the room's own conversation, it goes on from which pinned message that
+    /// showed (`pinWalk`).
+    init(session: Session, roomId: String, sought: String? = nil, pinWalk: PinWalk? = nil, close: @escaping () -> Void = {},
          pages: ((RoomPage) -> Void)? = nil) {
         self.session = session
         self.roomId = roomId
@@ -58,6 +61,7 @@ struct FoundRoom: View {
         self.pages = pages
         _wanted = State(initialValue: sought)
         _placed = State(initialValue: sought == nil)
+        _stay = State(initialValue: RoomStay(pinWalk: pinWalk ?? PinWalk()))
     }
 
     var body: some View {
@@ -146,6 +150,7 @@ func goTo(_ wanted: String, in conversation: Conversation, around: Bool, inThrea
     // is. (SwiftUI holds a conversation shorter than the screen at the foot with an inset
     // above it, and a scroll to a message there counted that inset twice: the conversation
     // went down out of sight, a thread's three messages below the box: `AllInSight`.)
+    if let change = conversation.items.first(where: { $0.id == found }) { conversation.changes.reveal(change) }
     await pause()
     // Drop the previous reading position once we explicitly jump to a new one. The
     // correction for a prepended page must not move this destination off screen.
@@ -271,7 +276,9 @@ struct NewerMessages: View {
                 // in sight: the list would keep to its end, and run on to the latest. (Not
                 // when the reader is elsewhere by now, gone to the message asked for: that
                 // would take them from it, to the foot again.)
-                if fetching, inSight, let was { scroller.scrollTo(was, anchor: .bottom) }
+                if fetching, inSight, let was {
+                    scroller.scrollTo(conversation.changes.row(of: was, in: conversation.items), anchor: .bottom)
+                }
             }
     }
 }

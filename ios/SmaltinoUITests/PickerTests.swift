@@ -242,10 +242,11 @@ final class PickerTests: RoomTest {
         app.buttons["emoji-add"].tap()
         let added = app.buttons[":glaze_kiln:"]
         XCTAssertTrue(added.waitForExistence(timeout: 60), "the emoji among those offered")
-        try await eventually("kept with the account, as an emoji only") {
-            let kept = await mine.accountData("im.ponies.user_emotes")?["images"] as? [String: Any]
-            let image = kept?["glaze_kiln"] as? [String: Any]
-            return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] as? [String] == ["emoticon"]
+        try await eventually("kept in a room of one's own, as an emoji only") {
+            let kept = await mine.ownPacks()
+            let image = (kept.first?["images"] as? [String: Any])?["glaze_kiln"] as? [String: Any]
+            let usage = (kept.first?["pack"] as? [String: Any])?["usage"] as? [String]
+            return kept.count == 1 && (image?["url"] as? String)?.hasPrefix("mxc://") == true && usage == ["emoticon"]
         }
         added.tap()
         composerHolds(":glaze_kiln:", "its name in the box")
@@ -712,8 +713,8 @@ final class PickerTests: RoomTest {
         }
         XCTAssertTrue(showing("All emojis designed by OpenMoji").waitForExistence(timeout: 10), "whom they are owed to")
         shot("openmoji")
-        try await eventually("kept with the account, all of them") {
-            let kept = await mine.accountData("im.ponies.user_emotes")
+        try await eventually("kept in a room of one's own, all of them") {
+            let kept = await mine.ownPacks().first
             let images = kept?["images"] as? [String: Any] ?? [:]
             let owed = (kept?["pack"] as? [String: Any])?["attribution"] as? String ?? ""
             return images.count >= 30 && images.keys.allSatisfy { $0.hasPrefix("openmoji_") } && owed.contains("OpenMoji")
@@ -1007,8 +1008,9 @@ final class PickerTests: RoomTest {
         XCTAssertEqual(before.count, 1, "nothing goes before the answer")
         asked.buttons["Delete"].tap()
         XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
-        let after = try await held()
-        XCTAssertTrue(after.isEmpty, "gone for everyone")
+        // (The app read the room's state, which has it at once. Synapse's history, read here, comes
+        // after what others are writing at that moment.)
+        try await eventually("gone for everyone") { try await held().isEmpty }
     }
 
     /// A link to a room shows its packs. Adding them joins the room, which is said before it is done.
@@ -1025,6 +1027,10 @@ final class PickerTests: RoomTest {
         reach(element("packs-from-link"), "the way in for a link")
         touch(element("packs-from-link"), until: element("packs-link"), "the page for a link")
         XCTAssertFalse(element("packs-look").isEnabled, "no link yet")
+        // (Its title whole at the head of the page: the bar has no room for it beside "Join and add".)
+        let title = element("page-title")
+        XCTAssertEqual(title.label, "Add packs from a link")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(title.frame), "on the page: \(title.frame)")
         writeAtOnce("https://matrix.to/#/#open-shelf-\(run):\(server)", in: "packs-link")
         element("packs-look").tap()
         let pack = element("linked-pack")
@@ -1258,6 +1264,83 @@ final class PickerTests: RoomTest {
         }
     }
 
+    /// One sticker twice, with a different one between them whose name already ends in a number.
+    func testTakingOutTheLastStickerLeavesTheFirstInPlace() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "rue\(run)"
+        let mine = try await lab.register(me, "rue-secret-1", signedIn: true)
+        let sol = try await lab.register("sol\(run)", "sol-secret-1", signedIn: true)
+        let room = "Letters \(run)"
+        let roomId = try await sol.createRoom(named: room, invite: [mine.userId])
+        let first = try await sol.uploadMedia(pngOf(.systemBlue), mime: "image/png", named: "a.png")
+        let middle = try await sol.uploadMedia(pngOf(.systemOrange), mime: "image/png", named: "b.png")
+        let variant = "a\u{AD} \u{200B}\u{FEFF}(1)"
+        try await sol.setState("im.ponies.room_emotes", [
+            "pack": ["display_name": "Letters"],
+            "images": [
+                "blue": ["url": first, "body": "A"],
+                "orange": ["url": middle, "body": "A (1)"],
+                "variant": ["url": first, "body": variant],
+            ],
+        ], in: roomId)
+        try await sol.send("which letter?", to: roomId)
+        signIn(lab, me, "rue-secret-1")
+        accept(room, saying: "which letter?")
+
+        func pick(_ name: String) {
+            let tab = element("tab-Stickers")
+            tap(element("emoji-button"), until: tab, "the picker's tabs")
+            tab.tap()
+            let sticker = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == %@", name)).firstMatch
+            XCTAssertTrue(sticker.waitForExistence(timeout: 30), name)
+            sticker.tap()
+            XCTAssertTrue(tab.waitForNonExistence(timeout: 10), "the picker gone")
+        }
+        // The label "Remove A (1)" changes hands as the queue grows and shrinks.
+        var plain: XCUIElement { app.buttons["Remove A"] }
+        var one: XCUIElement { app.buttons["Remove A (1)"] }
+        let two = app.buttons["Remove A (1) (2)"]
+        let three = app.buttons["Remove A (3)"]
+        func threeInOrder(_ last: XCUIElement) {
+            XCTAssertTrue(two.waitForExistence(timeout: 10))
+            XCTAssertTrue(one.waitForExistence(timeout: 10))
+            XCTAssertFalse(plain.exists)
+            XCTAssertLessThan(one.frame.midX, two.frame.midX)
+            if !last.isHittable { two.swipeLeft() }
+            XCTAssertTrue(last.isHittable)
+            XCTAssertLessThan(two.frame.midX, last.frame.midX)
+        }
+        func twoInOrder() {
+            XCTAssertTrue(plain.waitForExistence(timeout: 10))
+            XCTAssertTrue(one.waitForExistence(timeout: 10))
+            XCTAssertFalse(two.exists || three.exists)
+            XCTAssertLessThan(plain.frame.midX, one.frame.midX, "the first A stayed before A (1)")
+        }
+        pick("A")
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        pick("A (1)")
+        XCTAssertTrue(one.waitForExistence(timeout: 10))
+        XCTAssertTrue(plain.exists, "different names need no numbers")
+        pick("A")
+        threeInOrder(three)
+        shot("picked-sticker-names")
+        three.tap()
+        twoInOrder()
+        // The last two sound alike, though one has breaks in it that nobody sees.
+        pick(variant)
+        let alike = app.buttons["Remove a (1) (3)"]
+        threeInOrder(alike)
+        alike.tap()
+        XCTAssertTrue(alike.waitForNonExistence(timeout: 10))
+        twoInOrder()
+        one.tap()
+        XCTAssertTrue(one.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(plain.isHittable)
+        plain.tap()
+        XCTAssertTrue(element("picked-sticker").waitForNonExistence(timeout: 10))
+    }
+
     /// The name of the first emoji the picker shows.
     private func firstEmoji() -> String {
         app.buttons.matching(identifier: "emoji").firstMatch.label
@@ -1425,6 +1508,19 @@ extension Someone {
     /// Has the account keep `content` under `type`.
     func setAccountData(_ type: String, _ content: [String: Any]) async throws {
         _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(pickerPart(userId))/account_data/\(pickerPart(type))", content, token: token)
+    }
+
+    /// The packs of the room this account keeps its own emoji and stickers in, as another app
+    /// reads them: those that are on for every room.
+    func ownPacks() async -> [[String: Any]] {
+        var packs: [[String: Any]] = []
+        let rooms = await accountData("m.image_pack.rooms")?["rooms"] as? [String: [String: Any]] ?? [:]
+        for (room, keys) in rooms where await state(of: room, "m.room.create")?["type"] as? String == "net.oele.smaltino.own_emoji" {
+            for key in keys.keys.sorted() {
+                if let pack = await state(of: room, "m.room.image_pack", key) { packs.append(pack) }
+            }
+        }
+        return packs
     }
 
     /// Uploads a file, and gives its address at the server (mxc://…).

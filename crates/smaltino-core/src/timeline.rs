@@ -15,11 +15,10 @@ use matrix_sdk::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
         Thumbnail as SdkThumbnail,
     },
-    room::edit::EditedContent,
-    ruma::serde::Raw,
+    room::edit::{EditError, EditedContent},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt, UserId,
-        api::client::{config::get_room_account_data, receipt::create_receipt::v3::ReceiptType},
+        api::client::config::get_room_account_data,
         events::AnyMessageLikeEventContent,
         events::Mentions,
         events::RoomAccountDataEventType,
@@ -30,13 +29,14 @@ use matrix_sdk::{
             unstable_start::UnstablePollStartEventContent,
         },
         events::room::{
-            MediaSource,
+            ImageInfo, MediaSource,
             message::{
                 EmoteMessageEventContent, FormattedBody, MessageFormat, MessageType,
                 RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
                 TextMessageEventContent,
             },
         },
+        events::sticker::StickerEventContent,
         events::{StateEventContentChange, StateEventType},
         html::{
             Attribute, Html, ListBehavior, LocalName, Namespace, NodeRef, PropertiesNames,
@@ -62,8 +62,11 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     App, Callback, Error, Person, Result, Subscription,
     call_items::{CallChanges, CallItems, CallStanding},
+    clock::{self, Clock, Dated},
+    forwarding::Queued,
     forwards::{ForwardedFrom, Origins},
     ignored::Ignored,
+    marks::Opened,
     one_line,
     pause::{Pausing, cut_off_by_a_pause},
     rooms::settle,
@@ -156,6 +159,14 @@ pub enum EventBody {
         /// empty when not given.
         waveform: Vec<u16>,
     },
+    /// Pictures, videos, sound and files sent as one message (MSC4274), in their order: each of
+    /// `files` is a [`Self::Media`], whose `text` is plain words here, fit to be shown as they
+    /// are. `text` is what was said of them all, or empty.
+    Gallery {
+        text: String,
+        html: Option<String>,
+        files: Vec<EventBody>,
+    },
     /// A place (`m.location`): `text` is what the sender's client wrote for clients that
     /// draw no map; `place` is where it is, absent where the message names no point on the
     /// earth (or for a live location, which is not followed yet); `description` is what the
@@ -169,7 +180,8 @@ pub enum EventBody {
     /// The sender's place as it changes, for a while (MSC3489, "live location"): `place` is
     /// the latest that came, at `updated` (milliseconds since the Unix epoch), none before
     /// the first; `live` is false once the sender stopped; the share ends by itself at
-    /// `until`, after which it is over whatever `live` says.
+    /// `until`, by this device's clock (`clock.rs`), after which it is over whatever `live`
+    /// says.
     LiveLocation {
         place: Option<crate::Place>,
         #[cfg_attr(feature = "ts", ts(type = "number | null"))]
@@ -224,15 +236,18 @@ pub enum EventBody {
         /// Whether the poll has ended; no more votes are taken then.
         ended: bool,
     },
+    /// The word that its sender asks another person to verify (`m.key.verification.request`), in
+    /// the conversation with them. How that goes on is told apart ([`crate::Verification`]).
+    VerificationRequest,
     Unsupported {
         event_type: Option<String>,
     },
 }
 
 /// What one line says of a message with a spoiler in it: that it is there, with the writer's
-/// reason after it where they gave one ("New message (the ending)"). (The apps have it in their
-/// languages.)
-const HIDDEN: &str = "New message";
+/// reason after it where they gave one ("Message with a spoiler (the ending)"). (The apps have it
+/// in their languages.)
+const HIDDEN: &str = "Message with a spoiler";
 
 /// What one line says of a message, from its formatting, where a part of it is hidden.
 fn hidden_line(html: &str) -> Option<String> {
@@ -265,10 +280,85 @@ impl EventBody {
         one_line::hides_something(html).then(|| crate::previews::links_of(html))
     }
 
+    /// What was typed, where its plain text does not say all of it: one that hides something,
+    /// or, where its writer is to correct it (`editable`), a message in words that underlines
+    /// some. (The words under a file go as they are typed, but for what they hide.)
+    fn typed(&self, editable: bool, mentioned: Option<&Mentions>) -> Option<String> {
+        let (text, html) = self.formatted()?;
+        if one_line::hides_something(html) {
+            return crate::as_typed::as_typed(html, mentioned);
+        }
+        match self {
+            Self::Text { .. } | Self::Emote { .. } if editable => {
+                crate::underline::typed(text, html)
+            }
+            _ => None,
+        }
+    }
+
+    /// The same with these words for its `text`.
+    pub(crate) fn saying(mut self, words: String) -> Self {
+        if let Self::Text { text, .. }
+        | Self::Notice { text, .. }
+        | Self::Emote { text, .. }
+        | Self::Media { text, .. } = &mut self
+        {
+            *text = words;
+        }
+        self
+    }
+
     /// The same as [`Self::preview`] where there is room for all of it, with each paragraph on a
     /// line of its own.
     pub(crate) fn in_lines(&self) -> String {
         self.in_words('\n')
+    }
+
+    /// Whether it is a change of the room that may go into one line with others like it: who
+    /// came, went or was invited, a name, a picture, a topic. Never what somebody has to be able
+    /// to see at a glance: that someone was removed, banned, let back or refused, that the room
+    /// became encrypted, or a change this version does not know.
+    pub(crate) fn folds(&self) -> bool {
+        match self {
+            Self::Membership { change, .. } => matches!(
+                change.as_deref(),
+                Some(
+                    "joined"
+                        | "left"
+                        | "invited"
+                        | "invitation_accepted"
+                        | "invitation_rejected"
+                        | "invitation_revoked"
+                        | "knocked"
+                        | "knock_accepted"
+                        | "knock_retracted"
+                )
+            ),
+            Self::ProfileChange { .. } => true,
+            Self::State { event_type } => matches!(
+                event_type.as_str(),
+                "m.room.create" | "m.room.name" | "m.room.topic" | "m.room.avatar"
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether no app has a word for it, and so none shows it: a change of what is pinned, of the
+    /// room's settings, of a membership in a way that this version does not know (`isVisible` and
+    /// `narration` in each app).
+    fn untold(&self) -> bool {
+        match self {
+            Self::Membership { change, .. } => change.is_none(),
+            Self::State { event_type } => !matches!(
+                event_type.as_str(),
+                "m.room.create"
+                    | "m.room.name"
+                    | "m.room.topic"
+                    | "m.room.avatar"
+                    | "m.room.encryption"
+            ),
+            _ => false,
+        }
     }
 
     /// Its plain text and its formatting, where it has any: of a file, those of its caption.
@@ -277,6 +367,7 @@ impl EventBody {
             Self::Text { text, html }
             | Self::Notice { text, html }
             | Self::Emote { text, html }
+            | Self::Gallery { text, html, .. }
             | Self::Media { text, html, .. } => html.as_deref().map(|html| (text.as_str(), html)),
             _ => None,
         }
@@ -321,6 +412,11 @@ impl EventBody {
                 };
                 format!("[{}] {shown}", media.label())
             }
+            // What was said of all of them, or else the first of them.
+            Self::Gallery { text, files, .. } => match (words(text), files.first()) {
+                (said, Some(first)) if said.is_empty() => first.in_words(between),
+                (said, _) => said,
+            },
             Self::Redacted => "Message deleted".into(),
             Self::UnableToDecrypt => "Waiting for this message".into(),
             Self::Membership { .. } | Self::ProfileChange { .. } | Self::State { .. } => {
@@ -328,6 +424,7 @@ impl EventBody {
             }
             Self::Call { .. } => "Call".into(),
             Self::Poll { question, .. } => format!("Poll: {question}"),
+            Self::VerificationRequest => "Verification request".into(),
             Self::Unsupported { .. } => "Unsupported message".into(),
         }
     }
@@ -366,6 +463,55 @@ pub struct ThreadSummary {
     pub latest_text: Option<String>,
 }
 
+/// A picture, or the still picture of a video, as much of it as a small copy of it beside a
+/// line of words needs: in what an answer quotes, and in the list of pinned messages.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SmallPicture {
+    /// What to load, for [`App::media`]: the smaller version its sender made, or the picture
+    /// itself where they made none.
+    pub shown: String,
+    /// Of what kind `shown` is, where it is the picture itself and its sender said so.
+    pub mime: Option<String>,
+    /// The picture or the video itself (`source` of [`EventBody::Media`]): what the reader
+    /// asked to see goes by it, where others' pictures wait to be asked for.
+    pub source: String,
+    /// Whether it is the user's own, which never waits.
+    pub is_own: bool,
+}
+
+impl SmallPicture {
+    /// The one of a message that is a picture, or a video whose sender sent a still picture of
+    /// it; of several sent as one message, the first.
+    pub(crate) fn of(body: &EventBody, is_own: bool) -> Option<Self> {
+        let EventBody::Media {
+            media,
+            source,
+            thumbnail,
+            mime,
+            ..
+        } = body
+        else {
+            let EventBody::Gallery { files, .. } = body else {
+                return None;
+            };
+            return files.iter().find_map(|file| Self::of(file, is_own));
+        };
+        let (shown, mime) = match (media, thumbnail) {
+            (MediaKind::Image | MediaKind::Video, Some(smaller)) => (smaller.clone(), None),
+            (MediaKind::Image, None) => (source.clone(), mime.clone()),
+            _ => return None,
+        };
+        Some(Self {
+            shown,
+            mime,
+            source: source.clone(),
+            is_own,
+        })
+    }
+}
+
 /// The message that another one answers, as far as it is known here.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -376,6 +522,8 @@ pub struct ReplyPreview {
     pub sender: Option<String>,
     /// One line of it; absent until the message is loaded.
     pub text: Option<String>,
+    /// Its picture, where it is one, or a video.
+    pub picture: Option<SmallPicture>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -491,7 +639,7 @@ pub enum TimelineItem {
         forwarded_from: Option<ForwardedFrom>,
         /// The thread under this message, if answers were given in one.
         thread: Option<ThreadSummary>,
-        /// Whether the user may change the text (or caption) of this message.
+        /// Whether the user may change the text, caption or poll.
         editable: bool,
         /// Whether this message can be answered, reacted to and, if it is the user's own,
         /// deleted: it has reached the server.
@@ -503,9 +651,15 @@ pub enum TimelineItem {
         /// Whether the message is aimed at the user: it names them, or their notification
         /// settings single it out.
         highlighted: bool,
+        /// Whether the message is for everyone in the room (`room` in its `m.mentions`): then
+        /// the "@room" in it is a mention, as a person's name is, and else only words.
+        names_room: bool,
         /// The animation the message asks for, if any: played over the conversation when
         /// it arrives while that is open, or is sent from there.
         effect: Option<Effect>,
+        /// Until when that animation may begin, by this device's clock (`clock.rs`): a message
+        /// that is seen later than this is not new, and plays none.
+        effect_until: Option<u64>,
         /// Whether the message is nothing but emoji, one or many: shown larger than words
         /// are, as Element shows such a message.
         emoji_only: bool,
@@ -530,6 +684,15 @@ pub enum TimelineItem {
         /// then, not from its `text`, which says what is hidden too. `None` for a message that
         /// hides nothing.
         links: Option<Vec<crate::MessageLink>>,
+        /// What goes into the box to correct it, where that is not its `text`: with the marks
+        /// for what is underlined, which the plain text goes without (`underline.rs`). And of
+        /// any message that hides something (`links` is there), by whomever, what makes the same
+        /// message, `||` around what is hidden: that is what is copied of it, as its plain text
+        /// lacks what it hides, or has it with nothing that says so (`spoilers.rs`).
+        typed: Option<String>,
+        /// A change of the room that says little by itself (`folds`): where three or more of
+        /// them follow each other, an app shows them as one line that opens.
+        folds: bool,
     },
     DateDivider {
         id: String,
@@ -634,10 +797,10 @@ pub(crate) fn call_invitation(event: &matrix_sdk::ruma::events::AnySyncTimelineE
         if message.event_type().to_string() == crate::rings::INVITE_TYPE)
 }
 
-/// Whether an event is one of Element's messages for an effect. The SDK leaves out the
-/// messages of types it does not know, and these are words to be read, as an ordinary
-/// message. (Not an edit of one: that changes the message it edits.)
-pub(crate) fn effect_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEvent) -> bool {
+/// Whether an event is a message of a type that the SDK does not know, and so leaves out,
+/// but this client shows: one of Element's for an effect, which is words to be read as an
+/// ordinary message, or a gallery. (Not an edit of one: that changes the message it edits.)
+pub(crate) fn left_out_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEvent) -> bool {
     use matrix_sdk::ruma::events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
         room::message::Relation,
@@ -648,10 +811,10 @@ pub(crate) fn effect_message(event: &matrix_sdk::ruma::events::AnySyncTimelineEv
     else {
         return false;
     };
+    let msgtype = message.content.msgtype.msgtype();
     !matches!(message.content.relates_to, Some(Relation::Replacement(_)))
-        && EFFECT_TYPES
-            .iter()
-            .any(|(name, _)| *name == message.content.msgtype.msgtype())
+        && (GALLERY_TYPES.contains(&msgtype)
+            || EFFECT_TYPES.iter().any(|(name, _)| *name == msgtype))
 }
 
 /// The effect an item of the timeline asks for: only a message can.
@@ -663,6 +826,20 @@ fn effect_of_content(content: &TimelineItemContent) -> Option<Effect> {
         }) => effect_of(message.msgtype()),
         _ => None,
     }
+}
+
+/// How long after it was sent a message may play its effect, in milliseconds.
+const EFFECT_FRESH_MS: u64 = 60_000;
+
+/// Until when an effect of `event` may begin, by this device's clock.
+fn effect_until(event: &EventTimelineItem, clock: &Clock) -> u64 {
+    let sent = event.timestamp().0.into();
+    let by_us = match event.original_json() {
+        Some(json) => clock.by(json).ours(sent),
+        // (Not at the server yet: dated by this device itself.)
+        None => sent,
+    };
+    by_us.saturating_add(EFFECT_FRESH_MS)
 }
 
 fn snake_case(camel: &str) -> String {
@@ -690,6 +867,30 @@ struct Details<'a> {
 
 fn handle(source: &MediaSource) -> String {
     serde_json::to_string(source).unwrap_or_default()
+}
+
+/// The small version of a picture, where it shows what the picture does. One of quite another
+/// shape is a piece cut out of it: some apps send a square, which in the place of a very wide
+/// picture is a small square with nothing beside it. Then the picture itself is shown.
+fn small_version(info: &ImageInfo) -> Option<&MediaSource> {
+    let small = info.thumbnail_info.as_deref();
+    let sides = (
+        info.width.zip(info.height),
+        small.and_then(|small| small.width.zip(small.height)),
+    );
+    let is_piece = if let (Some((width, height)), Some((small_width, small_height))) = sides {
+        let area = |a: UInt, b: UInt| u128::from(u64::from(a)) * u128::from(u64::from(b));
+        // (As it lies or on its side: the measures of a photo may be from before it was turned.)
+        let [as_it_lies, on_its_side] = [
+            (area(width, small_height), area(height, small_width)),
+            (area(width, small_width), area(height, small_height)),
+        ]
+        .map(|(a, b)| a.max(b) * 2 <= a.min(b) * 3);
+        !as_it_lies && !on_its_side
+    } else {
+        false
+    };
+    info.thumbnail_source.as_ref().filter(|_| !is_piece)
 }
 
 /// An attachment's body. `formatted` is its caption with its formatting, if it has any.
@@ -747,8 +948,12 @@ const NOT_TEXT: [&str; 17] = [
 /// message. Pictures in the text are hardly ever anything else.) One from elsewhere than
 /// the server is left as the words it stands for. Before something hidden (a spoiler) stands why
 /// its writer hid it, where they say so ([`reasons_shown`]).
-fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
+pub(crate) fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
     let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
+    // (Its plain text is shown then.)
+    if !matrix_sdk_ui::html_bounds::bounded(&formatted.body) {
+        return None;
+    }
     let config = SanitizerConfig::strict()
         .remove_reply_fallback()
         .remove_elements(NOT_TEXT)
@@ -1038,7 +1243,7 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
                 width: i.width,
                 height: i.height,
                 duration: None,
-                thumbnail: i.thumbnail_source.as_ref(),
+                thumbnail: small_version(i),
                 voice: false,
                 waveform: Vec::new(),
             }),
@@ -1104,14 +1309,87 @@ pub(crate) fn describe_msgtype(msgtype: &MessageType, text: String) -> EventBody
             }),
         ),
         MessageType::Location(c) => crate::places::body(c, text),
+        MessageType::VerificationRequest(_) => EventBody::VerificationRequest,
         other => unknown_msgtype(other, text),
     }
 }
 
+/// The type of a message with several files (MSC4274): the name it has until it is part of
+/// Matrix, and the one it is to have.
+pub(crate) const GALLERY_TYPES: [&str; 2] = ["dm.filament.gallery", "m.gallery"];
+
+/// How many files of one gallery are shown.
+const GALLERY_SHOWN: usize = 100;
+
+/// The files of several sent as one message (MSC4274), read here from the message as it is: ruma
+/// reads it only with a feature that changes what the SDK keeps of what is being sent. Each file
+/// is written as a message with that file alone is, but for the name of its type: here it is that
+/// message, and what it says, after its content as it was written. None of a file that cannot be
+/// read, or is of a kind this client does not know.
+pub(crate) fn gallery_files(
+    other: &MessageType,
+) -> Vec<(
+    serde_json::Map<String, serde_json::Value>,
+    MessageType,
+    EventBody,
+)> {
+    if !GALLERY_TYPES.contains(&other.msgtype()) {
+        return Vec::new();
+    }
+    let content = other.data();
+    let files = content.get("itemtypes").and_then(|files| files.as_array());
+    (files.into_iter().flatten())
+        .filter_map(|file| {
+            let mut file = file.as_object()?.clone();
+            let kind = file.remove("itemtype")?;
+            file.insert("msgtype".to_owned(), kind);
+            let written = file.clone();
+            let file: MessageType = serde_json::from_value(file.into()).ok()?;
+            let mut body = describe_msgtype(&file, file.body().to_owned());
+            // What was said under one of several is shown in plain words alone, where that file
+            // is looked at: without its marks, and never what it hides.
+            let words = body.words_unlike_text();
+            let EventBody::Media { text, html, .. } = &mut body else {
+                return None;
+            };
+            *html = None;
+            if let Some(words) = words {
+                *text = words;
+            }
+            Some((written, file, body))
+        })
+        .take(GALLERY_SHOWN)
+        .collect()
+}
+
+/// Several files sent as one message, as they are shown; nothing where none can be.
+fn gallery(other: &MessageType, text: &str) -> Option<EventBody> {
+    let files: Vec<EventBody> = (gallery_files(other).into_iter())
+        .map(|(_, _, body)| body)
+        .collect();
+    (!files.is_empty()).then(|| {
+        let content = other.data().into_owned();
+        let formatted = serde_json::from_value::<FormattedBody>(content.into()).ok();
+        EventBody::Gallery {
+            text: text.to_owned(),
+            html: safe_html(formatted.as_ref()),
+            files,
+        }
+    })
+}
+
+/// What a file goes by that was sent with others as one message: what the message goes by, and
+/// its place among those shown of it (`files` of [`EventBody::Gallery`]).
+pub(crate) fn one_of_several(message: &str, at: usize) -> String {
+    format!("{message} {at}")
+}
+
 /// A message of a type this client does not show as such: Element's effects as their
-/// words, as an ordinary message; any other as unsupported, by its type.
+/// words, as an ordinary message; a gallery as its files; any other as unsupported, by its type.
 fn unknown_msgtype(other: &MessageType, text: String) -> EventBody {
-    if EFFECT_TYPES
+    if let Some(gallery) = gallery(other, &text) {
+        gallery
+    } else if EFFECT_TYPES
         .iter()
         .any(|(name, _)| *name == other.msgtype())
     {
@@ -1123,32 +1401,33 @@ fn unknown_msgtype(other: &MessageType, text: String) -> EventBody {
     }
 }
 
+/// A sticker is a picture with a few words for those who cannot see it.
+pub(crate) fn describe_sticker(content: &StickerEventContent) -> EventBody {
+    let info = &content.info;
+    media(
+        MediaKind::Image,
+        &content.body,
+        (None, None),
+        &MediaSource::from(content.source.clone()),
+        Some(Details {
+            mime: info.mimetype.clone(),
+            size: info.size,
+            width: info.width,
+            height: info.height,
+            duration: None,
+            thumbnail: small_version(info),
+            voice: false,
+            waveform: Vec::new(),
+        }),
+    )
+}
+
 fn describe_message(msg: &MsgLikeContent) -> EventBody {
     match &msg.kind {
         MsgLikeKind::Message(message) => {
             describe_msgtype(message.msgtype(), message.body().to_owned())
         }
-        // A sticker is a picture with a few words for those who cannot see it.
-        MsgLikeKind::Sticker(sticker) => {
-            let content = sticker.content();
-            let info = &content.info;
-            media(
-                MediaKind::Image,
-                &content.body,
-                (None, None),
-                &MediaSource::from(content.source.clone()),
-                Some(Details {
-                    mime: info.mimetype.clone(),
-                    size: info.size,
-                    width: info.width,
-                    height: info.height,
-                    duration: None,
-                    thumbnail: info.thumbnail_source.as_ref(),
-                    voice: false,
-                    waveform: Vec::new(),
-                }),
-            )
-        }
+        MsgLikeKind::Sticker(sticker) => describe_sticker(sticker.content()),
         MsgLikeKind::Poll(poll) => {
             let mut results = poll.results();
             let ended = results.end_time.is_some();
@@ -1339,7 +1618,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 TimelineDetails::Ready(profile) => Some(profile),
                 _ => None,
             };
-            let (edited, reactions, reply_to) = match event.content() {
+            let (edited, reactions, reply_to, names_room) = match event.content() {
                 TimelineItemContent::MsgLike(msg) => (
                     matches!(&msg.kind, MsgLikeKind::Message(m) if m.is_edited()),
                     event
@@ -1355,14 +1634,31 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                                 .collect(),
                         })
                         .collect(),
-                    msg.in_reply_to.as_ref().map(reply_preview),
+                    msg.in_reply_to
+                        .as_ref()
+                        .map(|reply| reply_preview(reply, own_user)),
+                    matches!(&msg.kind, MsgLikeKind::Message(m) if m.mentions().is_some_and(|m| m.room)),
                 ),
-                _ => (false, Vec::new(), None),
+                _ => (false, Vec::new(), None, false),
             };
             let mut body = body_of(event);
-            if let EventBody::Call { standing } = &mut body {
-                *standing = known.calls.standing(event);
+            match &mut body {
+                EventBody::Call { standing } => *standing = known.calls.standing(event),
+                EventBody::LiveLocation { live, until, .. } => {
+                    let now = known.clock.now();
+                    let not_stopped = *live
+                        || event
+                            .event_id()
+                            .is_some_and(|id| known.not_stopped.contains(id));
+                    *live = not_stopped && now < *until;
+                    *until = known.clock.ahead().ours(*until);
+                }
+                _ => {}
             }
+            let effect = effect_of_content(event.content());
+            let links = body.links_beside_hidden();
+            let mentioned = event.content().as_message().and_then(Message::mentions);
+            let typed = body.typed(event.is_editable(), mentioned);
             TimelineItem::Event {
                 id,
                 event_id: event.event_id().map(ToString::to_string),
@@ -1375,39 +1671,27 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 // (Of the body, before it is moved in.)
                 emoji_only: crate::emoji_only::emoji_only(&body),
                 words: body.words_unlike_text(),
-                links: body.links_beside_hidden(),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
+                folds: body.folds(),
                 body,
                 edited,
-                send_state: event.send_state().map(|state| match state {
-                    EventSendState::NotSentYet { .. } => SendState::Sending,
-                    // (Cut off by a pause, it is sent after the resume: `pause.rs`.)
-                    EventSendState::SendingFailed { error, .. } if cut_off_by_a_pause(error) => {
-                        SendState::Sending
-                    }
-                    EventSendState::SendingFailed {
-                        error,
-                        is_recoverable,
-                    } => {
-                        let said = crate::NotSentSaid::of_sending(error, known.replaced);
-                        SendState::Failed {
-                            message: crate::error::refused_words(error)
-                                .unwrap_or_else(|| error.to_string()),
-                            recoverable: *is_recoverable,
-                            why: said.why,
-                            server_said: said.server_said,
-                        }
-                    }
-                    EventSendState::Sent { .. } => SendState::Sent,
-                }),
+                send_state: event.send_state().map(|state| sending(state, known)),
                 reactions,
                 reply_to,
                 forwarded_from: known.origins.of(event),
                 thread: thread_of(event),
-                editable: event.is_editable(),
+                // (Not where what it hides cannot be put into the box: corrected from its plain
+                // text it would lose that, or tell it.)
+                editable: event.is_editable()
+                    && (!event.content().is_poll() || event.is_remote_event())
+                    && (links.is_none() || typed.is_some()),
+                links,
+                typed,
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
-                effect: effect_of_content(event.content()),
+                names_room,
+                effect,
+                effect_until: effect.map(|_| effect_until(event, &known.clock)),
                 shield: Shield::of(event),
                 shared_by: shared_by(event, known),
                 read_by: readers(event, own_user)
@@ -1419,6 +1703,33 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                     .collect(),
             }
         }
+    }
+}
+
+/// How far a message of one's own has come.
+fn sending(state: &EventSendState, known: &Known) -> SendState {
+    match state {
+        EventSendState::NotSentYet { .. } => SendState::Sending,
+        // (Cut off by a pause, it is sent after the resume: `pause.rs`. Held back for somebody's
+        // changed identity, once that is settled, which is asked in the box's place: `held.rs`.)
+        EventSendState::SendingFailed { error, .. }
+            if cut_off_by_a_pause(error) || crate::held::held_back(error) =>
+        {
+            SendState::Sending
+        }
+        EventSendState::SendingFailed {
+            error,
+            is_recoverable,
+        } => {
+            let said = crate::NotSentSaid::of_sending(error, known.replaced);
+            SendState::Failed {
+                message: crate::error::refused_words(error).unwrap_or_else(|| error.to_string()),
+                recoverable: *is_recoverable,
+                why: said.why,
+                server_said: said.server_said,
+            }
+        }
+        EventSendState::Sent { .. } => SendState::Sent,
     }
 }
 
@@ -1461,11 +1772,15 @@ fn name_of(profile: &TimelineDetails<Profile>) -> Option<&str> {
     }
 }
 
-fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
+fn reply_preview(reply: &InReplyToDetails, own_user: &UserId) -> ReplyPreview {
     let loaded = match &reply.event {
         TimelineDetails::Ready(event) => Some(event),
         _ => None,
     };
+    let body = loaded.map(|event| {
+        let name = name_of(&event.sender_profile);
+        describe(&event.content, &event.sender, name)
+    });
     ReplyPreview {
         event_id: reply.event_id.to_string(),
         sender: loaded.map(|event| {
@@ -1474,14 +1789,10 @@ fn reply_preview(reply: &InReplyToDetails) -> ReplyPreview {
                 |name| crate::bidi::cleaned(name.to_owned()),
             )
         }),
-        text: loaded.map(|event| {
-            describe(
-                &event.content,
-                &event.sender,
-                name_of(&event.sender_profile),
-            )
-            .preview()
-        }),
+        text: body.as_ref().map(EventBody::preview),
+        picture: loaded
+            .zip(body.as_ref())
+            .and_then(|(event, body)| SmallPicture::of(body, event.sender == own_user)),
     }
 }
 
@@ -1576,8 +1887,9 @@ fn readers<'a>(
 
 /// What a timeline has learned beyond what its items say: those who read or reacted to
 /// them, where its forwarded messages were first written, how the calls stand that its
-/// words of calls started, and whether its room has been replaced by a new one (what is
-/// refused there is refused because of that: `NotSentSaid::of_sending`).
+/// words of calls started, whether its room has been replaced by a new one (what is
+/// refused there is refused because of that: `NotSentSaid::of_sending`), and how far this
+/// device's clock is off, with the shared places that are over by that clock alone.
 #[derive(Default)]
 pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
@@ -1585,6 +1897,8 @@ pub(crate) struct Known {
     calls: CallItems,
     sending: crate::bundled::Sending,
     replaced: bool,
+    clock: Arc<Clock>,
+    not_stopped: HashSet<OwnedEventId>,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1624,6 +1938,21 @@ impl Views {
         }
         known.calls.learn(room, items).await;
         known.sending.learn(room, items).await;
+        known.clock = clock::of(&room.client());
+        known.not_stopped = if known.clock.ahead().is_none() {
+            HashSet::new()
+        } else {
+            let over_here = items
+                .iter()
+                .filter_map(|item| item.as_event())
+                .filter(|event| {
+                    let share = event.content().as_live_location_state();
+                    share.is_some_and(|share| !share.is_live())
+                })
+                .filter_map(|event| Some((event.event_id()?.to_owned(), event.sender().to_owned())))
+                .collect();
+            crate::live_locations::not_stopped(room, over_here).await
+        };
     }
 
     fn render(&mut self, kept: Vec<&Arc<SdkItem>>) -> Vec<Arc<TimelineItem>> {
@@ -1883,6 +2212,39 @@ fn read_up_to(shown: &[Arc<TimelineItem>], left_at: &EventId) -> Option<usize> {
     Some(read)
 }
 
+/// What the reader has seen come in, where all that stands under the line above what is new
+/// came while they had the end of the conversation before them (since `since`, in
+/// milliseconds since the Unix epoch): the last of `shown`, which the line goes under. None
+/// where something under it was there before they looked: that stays marked as new for as
+/// long as they are here, unless it is nothing they are shown ([`EventBody::untold`]: something
+/// pinned meanwhile kept the line over the message that came after it). (Not a message of the reader's own that is not among the room's
+/// events yet: see `Left::own_read`.)
+fn seen_come_in(shown: &[Arc<TimelineItem>], since: u64) -> Option<OwnedEventId> {
+    let line = shown
+        .iter()
+        .position(|item| matches!(item.as_ref(), TimelineItem::ReadMarker { .. }))?;
+    let mut last = None;
+    for item in &shown[line + 1..] {
+        if let TimelineItem::Event {
+            event_id: Some(event),
+            timestamp,
+            is_own,
+            body,
+            send_state: None,
+            ..
+        } = item.as_ref()
+        {
+            if !is_own && *timestamp < since && !body.untold() {
+                return None;
+            }
+            last = Some(event);
+        }
+    }
+    <&EventId>::try_from(last?.as_str())
+        .ok()
+        .map(ToOwned::to_owned)
+}
+
 /// How many users one check fetches keys for: a bound for rooms full of bridged users, who
 /// have no devices at all.
 const MAX_KEY_REFRESHES: usize = 10;
@@ -2003,6 +2365,8 @@ enum Kind {
     Text,
     /// Something the sender does (`/me waves`), which reads as "* Ann waves".
     Emote,
+    /// The same, all of it hidden until its reader asks for it (`/spoiler`).
+    Hidden,
     /// A message sent exactly as written, its Markdown left alone (`/plain`).
     Plain,
 }
@@ -2029,7 +2393,7 @@ const FACES: [(&str, &str, &str); 4] = [
 /// Reads what was written as the other clients do. A message that starts with a slash
 /// and a word is a command: `/me` for something one does, `/slap` for the one thing mIRC
 /// had everyone do to one another, `/plain` for a message without
-/// formatting, `/shrug`, `/tableflip`, `/unflip` and `/lenny` for a face before the
+/// formatting, `/spoiler` for one that is hidden until its reader asks for it, `/shrug`, `/tableflip`, `/unflip` and `/lenny` for a face before the
 /// words. Two slashes send what follows the first as an ordinary message, for one that
 /// has to start with a slash. Any other command is refused, since sending it as written
 /// is never what was meant; a path such as `/etc/hosts` is no command and is sent as it is.
@@ -2087,6 +2451,7 @@ fn said(text: &str) -> Result<Said> {
     let kind = match command.as_str() {
         "me" | "slap" => Kind::Emote,
         "plain" => Kind::Plain,
+        "spoiler" => Kind::Hidden,
         _ => return Err(Error::UnknownCommand(command)),
     };
     if rest.is_empty() {
@@ -2109,6 +2474,15 @@ fn said(text: &str) -> Result<Said> {
     })
 }
 
+/// The words after `/spoiler`, where `text` begins with that.
+fn asks_to_hide(text: &str) -> Option<&str> {
+    let after = text.strip_prefix('/')?;
+    let (command, words) = after.split_at(after.find(char::is_whitespace).unwrap_or(after.len()));
+    command
+        .eq_ignore_ascii_case("spoiler")
+        .then(|| words.trim_start())
+}
+
 /// The effect a command asks for: by its name, or by the name Element gives it.
 fn effect_command(command: &str) -> Option<Effect> {
     Some(match command {
@@ -2128,7 +2502,8 @@ fn effect_command(command: &str) -> Option<Effect> {
 /// the person, which clients show as a pill: where they stand as a word of their own,
 /// outside code and links (see [`chosen_html`]). A name of one of `people` written with an
 /// "@" is such a mention too, though it was not chosen as one (see [`named_html`]). Each
-/// `:name:` of one of `emoticons` is shown as its picture. The plain text stays as written.
+/// `:name:` of one of `emoticons` is shown as its picture. The plain text stays as written, but
+/// for what [`with_formatting`] leaves out of it.
 pub(crate) fn compose(
     text: &str,
     mentions: &[Mention],
@@ -2143,11 +2518,12 @@ pub(crate) fn compose(
     // "@room" as a word of its own is meant for everyone; whether they hear of it is for
     // the room's rules to say, which ask that the sender may notify the room.
     let everyone = body
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?'))
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | '|'))
         .any(|word| word == "@room");
-    let formatted = match kind {
-        Kind::Plain => None,
-        Kind::Text | Kind::Emote => FormattedBody::markdown(crate::quotes::ended(&markdown)),
+    let (body, formatted) = match kind {
+        Kind::Plain => (body, None),
+        Kind::Text | Kind::Emote => with_formatting(body, &markdown, false),
+        Kind::Hidden => with_formatting(body, &markdown, true),
     };
     let as_written = matches!(kind, Kind::Plain);
     let msgtype = match (kind, formatted) {
@@ -2180,6 +2556,59 @@ pub(crate) fn compose(
         content = content.add_mentions(mentions);
     }
     Ok(content)
+}
+
+/// What was typed as `body` as it goes, plain and formatted: `markdown` made into formatting,
+/// if it has any, and all of it hidden where that is asked for (`hide`). The plain text stays as
+/// typed but for what it hides, which it does not say (`spoilers.rs`), and the marks of an
+/// underlining, which Markdown has none for (`underline.rs`).
+pub(crate) fn with_formatting(
+    body: String,
+    markdown: &str,
+    hide: bool,
+) -> (String, Option<FormattedBody>) {
+    if let Some(hiding) = crate::spoilers::hiding(markdown, hide) {
+        // (Where the two are not the same, a face stands before the same words in both.)
+        let there = |at: usize| (at + body.len()).saturating_sub(markdown.len());
+        let parts: Vec<_> = hiding
+            .parts
+            .iter()
+            .map(|part| there(part.start)..there(part.end))
+            .collect();
+        let (mut cuts, html) = crate::underline::marked(&body, &hiding.html)
+            .unwrap_or_else(|| (Vec::new(), hiding.html));
+        cuts.extend(
+            hiding
+                .cuts
+                .iter()
+                .map(|cut| there(cut.start)..there(cut.end)),
+        );
+        let plain = crate::spoilers::replaced(&body, &parts, &cuts);
+        return (plain, Some(FormattedBody::html(html)));
+    }
+    let Some(formatted) = FormattedBody::markdown(crate::quotes::ended(markdown)) else {
+        return (body, None);
+    };
+    match crate::underline::sent(&body, &formatted.body) {
+        Some((plain, html)) => (plain, Some(FormattedBody::html(html))),
+        None => (body, Some(formatted)),
+    }
+}
+
+/// The HTML an app would show of `typed` once it is sent, to see what comes of it: that of its
+/// words where it has no formatting.
+pub(crate) fn made_of(typed: &str) -> String {
+    let (_, formatted) = with_formatting(typed.to_owned(), typed, false);
+    safe_html(formatted.as_ref()).unwrap_or_else(|| plain_html(typed))
+}
+
+/// The first link in what is being written, whose page a preview may be asked of: as
+/// [`first_link`](crate::previews::first_link), but none that will be hidden.
+pub fn first_link_written(text: &str) -> Option<String> {
+    if asks_to_hide(text).is_some() {
+        return None;
+    }
+    crate::previews::first_link(&crate::spoilers::in_sight(text))
 }
 
 /// The emoji of one's own (custom emoji) that can be written in `room`, if `text` names
@@ -2420,7 +2849,9 @@ fn with_mentions_in_html(
 
 /// The words under a file as they go: plain, as written, with each name of one of
 /// `people` written with an "@" made into a mention of them (see [`named_html`]), and who
-/// they are. None for no words.
+/// they are. None for no words. Only words that hide something go with their formatting, as a
+/// message does: what somebody hid is not to be read under a picture either. `/spoiler` before
+/// them hides them all; no other command is one here.
 fn caption_with_names(
     caption: &str,
     people: &[Nameable],
@@ -2429,7 +2860,18 @@ fn caption_with_names(
         return (None, Vec::new());
     }
     let mut text = TextMessageEventContent::plain(caption);
-    let named = match named_html(&plain_html(caption), people) {
+    let (words, all) = match asks_to_hide(caption) {
+        Some(words) if !words.is_empty() => (words, true),
+        _ => (caption, false),
+    };
+    if crate::spoilers::hiding(words, all).is_some() {
+        (text.body, text.formatted) = with_formatting(words.to_owned(), words, all);
+    }
+    let html = match &text.formatted {
+        Some(formatted) => formatted.body.clone(),
+        None => plain_html(caption),
+    };
+    let named = match named_html(&html, people) {
         Some((html, who)) => {
             text.formatted = Some(FormattedBody::html(html));
             who
@@ -2843,6 +3285,8 @@ pub struct TimelineHandle {
     /// Whose turn it is to send in the room: what is sent goes out in the order in which
     /// it was sent (`turns.rs`).
     pub(crate) turn: Turn,
+    /// What has the files of a deleted message deleted (`deleted_files.rs`).
+    pub(crate) deleted_files: Arc<crate::deleted_files::DeletedFiles>,
     /// Asked when the interface wants the whole list again (`resend`).
     resend: Arc<Resend>,
     _updates: Subscription,
@@ -3002,6 +3446,7 @@ impl App {
         sink: Sink,
         mut distrust_next: bool,
     ) -> Result<TimelineHandle> {
+        let opened = Opened::now();
         let room = self.room(room_id)?;
         let own_user = self.client.user_id().ok_or(Error::NotSignedIn)?.to_owned();
         let turn = self.turns.of(room.room_id());
@@ -3019,6 +3464,10 @@ impl App {
         self.full_rooms.open(room.room_id()).await;
 
         let ignored = self.ignored.clone();
+        // (Before the timeline is made: a page of the room that comes in while it is may bring
+        // the user's own latest event, which the SDK then takes for a receipt, too late for its
+        // line above what is new.)
+        let read_somewhere = receipt_known(&room);
         // (Once the app is awake, and once more if a pause closed the stores under it.)
         let built = self.pausing.through(|| build(&room, &focus, &ignored));
         let (mut timeline, mut items, updates) = built.await?;
@@ -3060,10 +3509,10 @@ impl App {
         )
         .await;
         let unplaced = match (&left, &focus) {
-            (None, Focus::Live) => newest_where_unplaced(&room, &items),
-            _ => None,
+            (None, Focus::Live) if !read_somewhere => Unplaced::among(&items),
+            _ => Unplaced::No,
         };
-        let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
+        let left = Left::opened(opened, left, &room, &focus, &self.pausing, unplaced);
         let changes = Arc::new(Mutex::new(VecDeque::with_capacity(REMEMBERED_CHANGES)));
         let former = Arc::new(Former::default());
         let updates = Subscription::spawn({
@@ -3128,6 +3577,7 @@ impl App {
                         &sent_order,
                         left.line().as_deref(),
                     );
+                    let shown = left.seen(shown, &timeline);
                     left.note_own_read(&shown, &timeline);
                     delivery.send(shown);
                 }
@@ -3143,6 +3593,7 @@ impl App {
             pausing: self.pausing.clone(),
             privacy: self.presenting.chosen.clone(),
             turn,
+            deleted_files: self.deleting_files.files.clone(),
             _updates: updates,
         })
     }
@@ -3238,20 +3689,49 @@ fn left_at_noted(room: &Room) -> Option<OwnedEventId> {
         .cloned()
 }
 
-/// The newest event among `items`, where nothing says up to where the user had read `room`:
-/// the device knows no read receipt of theirs in it, neither one it counts from (the SDK
-/// takes their own latest event for one, and one kept from the sync where it holds no event
-/// of theirs) nor one whose event it waits for, and the room has no place where they left
-/// it (the caller knows). None where something does.
-fn newest_where_unplaced(room: &Room, items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+/// Whether the device knows a read receipt of the user's in `room`: one it counts from (the SDK
+/// takes their own latest event for one, and one kept from the sync where it holds no event of
+/// theirs), or one whose event it waits for.
+fn receipt_known(room: &Room) -> bool {
     let seen = room.read_receipts();
-    if seen.latest_active.is_some() || !seen.pending.is_empty() {
-        return None;
+    seen.latest_active.is_some() || !seen.pending.is_empty()
+}
+
+/// Whether a timeline's line above what is new is still to be placed under the reader's own
+/// latest event among what the room held as it was opened (`Left::under_own_latest`).
+#[derive(Debug)]
+enum Unplaced {
+    /// It has its place, or needs none.
+    No,
+    /// The room was opened before anything of it was there, as right after joining it, when
+    /// the sync's answer is still on its way: the first of it that comes is what it held.
+    /// (Until December 2026 it then had no place, and what the reader saw come in was told to
+    /// the server only once they left.)
+    NothingYet,
+    /// Among what goes up to this event, the newest it held.
+    UpTo(OwnedEventId),
+}
+
+impl Unplaced {
+    /// For a timeline with `items`, opened where nothing said up to where the user had read the
+    /// room (`receipt_known`, and no place where they left it). `No` where the SDK drew its line
+    /// above what is new after all: a receipt came just in time.
+    fn among(items: &Vector<Arc<SdkItem>>) -> Self {
+        let line = |item: &Arc<SdkItem>| {
+            matches!(
+                item.kind(),
+                TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker)
+            )
+        };
+        if items.iter().any(line) {
+            return Self::No;
+        }
+        items
+            .iter()
+            .rev()
+            .find_map(|item| item.as_event()?.event_id())
+            .map_or(Self::NothingYet, |newest| Self::UpTo(newest.to_owned()))
     }
-    items
-        .iter()
-        .rev()
-        .find_map(|item| item.as_event()?.event_id().map(ToOwned::to_owned))
 }
 
 /// Where the reader left a room as sync last brought it.
@@ -3268,10 +3748,13 @@ async fn left_at_synced(room: &Room) -> Option<OwnedEventId> {
 /// (`TimelineHandle::left_at`).
 #[derive(Debug)]
 struct Left {
+    /// When the timeline was opened: a mark "unread" that was set since stays (`marks.rs`).
+    opened: Opened,
     place: Mutex<(Option<OwnedEventId>, Option<OwnedEventId>)>,
     /// The messages of the reader's own, sent from here, that were noted as read up to
-    /// (`own_read`), and the last of them.
-    own_noted: Mutex<(HashSet<OwnedEventId>, Option<OwnedEventId>)>,
+    /// (`own_read`); and the last event that was, one of those or one they saw come in
+    /// (`seen`).
+    noted: Mutex<(HashSet<OwnedEventId>, Option<OwnedEventId>)>,
     /// Held while that is told to the server: one at a time, so that the last is told last.
     noting: tokio::sync::Mutex<()>,
     /// Whether the timeline is the room as it goes on, where the reader is: a part of the
@@ -3284,10 +3767,15 @@ struct Left {
     /// Told when the place moved, for the line to be drawn anew.
     moved: tokio::sync::Notify,
     /// Where nothing said up to where the reader had read as the timeline opened (no place
-    /// where they left it, no read receipt of theirs): the newest event the room held then,
-    /// until the line is placed under the reader's own latest event up to there
-    /// (`under_own_latest`).
-    own_latest_before: Mutex<Option<OwnedEventId>>,
+    /// where they left it, no read receipt of theirs): what the room held then, until the line
+    /// is placed under the reader's own latest event among it (`under_own_latest`).
+    unplaced: Mutex<Unplaced>,
+    /// Since when the reader has the end of the conversation before them, as the app says
+    /// (`TimelineHandle::watching`), with when the latest event of then was sent; None while
+    /// they do not.
+    watching_since: Mutex<Option<(Dated, Option<u64>)>>,
+    /// This device's clock beside the homeserver's, which dates what comes in.
+    clock: Arc<Clock>,
 }
 
 impl Left {
@@ -3296,26 +3784,65 @@ impl Left {
     /// reaction, an edit), and then "not among the items" would mean "unread above" for
     /// ever.
     ///
-    /// `unplaced` is the newest event the room held, where nothing said up to where the
-    /// reader had read (see `newest_where_unplaced`).
+    /// `unplaced` is what the room held, where nothing said up to where the reader had read.
     fn opened(
+        opened: Opened,
         left: Option<OwnedEventId>,
         room: &Room,
         focus: &Focus,
         pausing: &Arc<Pausing>,
-        unplaced: Option<OwnedEventId>,
+        unplaced: Unplaced,
     ) -> Arc<Self> {
         let then = left.clone().filter(|_| room.num_unread_messages() > 0);
         Arc::new(Self {
+            opened,
             place: Mutex::new((left, then)),
-            own_noted: Mutex::new((HashSet::new(), None)),
+            noted: Mutex::new((HashSet::new(), None)),
             noting: tokio::sync::Mutex::new(()),
             live: matches!(focus, Focus::Live),
             pausing: pausing.clone(),
             forwarded: tokio::sync::Mutex::new(forwarded_here().subscribe()),
             moved: tokio::sync::Notify::new(),
-            own_latest_before: Mutex::new(unplaced),
+            unplaced: Mutex::new(unplaced),
+            watching_since: Mutex::new(None),
+            clock: clock::of(&room.client()),
         })
+    }
+
+    /// `shown` without the line above what is new, where all that stands under it came in
+    /// before the reader's eyes (`seen_come_in`): nobody needs telling that a message they saw
+    /// appear is new. The place moves with it, for what comes once they look away; at the
+    /// server too, for an app that ends without a word and for the reader's other devices.
+    fn seen(
+        self: &Arc<Self>,
+        shown: Vec<Arc<TimelineItem>>,
+        timeline: &Arc<Timeline>,
+    ) -> Vec<Arc<TimelineItem>> {
+        let since = *self
+            .watching_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // (What was there then did not come in since, whatever the clocks say.)
+        let since = since.map(|(then, latest)| {
+            self.clock
+                .theirs(then)
+                .max(latest.map_or(0, |latest| latest.saturating_add(1)))
+        });
+        let Some(event) = since.and_then(|since| seen_come_in(&shown, since)) else {
+            return shown;
+        };
+        {
+            let mut place = self.place();
+            if place.1.is_some() {
+                place.1 = Some(event.clone());
+            }
+            place.0 = Some(event.clone());
+        }
+        if self.live {
+            self.noted.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(event.clone());
+            self.note_read(event.clone(), timeline);
+        }
+        with_new_line(shown, Some(&event))
     }
 
     /// Where the room was opened with nothing to say up to where the reader had read, the
@@ -3327,17 +3854,16 @@ impl Left {
     /// back than the filling of gaps goes, however far up the reader went (December 2026).
     /// Not where the reader has left at a place since: that one counts.
     fn under_own_latest(&self, items: &Vector<Arc<SdkItem>>) {
-        let mut before = self
-            .own_latest_before
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(newest) = before.as_ref() else {
+        let mut unplaced = self.unplaced.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*unplaced, Unplaced::No) && self.place().0.is_some() {
+            *unplaced = Unplaced::No;
+        }
+        if matches!(*unplaced, Unplaced::NothingYet) {
+            *unplaced = Unplaced::among(items);
+        }
+        let Unplaced::UpTo(newest) = &*unplaced else {
             return;
         };
-        if self.place().0.is_some() {
-            *before = None;
-            return;
-        }
         let Some(own) = items
             .iter()
             .rev()
@@ -3348,7 +3874,7 @@ impl Left {
         else {
             return;
         };
-        *before = None;
+        *unplaced = Unplaced::No;
         self.place().0 = Some(own);
     }
 
@@ -3372,10 +3898,7 @@ impl Left {
             return None;
         }
         let line = self.line()?;
-        let mut noted = self
-            .own_noted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
         let at = |event: &EventId| {
             shown.iter().position(|item| {
                 matches!(item.as_ref(), TimelineItem::Event { event_id: Some(id), .. } if id == event.as_str())
@@ -3412,19 +3935,23 @@ impl Left {
     }
 
     /// Where the reader has read the room up to one of their own messages that was sent from
-    /// here (`own_read`), notes so at the server, and on this device, without waiting for
-    /// it. Several sent at once are told one at a time, and only the last of those not told
-    /// yet. A place further down than that, which an app of theirs elsewhere noted, stays:
-    /// the SDK does not move it back.
+    /// here (`own_read`), notes so.
     fn note_own_read(self: &Arc<Self>, shown: &[Arc<TimelineItem>], timeline: &Arc<Timeline>) {
-        let Some(event) = self.own_read(shown) else {
-            return;
-        };
+        if let Some(event) = self.own_read(shown) {
+            self.note_read(event, timeline);
+        }
+    }
+
+    /// Notes that the reader has read the room up to `event`, the last in `noted`, at the
+    /// server and on this device, without waiting for it. Several at once are told one at a
+    /// time, and only the last of those not told yet. A place further down than that, which
+    /// an app of theirs elsewhere noted, stays: the SDK does not move it back.
+    fn note_read(self: &Arc<Self>, event: OwnedEventId, timeline: &Arc<Timeline>) {
         let (left, timeline) = (self.clone(), timeline.clone());
         matrix_sdk::executor::spawn(async move {
             let _one_at_a_time = left.noting.lock().await;
             let latest = left
-                .own_noted
+                .noted
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .1
@@ -3433,10 +3960,7 @@ impl Left {
                 return;
             }
             left.pausing.over().await;
-            match timeline
-                .send_single_receipt(ReceiptType::FullyRead, event.clone())
-                .await
-            {
+            match left.tell_read_to(&timeline, event.clone()).await {
                 // (Not sent where the server has it there or further down already.)
                 Ok(false) => {}
                 Ok(true) => {
@@ -3449,9 +3973,26 @@ impl Left {
                             event,
                         );
                 }
-                Err(e) => tracing::warn!("could not note one's own message as read: {e}"),
+                Err(e) => tracing::warn!("could not note up to where the room is read: {e}"),
             }
         });
+    }
+
+    /// Tells the server that the room is read up to `event`, and whether that was further down
+    /// than it had it. The user's mark "unread" goes with it (`take_mark_away`).
+    async fn tell_read_to(&self, timeline: &Timeline, event: OwnedEventId) -> Result<bool> {
+        let further = timeline.send_fully_read(event).await?;
+        self.take_mark_away(timeline.room()).await?;
+        Ok(further)
+    }
+
+    /// Takes the user's mark "unread" off `room`, which is read now: one that was there as the
+    /// conversation was opened, and none that they set here since (`marks.rs`).
+    async fn take_mark_away(&self, room: &Room) -> Result<()> {
+        if !self.opened.before_mark_of(room) {
+            room.set_unread_flag(false).await?;
+        }
+        Ok(())
     }
 
     fn place(&self) -> std::sync::MutexGuard<'_, (Option<OwnedEventId>, Option<OwnedEventId>)> {
@@ -3466,8 +4007,11 @@ impl Left {
     /// stands after it, and the way to what is new leads there.
     fn moved_to(&self, event: OwnedEventId) {
         let mut place = self.place();
-        if place.0.as_ref() != Some(&event) {
-            *place = (Some(event.clone()), Some(event));
+        // (Also where the line stands there already: what the reader saw come in moved it, and
+        // then nothing leads to it yet.)
+        let there = (Some(event.clone()), Some(event));
+        if *place != there {
+            *place = there;
             drop(place);
             self.moved.notify_one();
         }
@@ -3619,9 +4163,10 @@ async fn build(
             // (Not an ignored person's, whatever the server sends: see `ignored`.)
             .event_filter(move |event, rules| {
                 (default_event_filter(event, rules)
-                    || effect_message(event)
+                    || left_out_message(event)
                     || (invitations && call_invitation(event)))
                     && ignored.shows(event)
+                    && !crate::deleted_whole::went_along(event)
             })
             .build()
             .await?,
@@ -3759,6 +4304,14 @@ impl TimelineHandle {
             .clone()
     }
 
+    /// The turn to send in the room ([`crate::turns::Turn::take`]), for whatever adds to the
+    /// conversation: refused where somebody's changed identity holds that back (`held.rs`).
+    pub(crate) async fn turn_to_send(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = self.turn.take(&self.pausing).await;
+        crate::held::refuse_where_held(self.timeline().room()).await?;
+        Ok(turn)
+    }
+
     /// Queues a text message. A command at its start is done: `/me waves` goes out as
     /// something the sender does, and so on (see `said`); one that is not known is an
     /// error, and nothing is sent. Markdown in it (`**bold**`, `` `code` ``, lists, links, ...)
@@ -3813,7 +4366,7 @@ impl TimelineHandle {
         typed_too: bool,
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         settle(self.timeline().room()).await;
         self.recipients.refresh(self.timeline().room()).await;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
@@ -3869,7 +4422,7 @@ impl TimelineHandle {
         where_i_am: bool,
         to: Option<&str>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let place = crate::Place::new(latitude, longitude, uncertainty)?;
         let content = crate::places::message(place, description.as_deref(), where_i_am);
         settle(self.timeline().room()).await;
@@ -3936,7 +4489,7 @@ impl TimelineHandle {
         mentions: &[Mention],
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let emoticons = emoticons_for(text, self.timeline().room()).await;
         let people = nameable_for(text, self.timeline().room()).await;
         let content = compose(text, mentions, &emoticons, &people)?;
@@ -3991,8 +4544,11 @@ impl TimelineHandle {
         text: &str,
         preview: Option<&crate::OutgoingPreview>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
+        if item.content().is_poll() {
+            return Err(Error::PollNotEditable);
+        }
         let is_attachment = matches!(
             item.content().as_message().map(Message::msgtype),
             Some(
@@ -4015,8 +4571,13 @@ impl TimelineHandle {
             }
         } else {
             let emoticons = emoticons_for(text, self.timeline().room()).await;
-            // (As `compose` has it: the words as typed, and what Markdown makes of them.)
-            let formatted = FormattedBody::markdown(crate::quotes::ended(text));
+            // (As `compose` has it: the words as typed, and what Markdown makes of them. The one
+            // command that says how a message reads and not what it is can be given here too.)
+            let (text, all) = asks_to_hide(text).map_or((text, false), |words| (words, true));
+            if all && text.is_empty() {
+                return Err(Error::NothingSaid("spoiler".to_owned()));
+            }
+            let (text, formatted) = with_formatting(text.to_owned(), text, all);
             // Something one does stays that when its words are corrected.
             let msgtype = if matches!(
                 item.content().as_message().map(Message::msgtype),
@@ -4069,7 +4630,8 @@ impl TimelineHandle {
     }
 
     /// Adds the user's reaction `key` (an emoji) to a message, or takes it back if it is
-    /// there already.
+    /// there already. Taking it back is a deletion, and goes also where somebody's changed
+    /// identity holds back what is sent (`held.rs`).
     pub async fn toggle_reaction(&self, id: &str, key: &str) -> Result<()> {
         self.react(id, key, None).await
     }
@@ -4089,9 +4651,17 @@ impl TimelineHandle {
     ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
+        let timeline = self.timeline();
+        // (The SDK deletes one that was sent at once, not behind what waits in the room's queue,
+        // and takes one that still waits there out of it.)
+        let own = (item.reactions().get(key))
+            .is_some_and(|by| by.contains_key(timeline.room().own_user_id()));
+        if !own {
+            crate::held::refuse_where_held(timeline.room()).await?;
+        }
         // The SDK uses the name only for a new reaction to a remote event.
         // Reactions queued on a pending message keep their usual key alone.
-        self.timeline()
+        timeline
             .toggle_reaction_with_extra_content(&item.identifier(), key, extra)
             .await?;
         Ok(())
@@ -4112,16 +4682,35 @@ impl TimelineHandle {
 
     /// Sends a message on to another room the user is in, as a message of their own with
     /// the same words or the same file, which says where it was first written: whose it
-    /// was, in which room, which one and when (`forwards.rs`). A file is not fetched and
-    /// sent again: the new message points at the one the server already holds.
+    /// was, in which room, which one and when (`forwards.rs`). A file goes as a file of its
+    /// own: fetched, where this device does not hold it, and sent there as a new one is, with
+    /// all that was said of it (`forwarding.rs`).
+    ///
+    /// Of several files sent as one message, `id` can name one: with a space and its place in
+    /// `files` of [`EventBody::Gallery`] after the message's. That file goes by itself then.
     ///
     /// It is queued there as a message written there is: in its place among what is sent
-    /// in that room (`turns.rs`), shown there at once, and sent in the background.
+    /// in that room (`turns.rs`), shown there at once, and sent in the background. Returns
+    /// once it is queued: at once, but for a file that has to be fetched first.
     pub async fn forward(&self, id: &str, to_room_id: &str) -> Result<()> {
         let room = self.room_to_forward_to(to_room_id)?;
+        let Some(queueing) = self.forwarding(&[id], &[room]).await?.pop() else {
+            return Ok(());
+        };
+        let Queued {
+            mut updates,
+            transactions,
+            problem,
+        } = queueing
+            .await
+            .map_err(|_| Error::Outside(crate::words::t("the client has stopped")))?;
+        if let Some(problem) = problem {
+            return Err(Arc::into_inner(problem).unwrap_or(Error::UnknownMessage));
+        }
+        let Some(transaction) = transactions.into_iter().next() else {
+            return Ok(());
+        };
         // Once the server has it, it is a message sent from here (`own_read`).
-        let mut updates = room.client().send_queue().subscribe();
-        let transaction = self.queue_forward(id, &room).await?;
         matrix_sdk::executor::spawn(async move {
             loop {
                 match updates.recv().await {
@@ -4158,38 +4747,6 @@ impl TimelineHandle {
             .ok_or_else(|| Error::UnknownRoom(to_room_id.to_owned()))
     }
 
-    /// Queues the message with the item ID `id` in `room`, forwarded (see `forward`), in
-    /// that room's turn; the transaction it is sent under.
-    pub(crate) async fn queue_forward(&self, id: &str, room: &Room) -> Result<OwnedTransactionId> {
-        let _turn = self.turn.of(room.room_id()).take(&self.pausing).await;
-        let item = self.item(id).await?;
-        let msgtype = item
-            .content()
-            .as_message()
-            .ok_or(Error::UnknownMessage)?
-            .msgtype()
-            .clone();
-        let from = self.timeline().room().clone();
-        let mut content = serde_json::to_value(RoomMessageEventContent::new(msgtype))?;
-        if let (Some(origin), Some(fields)) = (
-            crate::forwards::origin_for_forward(&item, &from).await,
-            content.as_object_mut(),
-        ) {
-            fields.insert(
-                crate::forwards::UNSTABLE.to_owned(),
-                serde_json::to_value(origin)?,
-            );
-        }
-        settle(room).await;
-        let content = Raw::from_json(serde_json::value::to_raw_value(&content)?);
-        let queued = room
-            .send_queue()
-            .send_raw(content, "m.room.message".to_owned())
-            .await
-            .map_err(matrix_sdk_ui::timeline::Error::from)?;
-        Ok(queued.transaction_id().to_owned())
-    }
-
     /// Reports a message to those who run the user's homeserver, with a reason if one is
     /// given. Nobody in the room is told.
     pub async fn report(&self, id: &str, reason: Option<&str>) -> Result<()> {
@@ -4206,7 +4763,7 @@ impl TimelineHandle {
     /// Votes in a poll: for the answers with these IDs, in place of whatever the user
     /// chose there before. With none, the vote is taken back.
     pub async fn vote(&self, id: &str, answers: Vec<String>) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         let poll = item.event_id().ok_or(Error::NotSentYet)?.to_owned();
         let vote = UnstablePollResponseEventContent::new(answers, poll);
@@ -4239,7 +4796,7 @@ impl TimelineHandle {
         hidden: bool,
         to: Option<&str>,
     ) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
         let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
         let timeline = self.timeline();
@@ -4283,10 +4840,89 @@ impl TimelineHandle {
         Ok(())
     }
 
+    /// Change the original poll in place, as long as nobody has voted. The SDK counts any
+    /// response, even if the votes are hidden or a voter has taken their choice back; and the
+    /// server is asked for those that this conversation does not hold (`polls::may_have_votes`).
+    /// Without a connection that is an error, and nothing is changed. A vote that still crosses
+    /// the change counts for what was chosen, or for nothing (`polls::keep_ids`).
+    pub async fn edit_poll(
+        &self,
+        id: &str,
+        question: &str,
+        answers: &[String],
+        several: bool,
+        hidden: bool,
+    ) -> Result<()> {
+        let _turn = self.turn_to_send().await?;
+        let timeline = self.timeline();
+        let room = timeline.room();
+        let allowed = |item: &EventTimelineItem| {
+            room.state() == matrix_sdk::RoomState::Joined
+                && item.is_remote_event()
+                && item.content().is_poll()
+                && item.is_editable()
+        };
+        let original = self.item(id).await?;
+        let event_id = original.event_id().ok_or(Error::NotSentYet)?;
+        if !allowed(&original) {
+            return Err(Error::PollNotEditable);
+        }
+        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+        let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
+        let previous = body_of(&original);
+        let EventBody::Poll {
+            question: asked,
+            answers: offered,
+            max_selections,
+            ..
+        } = &previous
+        else {
+            return Err(Error::PollNotEditable);
+        };
+        crate::polls::keep_ids(&mut start.poll_start, asked, offered)?;
+        // Preserve a narrower limit set by another client when multiple choices stay on.
+        if several && *max_selections > 1 && (*max_selections as usize) < offered.len() {
+            start.poll_start.max_selections = start
+                .poll_start
+                .max_selections
+                .min((*max_selections).into());
+        }
+        let replacement = EditedContent::PollStart {
+            fallback_text: start.text.ok_or(Error::PollShape)?,
+            new_content: start.poll_start,
+        };
+        // Looking up the original may take a round trip, and so does asking for its votes.
+        // Check again in case a vote, another edit or the end of the poll arrived in the
+        // meantime.
+        let edit = room
+            .make_edit_event(event_id, replacement)
+            .await
+            .map_err(|e| match e {
+                EditError::Fetch(e) => Error::from(*e),
+                e => matrix_sdk_ui::timeline::Error::from(
+                    matrix_sdk_ui::timeline::EditError::RoomError(e),
+                )
+                .into(),
+            })?;
+        if crate::polls::may_have_votes(room, event_id).await? {
+            return Err(Error::PollNotEditable);
+        }
+        let now = self.item(id).await?;
+        if !Arc::ptr_eq(&timeline, &self.timeline())
+            || !allowed(&now)
+            || now.event_id() != Some(event_id)
+            || body_of(&now) != previous
+        {
+            return Err(Error::PollNotEditable);
+        }
+        timeline.send(edit).await?;
+        Ok(())
+    }
+
     /// Ends a poll: no more votes are taken, and everyone sees what was chosen. For the
     /// one who asked, and for those who keep order in the room.
     pub async fn end_poll(&self, id: &str) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let item = self.item(id).await?;
         let poll = item.event_id().ok_or(Error::NotSentYet)?.to_owned();
         let end = UnstablePollEndEventContent::new("The poll has ended.", poll);
@@ -4321,7 +4957,9 @@ impl TimelineHandle {
         Ok(())
     }
 
-    /// Deletes a message for everyone. What remains is a note that a message was deleted.
+    /// Deletes a message for everyone, with what it was corrected to (`deleted_whole.rs`).
+    /// What remains is a note that a message was deleted. The files of one's own go from the
+    /// homeserver after it, where that can delete them (`deleted_files.rs`).
     /// One that was not sent yet is only taken away here.
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.delete_with_reason(id, None).await
@@ -4336,7 +4974,11 @@ impl TimelineHandle {
         let reason = reason
             .map(str::trim)
             .filter(|r| !r.is_empty() && item.event_id().is_some());
-        self.timeline().redact(&item.identifier(), reason).await?;
+        if let Some(sent) = item.event_id() {
+            self.delete_whole(&item, sent, reason).await?;
+        } else {
+            self.take_back(&item).await?;
+        }
         // The SDK stops a room's sending when the server refuses a message, and starts it
         // again (`resume_sending_after_failures`, app.rs) only where trying again can mend
         // it. A message refused for good, deleted, left it stopped: what was written next
@@ -4356,7 +4998,7 @@ impl TimelineHandle {
 
     /// Queues a file with the same explicit reply and thread semantics as a text reply.
     pub async fn send_file_to(&self, file: Attachment, to: Option<&str>) -> Result<()> {
-        let _turn = self.turn.take(&self.pausing).await;
+        let _turn = self.turn_to_send().await?;
         let parts = FileParts::of(file, self.timeline().room()).await?;
         let in_reply_to = match to {
             Some(to) => Some(self.reply_event_id(to).await?),
@@ -4463,22 +5105,48 @@ impl TimelineHandle {
     /// alone, as their privacy says. A room the user marked as unread is read now, and the
     /// mark goes: the SDK takes it away only for a receipt outside every thread, and this
     /// timeline's receipts are for the main thread (threaded events are hidden in it).
-    /// Only a mark that was there before the receipt went: one set while it was on its way
-    /// stays. (The app sends one as its page is looked at again; a click there on "Mark as
-    /// unread" in the room's info, at once, was undone by the receipt it set off.)
+    /// Only a mark that was there before the receipt went, and that the user did not set here
+    /// while this conversation was open: such a one stays until the room is opened again
+    /// (`marks.rs`). (The app sends one as its page is looked at again; a click there on "Mark
+    /// as unread" in the room's info, at once, was undone by the receipt it set off.)
     pub async fn mark_as_read(&self) -> Result<()> {
         self.pausing
             .through(|| async {
                 let room = self.timeline().room().clone();
                 let marked = room.is_marked_unread();
                 let receipt = self.privacy.read_receipt(&room.client()).await;
-                self.timeline().mark_as_read(receipt).await?;
-                if marked && room.is_marked_unread() {
-                    room.set_unread_flag(false).await?;
+                let timeline = self.timeline();
+                // (With nothing in it to send one for, the SDK would only take the mark away.)
+                if timeline.latest_event_id().await.is_some() {
+                    timeline.mark_as_read(receipt).await?;
+                }
+                if marked {
+                    self.left.take_mark_away(&room).await?;
                 }
                 Ok(())
             })
             .await
+    }
+
+    /// Whether the reader has the end of the conversation before them, the app in front of
+    /// everything else: what comes in from now on, they see come, and no line above what is
+    /// new is drawn over it, and the room is noted as read up to there. Where they look away
+    /// (scroll up, put the app away, leave) the app says so before anything else.
+    pub fn watching(&self, watching: bool) {
+        let mut since = self
+            .left
+            .watching_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *since = watching.then(|| {
+            since.unwrap_or_else(|| {
+                let latest = self.timeline().room().latest_event_timestamp();
+                (
+                    self.left.clock.moment(),
+                    latest.map(|latest| latest.0.into()),
+                )
+            })
+        });
     }
 
     /// Notes that the user has read the conversation up to the event with this ID and
@@ -4493,29 +5161,71 @@ impl TimelineHandle {
     /// line after that event from now on, and `left_at` names it: it is where what is new
     /// begins when the reader is back. (Before, the line stayed where it was when the
     /// conversation was opened, the evening before, and the way to what is new led there:
-    /// far above what came in the night, 25 November 2026.)
+    /// far above what came in the night, 25 November 2026.) At once, whatever the server says:
+    /// on a slow connection the reader may be back before it has heard.
     pub async fn mark_left_at(&self, event_id: &str) -> Result<()> {
         self.pausing.over().await;
         let event = <&EventId>::try_from(event_id)?.to_owned();
         let timeline = self.timeline();
-        timeline
-            .send_single_receipt(ReceiptType::FullyRead, event.clone())
-            .await?;
+        self.left.moved_to(event.clone());
+        self.left.tell_read_to(&timeline, event.clone()).await?;
         let room = timeline.room();
         LEFT_AT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
                 (room.own_user_id().to_owned(), room.room_id().to_owned()),
-                event.clone(),
+                event,
             );
-        self.left.moved_to(event);
         Ok(())
     }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
-mod cache_tests;
+pub(crate) mod cache_tests;
+
+/// What `made` gives, on a stack as small as an app's thread may have one.
+#[cfg(test)]
+fn on_a_small_stack<T: Send + 'static>(made: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(made)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// What `made` gives, on a small stack, of "a deep kiln" whose formatting is without end: too
+/// deep, and then repeated in every paragraph; each as a message and as a correction of one.
+#[cfg(test)]
+pub(crate) fn formatted_without_end<T: Send + 'static>(
+    made: fn(&matrix_sdk::ruma::events::AnySyncTimelineEvent) -> T,
+) -> Vec<T> {
+    let deep = "<b>".repeat(15_000);
+    let many: Vec<String> = (0..400).map(|n| format!("<i a={n}>")).collect();
+    let repeated = format!("<p>{}{}", many.concat(), "<p>x".repeat(5_000));
+    on_a_small_stack(move || {
+        let mut all = Vec::new();
+        for html in [deep, repeated] {
+            let said = serde_json::json!({
+                "msgtype": "m.text", "body": "a deep kiln",
+                "format": "org.matrix.custom.html", "formatted_body": html,
+            });
+            let correction = serde_json::json!({
+                "msgtype": "m.text", "body": "* a deep kiln", "m.new_content": said,
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$first" },
+            });
+            for content in [said, correction] {
+                let event = serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message", "sender": "@hana:example.org", "event_id": "$kiln",
+                    "origin_server_ts": 1, "content": content,
+                }));
+                all.push(made(&event.unwrap()));
+            }
+        }
+        all
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -4527,6 +5237,74 @@ mod tests {
         caption_with_names, compose, describe, effect_of, reason_shown, safe_html, said,
         with_new_line,
     };
+
+    /// What `safe_html` makes of `html`, on a stack as small as an app's thread may have one.
+    fn safe_on_a_small_stack(html: String) -> Option<String> {
+        super::on_a_small_stack(move || safe_html(Some(&FormattedBody::html(html))))
+    }
+
+    #[test]
+    fn what_people_write_is_read_however_long_it_is() {
+        // As much as an event has room for, in the shortest elements there are.
+        for (html, piece) in [
+            ("<b>x</b>".repeat(8_000), "<b>x</b>"),
+            ("<p>x".repeat(16_000), "<p>x</p>"),
+            ("&amp;<br>".repeat(7_000), "&amp;<br>"),
+            ("é<br>".repeat(9_000), "é<br>"),
+            ("<a href=\"https://a.b\">x</a>".repeat(2_300), ">x</a>"),
+            (
+                format!("<table>{}</table>", "<tr><td>x</td></tr>".repeat(3_400)),
+                "<tr><td>x</td></tr>",
+            ),
+        ] {
+            let many = html.matches('x').count().max(html.matches("<br>").count());
+            let safe = safe_on_a_small_stack(html).unwrap();
+            assert_eq!(safe.matches(piece).count(), many, "{piece}");
+        }
+        let nested = |deep: usize| {
+            let (open, close) = ("<blockquote>".repeat(deep), "</blockquote>".repeat(deep));
+            safe_on_a_small_stack(format!("{open}x{close}"))
+        };
+        assert!(nested(90).unwrap().contains('x'));
+        // (The sanitizer takes away what is deeper than a hundred.)
+        assert_eq!(nested(450).map(|safe| safe.contains('x')), Some(false));
+        assert_eq!(nested(600), None);
+    }
+
+    /// Elements inside each other by the thousand ran the app out of stack, for whoever opened
+    /// the conversation; whatever is said to end them without doing so.
+    #[test]
+    fn a_message_too_deep_to_be_read_has_no_formatting() {
+        for deep in [
+            "<b>",
+            "<div>",
+            "<b><!--</b>-->",
+            "<b></i>",
+            "<b a='</b>'>",
+            "<table><td>",
+            "<b><textarea></b></textarea>",
+        ] {
+            let html = deep.repeat(60_000 / deep.len());
+            assert_eq!(safe_on_a_small_stack(html), None, "{deep}");
+        }
+        let hidden = format!("<style><!--</style>{}", "<b>".repeat(15_000));
+        assert_eq!(safe_on_a_small_stack(hidden), None);
+    }
+
+    /// HTML has formatting go on in every paragraph after it: a few kilobytes make millions of
+    /// elements, or of attributes.
+    #[test]
+    fn a_message_that_repeats_itself_without_end_has_no_formatting() {
+        let each = |count: usize, one: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(one).collect::<Vec<_>>().concat()
+        };
+        let many = each(400, &|n| format!("<i a={n}>"));
+        let html = format!("<p>{many}{}", "<p>x".repeat(5_000));
+        assert_eq!(safe_on_a_small_stack(html), None);
+        let one = each(8_000, &|n| format!(" a{n}"));
+        let html = format!("<p><i{one}>{}", "x<p>".repeat(90));
+        assert_eq!(safe_on_a_small_stack(html), None);
+    }
 
     #[test]
     fn updates_before_a_reply_load_starts_do_not_use_up_its_retries() {
@@ -4572,14 +5350,56 @@ mod tests {
             actionable: true,
             read_by: Vec::new(),
             highlighted: false,
+            names_room: false,
             effect: None,
+            effect_until: None,
             emoji_only: false,
             words: None,
             links: None,
+            typed: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,
+            folds: false,
         }
+    }
+
+    #[test]
+    fn only_a_small_change_of_the_room_folds() {
+        let standing = |change: Option<&str>| EventBody::Membership {
+            user_id: "@them:example.org".to_owned(),
+            display_name: None,
+            change: change.map(str::to_owned),
+            actor: "@me:example.org".to_owned(),
+            actor_name: None,
+            reason: None,
+        };
+        for change in [
+            "joined",
+            "left",
+            "invited",
+            "invitation_accepted",
+            "knocked",
+        ] {
+            assert!(standing(Some(change)).folds(), "{change}");
+        }
+        for change in [
+            "kicked",
+            "banned",
+            "kicked_and_banned",
+            "unbanned",
+            "knock_denied",
+        ] {
+            assert!(!standing(Some(change)).folds(), "{change}");
+        }
+        assert!(!standing(None).folds());
+        let state = |event_type: &str| EventBody::State {
+            event_type: event_type.to_owned(),
+        };
+        assert!(state("m.room.topic").folds());
+        assert!(!state("m.room.encryption").folds());
+        assert!(!state("m.room.power_levels").folds());
+        assert!(!EventBody::Redacted.folds());
     }
 
     /// The names of the messages, and "(new)" for the line, with the reader having left
@@ -4641,6 +5461,193 @@ mod tests {
             ),
             ["mine0", "mine"]
         );
+    }
+
+    /// Nothing that comes in while the reader looks at the end is marked as new: the line goes,
+    /// and what they wrote between changes nothing. Where something was there before they
+    /// looked, it stays, also as more comes in.
+    #[test]
+    fn what_is_seen_to_come_in_is_not_new() {
+        let at = |name: &str, own: bool, when: u64| {
+            let mut item = message(name, own);
+            if let TimelineItem::Event { timestamp, .. } = &mut item {
+                *timestamp = when;
+            }
+            std::sync::Arc::new(item)
+        };
+        let seen = |items: Vec<std::sync::Arc<TimelineItem>>| {
+            let left = <&EventId>::try_from("$a").unwrap();
+            super::seen_come_in(&with_new_line(items, Some(left)), 100).map(|id| id.to_string())
+        };
+        assert_eq!(seen(vec![at("a", false, 10)]), None);
+        assert_eq!(
+            seen(vec![at("a", false, 10), at("b", false, 100)]).as_deref(),
+            Some("$b")
+        );
+        assert_eq!(
+            seen(vec![
+                at("a", false, 10),
+                at("b", false, 101),
+                at("mine", true, 50),
+                at("c", false, 102),
+                at("", true, 103)
+            ])
+            .as_deref(),
+            Some("$c")
+        );
+        assert_eq!(
+            seen(vec![
+                at("a", false, 10),
+                at("b", false, 99),
+                at("c", false, 102)
+            ]),
+            None
+        );
+        // What no app shows does not count among what was there: something pinned, for one.
+        let changed = |event_type: &str| {
+            let mut item = message("change", false);
+            if let TimelineItem::Event {
+                timestamp, body, ..
+            } = &mut item
+            {
+                *timestamp = 50;
+                *body = EventBody::State {
+                    event_type: event_type.to_owned(),
+                };
+            }
+            std::sync::Arc::new(item)
+        };
+        let after = |event_type: &str| {
+            seen(vec![
+                at("a", false, 10),
+                changed(event_type),
+                at("b", false, 100),
+            ])
+        };
+        assert_eq!(after("m.room.pinned_events").as_deref(), Some("$b"));
+        assert_eq!(after("m.room.topic"), None);
+    }
+
+    /// Several files sent as one message are those files, each as it is alone, and in one line
+    /// what was said of them, or the first; one whose files say nothing is not a gallery.
+    #[test]
+    fn a_gallery_is_its_files() {
+        let sent = |content: serde_json::Value| -> EventBody {
+            let msgtype: MessageType = serde_json::from_value(content).unwrap();
+            super::describe_msgtype(&msgtype, msgtype.body().to_owned())
+        };
+        let files = serde_json::json!([
+            {
+                "itemtype": "m.image", "body": "harbour.jpg", "url": "mxc://example.org/a",
+                "info": { "w": 800, "h": 600, "mimetype": "image/jpeg" },
+            },
+            { "itemtype": "m.file", "body": "notes.pdf", "url": "mxc://example.org/b" },
+            {
+                "itemtype": "m.image", "filename": "cat.jpg", "url": "mxc://example.org/c",
+                "body": "it was the cat", "format": "org.matrix.custom.html",
+                "formatted_body": "it was <span data-mx-spoiler>the cat</span>",
+            },
+            {
+                "itemtype": "m.image", "filename": "kiln.jpg", "url": "mxc://example.org/d",
+                "body": "the **big** one", "format": "org.matrix.custom.html",
+                "formatted_body": "the <strong>big</strong> one",
+            },
+            { "itemtype": "org.example.smell", "body": "roses" },
+            { "itemtype": "m.video" },
+        ]);
+        let gallery = sent(serde_json::json!({
+            "msgtype": "dm.filament.gallery", "body": "**Two** things", "itemtypes": files,
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<strong>Two</strong> things<script>x()</script>",
+        }));
+        assert_eq!(gallery.preview(), "Two things");
+        let picture = super::SmallPicture::of(&gallery, false).unwrap();
+        assert!(picture.shown.contains("mxc://example.org/a"));
+        let EventBody::Gallery {
+            html, files: shown, ..
+        } = gallery
+        else {
+            panic!("not a gallery");
+        };
+        assert_eq!(html.as_deref(), Some("<strong>Two</strong> things"));
+        assert_eq!(
+            shown.iter().map(EventBody::preview).collect::<Vec<_>>(),
+            [
+                "[image] harbour.jpg",
+                "[file] notes.pdf",
+                "[image] Message with a spoiler",
+                "[image] the big one"
+            ]
+        );
+        assert!(!serde_json::to_string(&shown).unwrap().contains("the cat"));
+        let unsaid = sent(serde_json::json!({
+            "msgtype": "m.gallery", "body": "", "itemtypes": files,
+        }));
+        assert_eq!(unsaid.preview(), "[image] harbour.jpg");
+        let empty = sent(serde_json::json!({
+            "msgtype": "m.gallery", "body": "x", "itemtypes": [],
+        }));
+        assert!(matches!(empty, EventBody::Unsupported { .. }));
+    }
+
+    /// A small version of the shape of its picture stands in for it; a square cut out of a very
+    /// wide one does not.
+    #[test]
+    fn a_piece_of_a_picture_is_not_its_small_version() {
+        let small = |(w, h): (u32, u32), info: Option<(u32, u32)>| {
+            let mut content = serde_json::json!({
+                "msgtype": "m.image", "body": "wide.jpg", "url": "mxc://example.org/whole",
+                "info": { "w": w, "h": h, "thumbnail_url": "mxc://example.org/small" },
+            });
+            if let Some((w, h)) = info {
+                content["info"]["thumbnail_info"] = serde_json::json!({ "w": w, "h": h });
+            }
+            let msgtype: MessageType = serde_json::from_value(content).unwrap();
+            match super::describe_msgtype(&msgtype, msgtype.body().to_owned()) {
+                EventBody::Media { thumbnail, .. } => thumbnail.is_some(),
+                _ => panic!("not a picture"),
+            }
+        };
+        for (whole, of_it) in [
+            ((4_000, 3_000), (800, 600)),
+            // Rounded, cut by a little, or turned since it was measured.
+            ((4_000, 350), (800, 70)),
+            ((4_000, 3_001), (800, 601)),
+            ((1_200, 900), (320, 320)),
+            ((4_000, 3_000), (600, 800)),
+            ((4_000, 400), (80, 800)),
+        ] {
+            assert!(small(whole, Some(of_it)), "{of_it:?} of {whole:?}");
+        }
+        for (whole, piece) in [((4_000, 400), (320, 320)), ((500, 9_000), (320, 320))] {
+            assert!(!small(whole, Some(piece)), "{piece:?} of {whole:?}");
+        }
+        assert!(small((4_000, 400), None), "nothing said of its measures");
+    }
+
+    /// The SDK's filter leaves out the messages of types it does not know: a gallery and
+    /// Element's effects come into the conversation all the same, and an edit of one does not.
+    #[test]
+    fn messages_the_sdk_does_not_know_are_let_in() {
+        let let_in = |content: serde_json::Value| {
+            super::left_out_message(
+                &serde_json::from_value(serde_json::json!({
+                    "type": "m.room.message", "event_id": "$one", "sender": "@ann:example.org",
+                    "origin_server_ts": 1, "content": content,
+                }))
+                .unwrap(),
+            )
+        };
+        let of = |msgtype: &str| serde_json::json!({ "msgtype": msgtype, "body": "x" });
+        for known in ["dm.filament.gallery", "m.gallery", "nic.custom.confetti"] {
+            assert!(let_in(of(known)), "{known}");
+            let mut edit = of(known);
+            edit["m.new_content"] = of(known);
+            edit["m.relates_to"] =
+                serde_json::json!({ "rel_type": "m.replace", "event_id": "$before" });
+            assert!(!let_in(edit), "an edit of {known}");
+        }
+        assert!(!let_in(of("org.example.smell")));
     }
 
     fn emoji(name: &str) -> PackImage {
@@ -5066,6 +6073,178 @@ mod tests {
         // Sent as written: as written.
         let (_, html, who) = sent("/plain @smaltino");
         assert_eq!((html, who.len()), (None, 0));
+    }
+
+    /// An underlining goes as formatting alone: the plain text is without its marks, also
+    /// beside a mention and after `/me`; a message sent as written keeps them.
+    #[test]
+    fn an_underlining_is_not_in_the_plain_text() {
+        assert_eq!(
+            sent("do <u>not</u> **touch** it"),
+            (
+                "do not **touch** it".to_owned(),
+                Some("do <u>not</u> <strong>touch</strong> it".to_owned()),
+                Vec::new()
+            )
+        );
+        let (body, html, who) = sent("<u>@ann, look</u>");
+        assert_eq!(body, "@ann, look");
+        assert_eq!(who, ["@ann:example.org"]);
+        let html = html.unwrap();
+        assert!(
+            html.starts_with("<u><a href=") && html.ends_with("look</u>"),
+            "{html}"
+        );
+        assert_eq!(sent("/me <u>waves</u>").0, "waves");
+        assert_eq!(
+            sent("/plain <u>as is</u>"),
+            ("<u>as is</u>".to_owned(), None, Vec::new())
+        );
+    }
+
+    /// What is hidden (a spoiler) is in the formatting alone, and its writer gets it back in the
+    /// box: as formatted as any words are, with those it mentions.
+    #[test]
+    fn what_is_hidden_is_not_in_the_plain_text() {
+        let to = link("@ann:example.org", "ann");
+        for (typed, plain, html) in [
+            (
+                "it was ||Fin||",
+                "it was [Spoiler]",
+                "it was <||Fin||>".to_owned(),
+            ),
+            (
+                "/me saw ||*it*||",
+                "saw [Spoiler]",
+                "saw <||<em>it</em>||>".to_owned(),
+            ),
+            (
+                "/me is ||dead\n\nor not||",
+                "is [Spoiler]",
+                "<p>is <||dead||></p>\n<p><||or not||></p>\n".to_owned(),
+            ),
+            ("||@ann, look||", "[Spoiler]", format!("<||{to}, look||>")),
+            ("||a|| @ann", "[Spoiler] @ann", format!("<||a||> {to}")),
+            (
+                "<u>a</u> ||<u>b</u>|| `<u>`",
+                "a [Spoiler] `<u>`",
+                "<u>a</u> <||<u>b</u>||> <code>&lt;u&gt;</code>".to_owned(),
+            ),
+            (
+                "<u>a ||b|| c</u>",
+                "a [Spoiler] c",
+                "<u>a <||b||> c</u>".to_owned(),
+            ),
+            // The command, for all of it.
+            (
+                "/spoiler it **was**",
+                "[Spoiler]",
+                "<||it <strong>was</strong>||>".to_owned(),
+            ),
+            ("/Spoiler a || b", "[Spoiler]", "<||a || b||>".to_owned()),
+            (
+                "/shrug ||well||",
+                r"¯\_(ツ)_/¯ [Spoiler]",
+                r"¯\_(ツ)_/¯ <||well||>".to_owned(),
+            ),
+            // An answer right under a quote (`quotes.rs`).
+            (
+                "> a\nb ||c|| d",
+                "> a\nb [Spoiler] d",
+                "<blockquote>\n<p>a</p>\n</blockquote>\n<p>b <||c||> d</p>\n".to_owned(),
+            ),
+        ] {
+            let html = html
+                .replace("<||", "<span data-mx-spoiler>")
+                .replace("||>", "</span>");
+            let (body, formatted, _) = sent(typed);
+            assert_eq!((body.as_str(), formatted), (plain, Some(html)), "{typed}");
+        }
+        assert_eq!(sent("||@ann||").2, ["@ann:example.org"]);
+        assert_eq!(
+            sent("/plain ||as is||"),
+            ("||as is||".to_owned(), None, Vec::new())
+        );
+        assert!(matches!(
+            said("/spoiler"),
+            Err(crate::Error::NothingSaid(_))
+        ));
+        // An emoji of one's own is a picture there too, and everyone can be meant.
+        let wave = [emoji("wave")];
+        let content = compose("||:wave: @room||", &[], &wave, &[]).unwrap();
+        assert!(content.mentions.is_some_and(|m| m.room));
+        let MessageType::Text(text) = &content.msgtype else {
+            panic!()
+        };
+        assert!(
+            text.formatted
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("<span data-mx-spoiler><img ")
+        );
+        // As it is shown, and what its writer corrects.
+        let body = super::describe_msgtype(&content.msgtype, text.body.clone());
+        assert_eq!(body.preview(), "Message with a spoiler");
+        for editable in [true, false] {
+            let typed = body.typed(editable, None);
+            assert_eq!(typed.as_deref(), Some("||:wave: @room||"));
+        }
+        // And what is kept of the conversation elsewhere (`export.rs`).
+        let kept = body.saying("||:wave: @room||".to_owned());
+        assert!(matches!(kept, EventBody::Text { text, .. } if text == "||:wave: @room||"));
+    }
+
+    /// Under a file words go as they are typed; but what somebody hides is hidden there too.
+    #[test]
+    fn what_is_hidden_under_a_file_is_hidden() {
+        let (caption, who) = caption_with_names("||**Fin** wins||, @smaltino", &room());
+        let caption = caption.unwrap();
+        assert_eq!(caption.body, "[Spoiler], @smaltino");
+        let to = link("@claude:example.org", "smaltino");
+        assert_eq!(
+            caption.formatted.unwrap().body,
+            format!("<span data-mx-spoiler><strong>Fin</strong> wins</span>, {to}")
+        );
+        assert_eq!(who.len(), 1);
+        // The command for all of it is one here too, and no other is.
+        let caption = |typed: &str| caption_with_names(typed, &room()).0.unwrap();
+        let all = caption("/spoiler Fin");
+        assert_eq!(all.body, "[Spoiler]");
+        assert_eq!(
+            all.formatted.unwrap().body,
+            "<span data-mx-spoiler>Fin</span>"
+        );
+        for typed in ["/spoiler", "/spoilers Fin", "/me waves"] {
+            assert_eq!(caption(typed).body, typed);
+        }
+        assert!(
+            caption_with_names("**Fin** wins", &room())
+                .0
+                .unwrap()
+                .formatted
+                .is_none()
+        );
+    }
+
+    /// Nobody is asked for the page of a link that will be hidden.
+    #[test]
+    fn a_hidden_link_is_not_asked_about() {
+        let first = super::first_link_written;
+        assert_eq!(
+            first("see https://a.example/b").as_deref(),
+            Some("https://a.example/b")
+        );
+        assert_eq!(first("||https://a.example/b||"), None);
+        assert_eq!(first("/spoiler https://a.example/b"), None);
+        assert_eq!(
+            first("/me https://a.example/b").as_deref(),
+            Some("https://a.example/b")
+        );
+        assert_eq!(
+            first("||https://a.example/b|| https://c.example").as_deref(),
+            Some("https://c.example")
+        );
     }
 
     /// A mention that was chosen stays as it was, and a name typed beside it is one too.

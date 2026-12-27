@@ -18,6 +18,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Developer
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,6 +73,7 @@ class SourcesTest : AppTest() {
             }
         }
         waitFor("the source", hasTestTag("event-source"))
+        overTheWholeScreen("the source", hasTestTag("event-source"))
     }
 
     private fun copied(): String {
@@ -113,7 +115,7 @@ class SourcesTest : AppTest() {
         runBlocking {
             val jons = jon.openTimeline(room, object : TimelineListener {
                 override fun onUpdate(items: List<net.oele.smaltino.core.TimelineItem>) {}
-            })
+            }).kept()
             jons.sendText(words)
         }
         waitFor("jon's message", hasText(words))
@@ -130,14 +132,13 @@ class SourcesTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
-        app.onNodeWithTag("me").performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.ABOUT)
         waitFor("the switch", hasTestTag("developer-mode-on"))
         app.onNodeWithTag("developer-mode-on").performScrollTo()
         themedShots("devtools-setting")
         app.onNodeWithTag("developer-mode-on").performClick()
         waitFor("switched on", hasTestTag("developer-mode-off"))
-        back()
+        leaveSettings()
         waitFor("the list", hasText("Sources"))
         app.onNodeWithText("Sources").performClick()
         waitFor("the message", hasText(words))

@@ -53,6 +53,8 @@ enum class Drawing(private val lines: String) {
     Public(circle(12f, 12f, 9f) + "M3 12h18M12 3c2.3 2.4 3.5 5.4 3.5 9s-1.2 6.6-3.5 9c-2.3-2.4-3.5-5.4-3.5-9s1.2-6.6 3.5-9Z"),
     Edit("M13 20h8M16.5 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"),
     Close("M18 6 6 18M6 6l12 12"),
+    // The key that takes away what stands before the cursor.
+    Backspace("M21 5H8.5L2 12l6.5 7H21a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1ZM17 9.5l-5 5M12 9.5l5 5"),
     // A paper clip, as Material's "attach file" but upright.
     Microphone("M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3ZM5 11a7 7 0 0 0 14 0M12 18v4"),
     MicrophoneOff("M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3ZM5 11a7 7 0 0 0 14 0M12 18v4M4 3l16 18"),
@@ -111,6 +113,7 @@ enum class Drawing(private val lines: String) {
     Format("M5 6h14M12 6v13M8 19h8"),
     Bold("M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"),
     Italic("M10 5h8M6 19h8M14 5l-4 14"),
+    Underline("M7 4v7a5 5 0 0 0 10 0V4M6 20h12"),
     Strike("M5 12h14M16 7.5C15.5 6 14 5 12 5c-2.5 0-4 1.3-4 3 0 1.5 1 2.4 3 3M8 16.5c.5 1.5 2 2.5 4 2.5 2.5 0 4-1.3 4-3 0-.8-.3-1.5-1-2"),
     Code("M9 8l-4 4 4 4M15 8l4 4-4 4"),
     Link("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"),
@@ -127,6 +130,8 @@ enum class Drawing(private val lines: String) {
     // A shield: the account vouches for a device, or does not.
     Verified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM9 12l2 2 4-4"),
     Unverified("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10ZM12 8v4M12 16h.01"),
+    // A painter's palette: how the app looks, in the settings.
+    Palette("M12 3a9 9 0 0 0 0 18c1.4 0 2.2-1 2.2-2.1 0-1.5-1.2-1.8-1.2-3 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.2 17 3 12 3ZM7.5 12h.01M9.5 7.8h.01M14.5 7.5h.01"),
     // The same shield bare, for who may do what in a room ("Roles & permissions"); and a
     // number sign, for what a room is called by the server (its ID).
     Shield("M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"),

@@ -134,6 +134,26 @@ test("a list of one's own is made, filled from a conversation's menu, narrowed, 
   await shot(page, "empty-list");
   await page.getByRole("button", { name: "Choose conversations" }).click();
   await editing.getByRole("button", { name: "Cancel" }).click();
+  // Put in it, and taken out again while it is the list that is shown: its row goes, what was asked stays.
+  await chip(page, /^Work & play/).click();
+  const kilns = page.getByRole("dialog", { name: "Lists with Kiln" });
+  const listsOfKiln = async () => {
+    await row(page, "Kiln").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Lists…" }).click();
+  };
+  await listsOfKiln();
+  await kilns.getByRole("checkbox", { name: "Family" }).check();
+  await expect(kilns.getByText("1 conversation", { exact: true })).toBeVisible();
+  await kilns.getByRole("button", { name: "Done" }).click();
+  await chip(page, "Family").click();
+  await expect(names(page)).toHaveText(["Kiln"]);
+  await listsOfKiln();
+  await kilns.getByRole("checkbox", { name: "Family" }).uncheck();
+  await expect(names(page)).toHaveCount(0);
+  await expect(page.getByText("Nothing in this list yet.")).toBeVisible();
+  await expect(kilns.getByRole("checkbox", { name: "Family" })).not.toBeChecked();
+  await kilns.getByRole("button", { name: "Done" }).click();
+  await expect(kilns).toHaveCount(0);
   await listMenu(page, "Family", "Move left");
   await expect(filters(page).locator(".own-list bdi")).toHaveText(["Family", "Work & play 🏺"]);
 

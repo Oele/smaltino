@@ -169,7 +169,7 @@ struct Device {
     /// service's address and its secret.
     #[serde(default)]
     data: DeviceData,
-    /// How the homeserver's rules want it announced: with a sound, where `sound` is said.
+    /// How the homeserver's rules want it announced (`Device::sounds`).
     #[serde(default)]
     tweaks: Value,
 }
@@ -184,6 +184,11 @@ struct DeviceData {
     /// made with something else there is passed on without it (`Device::account`).
     #[serde(default)]
     account: Value,
+    /// Whether the device is woken for several accounts, of which this is one (`true`): how
+    /// much is unread is then for the app to add up (`Device::among_several`). Read leniently
+    /// too.
+    #[serde(default)]
+    several: Value,
 }
 
 /// The longest tag of an account that is passed on (the apps' are 32 characters): it goes
@@ -191,6 +196,23 @@ struct DeviceData {
 const ACCOUNT_TAG_AT_MOST: usize = 64;
 
 impl Device {
+    /// Whether it is to be heard: where the rules said a `sound`. The specification has the
+    /// tweaks by name (`{"sound": "default"}`); a homeserver may also send them as its rules
+    /// hold them, a list of actions (`[{"set_tweak": "sound", "value": "default"}]`: Lattice
+    /// did in November 2026), and then an iPhone got every notification in silence.
+    fn sounds(&self) -> bool {
+        let sound = match &self.tweaks {
+            Value::Array(actions) => actions
+                .iter()
+                .find(|action| action["set_tweak"] == "sound")
+                .map(|action| &action["value"]),
+            tweaks => tweaks.get("sound"),
+        };
+        sound
+            .and_then(Value::as_str)
+            .is_some_and(|sound| !sound.is_empty())
+    }
+
     /// The tag of the account the pusher is for, where it was made with one that can be
     /// passed on.
     fn account(&self) -> Option<&str> {
@@ -198,6 +220,12 @@ impl Device {
             .account
             .as_str()
             .filter(|tag| !tag.is_empty() && tag.len() <= ACCOUNT_TAG_AT_MOST)
+    }
+
+    /// Whether the device is woken for other accounts too: a homeserver's number is then not
+    /// the one for the app's icon.
+    fn among_several(&self) -> bool {
+        self.data.several == Value::Bool(true)
     }
 }
 
@@ -382,21 +410,25 @@ impl Gateway {
             .and_then(|counts| counts.unread);
         let mut aps = serde_json::Map::new();
         let mut told = serde_json::Map::new();
-        // How much is unread, on the app's icon: also when that is all there is to say, as
-        // when the user read on another device.
-        if let Some(unread) = unread {
-            aps.insert("badge".into(), json!(unread));
-        }
         let announced = notification.event_id.is_some();
+        // How much is unread, on the app's icon: also when that is all there is to say, as
+        // when the user read on another device. iOS itself puts it there, and at nothing takes
+        // away every notification of the app, those of its other accounts too: with several,
+        // the app is told the number and does both. (Where there is something new its extension
+        // adds up the number before iOS sees it.)
+        if let Some(unread) = unread {
+            if announced || !device.among_several() {
+                aps.insert("badge".into(), json!(unread));
+            } else {
+                told.insert("unread".into(), json!(unread));
+            }
+        }
         if let Some(event) = &notification.event_id {
             // That there is something new, in words the app brings along; which event in
             // which room, for the app to open, and to rewrite the notification with.
             aps.insert("alert".into(), json!({ "loc-key": "New message" }));
             aps.insert("mutable-content".into(), json!(1));
-            if device.tweaks["sound"]
-                .as_str()
-                .is_some_and(|sound| !sound.is_empty())
-            {
+            if device.sounds() {
                 aps.insert("sound".into(), json!("default"));
             }
             told.insert("event_id".into(), json!(event));
@@ -405,12 +437,17 @@ impl Gateway {
                 aps.insert("thread-id".into(), json!(room));
                 told.insert("room_id".into(), json!(room));
             }
-            // And whose it is, where the app tagged the pusher with its account.
-            if let Some(account) = device.account() {
-                told.insert("account".into(), json!(account));
-            }
-        } else if unread.is_none() {
+        } else if unread.is_some() {
+            // Read on another device: iOS wakes the app for it, out of sight, to take away
+            // what it said of messages read since. (An app from before December 2026 does
+            // not ask to be woken: it gets the number alone.)
+            aps.insert("content-available".into(), json!(1));
+        } else {
             return Ok(true);
+        }
+        // And whose it is, where the app tagged the pusher with its account.
+        if let Some(account) = device.account() {
+            told.insert("account".into(), json!(account));
         }
         told.insert("aps".into(), Value::Object(aps));
         // At once, unless it is only a number, or "low" was said of it.
@@ -699,17 +736,16 @@ fn on_the_internet(ip: IpAddr) -> bool {
                 return on_the_internet(IpAddr::V4(ip));
             }
             let s = ip.segments();
-            !(ip.is_unspecified()
-                || ip.is_loopback()
-                || ip.is_multicast()
-                // An IPv4 address the old way (`::127.0.0.1`).
-                || s[..6].iter().all(|&segment| segment == 0)
-                // Unique local (a private network's) and link-local.
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                // For documentation, and IPv4 behind NAT64 (which may be anyone's).
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || (s[0] == 0x0064 && s[1] == 0xff9b))
+            // What the internet's addresses are given out from, which leaves out this device's,
+            // a private network's, a link's, and an IPv4 address written as one of these
+            // (`::127.0.0.1`, `::ffff:0:10.0.0.1`, behind NAT64).
+            (s[0] & 0xe000) == 0x2000
+                // The IETF's own in it (with Teredo, which has an IPv4 address inside), 6to4
+                // (which has one too), and what is for documentation.
+                && !(s[0] == 0x2001 && s[1] < 0x0200)
+                && s[0] != 0x2002
+                && !(s[0] == 0x2001 && s[1] == 0x0db8)
+                && !(s[0] == 0x3fff && s[1] < 0x1000)
         }
     }
 }
@@ -888,7 +924,12 @@ mod tests {
             "https://169.254.169.254/latest/meta-data",
             "https://[fe80::1]/push",
             "https://[fd12:3456::1]/push",
+            "https://[fec0::1]/push",
             "https://[64:ff9b::a00:1]/push",
+            "https://[::ffff:0:10.0.0.1]/push",
+            "https://[2002:7f00:1::]/push",
+            "https://[2001:0:7f00:1::1]/push",
+            "https://[2001:db8::1]/push",
             "https://224.0.0.1/push",
             "https://255.255.255.255/push",
             "file:///etc/passwd",

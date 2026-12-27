@@ -13,10 +13,11 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-11-14: the mark on the key of a backup that was
-// disabled. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
+// disabled. And on 2026-12-26: the module `early_requests`. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
 // smaltino repository.
 
 mod cache;
+mod early_requests;
 mod event_enums;
 mod machine;
 #[cfg(feature = "qrcode")]

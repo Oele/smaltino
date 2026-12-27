@@ -4,9 +4,9 @@ import { createPortal } from "react-dom";
 import { type MenuPoint, overPage, useMenuMarks, useMenuPlace } from "./ContextMenu";
 import type { Client, Notifying, RoomSummary, Tending } from "./core";
 import { ConfirmDialog } from "./Dialog";
+import { pictureId } from "./hue";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
-import { RoomLists } from "./OwnLists";
 import { SectionHeader } from "./SectionHeader";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -101,7 +101,7 @@ export function ReportRoomDialog({ client, room, onClose, onSaid }: {
  * What the user can do about a room from the list, behind the dots on its row: keep it
  * among the favourites, mark it as unread or read, choose how much to hear of it, and
  * report or leave it, after saying so once more in a dialog.
- * `onLeft` is called once it is left.
+ * `onLeft` is called once it is left, `onLists` to ask which of the user's own lists it is in.
  * All of it is there at once, from what the list knows, as on Android; how the room is
  * kept now is asked when the menu opens, and followed while it is open, and only the choice
  * of how much is heard waits for it. A right click on the row opens
@@ -115,12 +115,14 @@ export function RoomMenu({
   client,
   room,
   pointer,
+  onLists,
   onLeft,
   onSaid,
 }: {
   client: Client;
   room: RoomSummary;
   pointer?: MenuPoint;
+  onLists: () => void;
   onLeft?: () => void;
   onSaid: (text: string) => void;
 }) {
@@ -143,7 +145,7 @@ export function RoomMenu({
   }, [at]);
   const [tending, setTending] = useState<Tending>();
   const [problem, setProblem] = useState<string>();
-  const [asking, setAsking] = useState<"lists" | "report" | "leave">();
+  const [asking, setAsking] = useState<"report" | "leave">();
   const name = room.name || t("Unnamed room");
   // Asked as it opens, and again whenever what holds may have changed while it is open: a
   // choice made in the room's info beside it, the account's rules as sync brings them (a
@@ -239,7 +241,7 @@ export function RoomMenu({
               <ListRow
                 aria-hidden="true"
                 headline={name}
-                leading={{ avatar: { client, id: room.id, url: room.avatar_url, name } }}
+                leading={{ avatar: { client, id: pictureId(room), url: room.avatar_url, name } }}
                 density="one-line"
                 highlight="bleed"
                 emphasized
@@ -270,7 +272,7 @@ export function RoomMenu({
                   {...item}
                   onClick={() => {
                     setAt(undefined);
-                    setAsking("lists");
+                    onLists();
                   }}
                 />
               )}
@@ -331,7 +333,6 @@ export function RoomMenu({
           </div>,
           overPage(),
         )}
-      {asking === "lists" && <RoomLists client={client} room={room} onClose={() => setAsking(undefined)} />}
       {asking === "report" && (
         <ReportRoomDialog client={client} room={room} onClose={() => setAsking(undefined)} onSaid={onSaid} />
       )}

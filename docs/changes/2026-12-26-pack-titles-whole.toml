@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "The pages that add emoji and sticker packs from elsewhere show their whole title, also with large text."
+nl = "De pagina's waarmee je emoji- en stickerpakketten van elders toevoegt, tonen hun hele titel, ook bij grote tekst."
+es = "Las páginas para añadir paquetes de emojis y stickers de otros sitios muestran su título entero, también con texto grande."

@@ -70,7 +70,7 @@ final class EmojiWordsTests: RoomTest {
     /// conversation of `room`, and goes back into it.
     private func choose(_ code: String, back room: String) {
         back()
-        openSettings()
+        openSettings("language")
         reach(element("language-\(code)"), "the languages")
         element("language-\(code)").tap()
         closeAccount()

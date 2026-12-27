@@ -45,13 +45,20 @@ import net.oele.smaltino.t
 /** How long a join goes on before it is said that it can take minutes, in milliseconds. */
 private const val JOIN_TAKES_LONG = 5_000L
 
+/**
+ * How long those words stand in a list's row before the room is no longer gone to by itself, in
+ * milliseconds: until they can have been read, the user still waits.
+ */
+private const val JOIN_WORDS_READ = 3_000L
+
 /** Why a join failed that nothing on the screen waits for any more, for [JoinFailedToast] to say. */
 private val failedLater = mutableStateOf<Told?>(null)
 
 /**
  * Joining from one place: a screen or a dialog, whose [scope] ends as it is closed, or
  * ([inList]) a row of a list. That place waits for the room until it is closed; and in a list,
- * where there is nothing to close, until it was said that nobody needs to wait.
+ * where there is nothing to close, until it was said that nobody needs to wait, and there was
+ * time to read that.
  */
 class RoomJoin(private val scope: CoroutineScope, private val inList: Boolean = false) {
     /** Whether a room is being joined from here. */
@@ -67,9 +74,12 @@ class RoomJoin(private val scope: CoroutineScope, private val inList: Boolean = 
         joining = true
         long = false
         scope.launch {
+            var read = false
             val saying = launch {
                 delay(JOIN_TAKES_LONG)
                 backOnMain { long = true }
+                delay(JOIN_WORDS_READ)
+                backOnMain { read = true }
             }
             // To its end, also when this place is closed on the way (as `carriedThrough`, and
             // here a failure is told all the same).
@@ -83,7 +93,7 @@ class RoomJoin(private val scope: CoroutineScope, private val inList: Boolean = 
             val open = isActive
             saying.cancel()
             withContext(NonCancellable + Dispatchers.Main.immediate) {
-                val waitedFor = open && !(inList && long)
+                val waitedFor = open && !(inList && read)
                 joining = false
                 long = false
                 outcome.fold(

@@ -1,9 +1,9 @@
 import SwiftUI
 
-/// The way to the account's screen over the room list: the user's own picture (or their
+/// The way to the settings over the room list: the user's own picture (or their
 /// letter in their colour) and their name beside it, at the start of the bar, as Android has
 /// them at the top of its list (ui/Rooms.kt, `Me`), rather than a drawing of anyone. Asked of
-/// the server again each time `again` changes: when the account's screen, where they can be
+/// the server again each time `again` changes: when the settings, where they can be
 /// changed, is closed.
 ///
 /// The name is one line in the bar, which keeps its height and caps the size of its text, as
@@ -16,7 +16,7 @@ struct AccountPicture: View {
     var again = false
     /// Its picture only, without the name: at the top of the list made compact (ListFold.swift).
     var pictureOnly = false
-    /// Opens the account's screen.
+    /// Opens the settings.
     let open: () -> Void
     @State private var me: Person?
 

@@ -12,6 +12,8 @@ import { ErrorText, errorWords } from "./ErrorText";
  */
 export function Dialog({
   title,
+  name = title,
+  className,
   onClose,
   back,
   page,
@@ -20,6 +22,9 @@ export function Dialog({
   children,
 }: {
   title: string;
+  /** What the dialog as a whole is called to a screen reader, where its title changes with its page. */
+  name?: string;
+  className?: string;
   onClose: () => void;
   /** On a page behind another: the way back to that, before the title. Escape goes there too. */
   back?: { label: string; onClick: () => void };
@@ -64,7 +69,8 @@ export function Dialog({
     <dialog
       ref={ref}
       role={role}
-      aria-label={title}
+      className={className}
+      aria-label={name}
       onCancel={(event) => {
         // (Only its own, as below.)
         if (event.target !== ref.current) return;

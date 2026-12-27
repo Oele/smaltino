@@ -17,13 +17,13 @@
 //! of four on asaroton of `those_in_a_room_know_the_device_of_someone_who_joins_within_seconds`
 //! (2026-12-02); after accepting an invitation, the one who joined learned those of the
 //! others that late (until `App::learn_devices`), and now and then the inviter the joiner's.
-//! Meanwhile a request to verify from them is dropped (the SDK takes one only from a device
-//! it knows), and their messages carry a warning of a device unknown.
+//! Meanwhile a request to verify from them waits (the SDK takes one only from a device it
+//! knows; `Verifier::learn_who_asks`), and their messages carry a warning of a device unknown.
 //!
 //! So after anything that can make the SDK follow someone new, every change to what the SDK
 //! keeps of a room (which sync answers and loaded member lists make), the people followed are
 //! counted, and when there are more than before, the encryption sync is nudged
-//! (`Verifier::nudge`): its long poll returns at once, and the SDK sends what it has queued,
+//! (`Nudges::nudge`): its long poll returns at once, and the SDK sends what it has queued,
 //! the queries among it. The SDK stays the one that sends them, so that none goes out twice.
 //! A nudge is a to-device message to this very device, which comes back on the encryption
 //! sync and changes no room, so it sets nothing off here; and as the SDK never stops
@@ -41,7 +41,7 @@ use std::sync::Arc;
 use matrix_sdk::Client;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-use crate::{Subscription, verification::Verifier};
+use crate::{Subscription, nudges::Nudges};
 
 /// How many people the SDK follows the devices of, this user among them; `None` where it
 /// cannot say (the stores closed for a pause).
@@ -56,9 +56,9 @@ async fn followed(client: &Client) -> Option<usize> {
 
 /// Nudges the encryption sync whenever the SDK has begun to follow someone new: see the top
 /// of this file.
-pub(crate) fn ask_at_once(client: &Client, verifier: &Arc<Verifier>) -> Subscription {
+pub(crate) fn ask_at_once(client: &Client, nudges: &Arc<Nudges>) -> Subscription {
     let mut changes = client.room_info_notable_update_receiver();
-    let (client, verifier) = (client.clone(), verifier.clone());
+    let (client, nudges) = (client.clone(), nudges.clone());
     Subscription::spawn(async move {
         let mut before = followed(&client).await.unwrap_or(0);
         loop {
@@ -84,7 +84,7 @@ pub(crate) fn ask_at_once(client: &Client, verifier: &Arc<Verifier>) -> Subscrip
                     new = now - before,
                     "nudging the encryption sync to ask for the devices of people newly followed"
                 );
-                verifier.nudge().await;
+                nudges.nudge().await;
             }
             before = now;
         }

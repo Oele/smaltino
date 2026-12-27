@@ -23,7 +23,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.height
@@ -38,14 +37,15 @@ import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.LightColors
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The settings, drawn as the other lists are (ListRow, SectionHeader): the account's four
- * tabs, the room's settings, and the forms that choose (exporting, a poll, an emoji of one's
+ * The settings, drawn as the other lists are (ListRow, SectionHeader): the pages of
+ * the settings, a room's settings, and the forms that choose (exporting, a poll, an emoji of one's
  * own, a new room, what parental control allows). A switch is a row that is one switch to a
  * screen reader, the whole row turning it; a row that does something has its drawing 16 from
  * the card's edge and its words 16 after it, and is red where it cannot be undone; a group's
@@ -291,7 +291,7 @@ class SettingsLookTest : AppTest() {
     private val afterDrawing = 72f
 
     @Test
-    fun theAccountsTabs() {
+    fun theSettingsPages() {
         register("pia$run", "pia-secret-1")
         val first = First(peer("pia$run", "pia-secret-1"))
         waitUntil("the first device to vouch for itself") { first.security.get()?.device == DeviceTrust.VERIFIED }
@@ -343,16 +343,33 @@ class SettingsLookTest : AppTest() {
         app.onNodeWithTag("lock-remove").performClick()
         waitUntil("the lock off") { !AppLock.on }
 
-        // Who is signed in, and about the app.
-        accountTab("profile")
-        waitFor("the facts", hasText(first.client.userId()))
-        still("profile")
+        // The list of the subjects: rows with a drawing, those that say how they stand taller.
+        openSettings()
+        still("list")
         checks {
-            header("About", inCard)
+            for (page in SettingsPage.entries) {
+                rowAtLeast(page.key, hasTestTag("settings-${page.key}"), 56)
+                if (page != SettingsPage.ACCOUNT) words(page.key, hasText(page.title) and hasAnyAncestor(hasTestTag("settings-list")), afterDrawing)
+            }
+        }
+
+        // About the app.
+        openSettings(SettingsPage.ABOUT)
+        waitFor("the facts", hasText(first.client.userId()))
+        still("about")
+        checks {
             for (fact in listOf("This device", "Version")) {
                 row(fact, hasText(t(fact)) and hasAnyAncestor(hasTestTag("about")), 72)
                 words(fact, hasText(t(fact)) and hasAnyAncestor(hasTestTag("about")), inCard)
             }
+        }
+
+        // Who is signed in.
+        openSettings(SettingsPage.ACCOUNT)
+        waitFor("the way to a further account", hasTestTag("add-account"))
+        app.onNodeWithTag("add-account").performScrollTo()
+        still("profile")
+        checks {
             header("Accounts", inCard)
             row("adding an account", hasTestTag("add-account"), 56)
             words("adding an account", "Add account", afterDrawing)
@@ -386,13 +403,10 @@ class SettingsLookTest : AppTest() {
         app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasTestTag("delete-password")).fetchSemanticsNodes().isEmpty() }
 
-        // The settings, a screen at a time.
-        accountTab("settings")
+        // The settings, a page at a time.
+        openSettings(SettingsPage.NOTIFICATIONS)
         waitFor("the switch for notifications", switchTagged("notify"))
         waitFor("whether push works", hasTestTag("push"))
-        // (The tabs share how far down they are: back at the top, as the tab opens itself.)
-        app.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollBy)).onFirst()
-            .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -100_000f) }
         still("notifications")
         checks {
             // (Google Play's build has no "Stay connected".)
@@ -412,26 +426,36 @@ class SettingsLookTest : AppTest() {
                 chips(group, listOf("All messages", "Mentions and keywords"), inCard)
             }
         }
-        app.onNodeWithTag("show-media").performScrollTo()
+        openSettings(SettingsPage.PRIVACY)
+        waitFor("the switch of read receipts", switchTagged("read-receipts"))
         still("privacy")
+        checks { for (tag in listOf("read-receipts", "online-status", "previews", "maps")) switchRow(tag, tag, inCard) }
+        openSettings(SettingsPage.CONVERSATIONS)
+        waitFor("when pictures show", hasTestTag("show-media"))
+        still("conversations")
         checks {
-            for (tag in listOf("read-receipts", "online-status", "previews", "maps", "invite-pictures")) switchRow(tag, tag, inCard)
             header("Show pictures and videos", inCard)
+            segments("show-media", listOf("always", "private_rooms", "never"), "private_rooms")
+            for (tag in listOf("invite-pictures", "send-smaller", "adult-rooms", "effects")) switchRow(tag, tag, inCard)
         }
+        openSettings(SettingsPage.APPEARANCE)
         app.onNodeWithTag("text-size").performScrollTo()
         still("appearance")
         checks {
-            for (tag in listOf("adult-rooms", "send-smaller")) switchRow(tag, tag, inCard)
-            for (title in listOf("Language", "Appearance", "Text size")) header(title, inCard)
+            for (title in listOf("Appearance", "Text size")) header(title, inCard)
             segments("appearance", listOf("system", "light", "dark", "black"), "system")
             segments("text-size", listOf("normal", "larger", "largest"), "normal")
-            segments("show-media", listOf("always", "private_rooms", "never"), "private_rooms")
+            for (tag in listOf("font-interface", "font-chat")) select(tag, inCard)
+        }
+        openSettings(SettingsPage.LANGUAGE)
+        still("language")
+        checks {
             // (The one the app was started in, where a test run chose one: `-e smaltinoLanguage nl`.)
             val language = Language.ALL.firstOrNull { it.first == Language.chosen(instrumentation.targetContext) }?.second
             chips("language", listOf("As the device has it", "English", "Nederlands"), inCard, chosen = language ?: "As the device has it")
-            for (tag in listOf("font-interface", "font-chat")) select(tag, inCard)
         }
         // Parental control, once it has a code: the switch, what is allowed, the code.
+        openSettings(SettingsPage.PARENTAL)
         app.onNodeWithTag("parental-setup").performScrollTo().performClick()
         fun type(tag: String, code: String) {
             waitFor("the field $tag", hasTestTag(tag))
@@ -448,6 +472,8 @@ class SettingsLookTest : AppTest() {
         checks { plainAnswer("setting parental control's code", hasTestTag("parental-set-code")) }
         app.onNodeWithTag("parental-set-code").performClick()
         waitFor("the code set", hasTestTag("parental-code-set"))
+        // (As a finger finds it: after the keys that put the keyboard away, the one button left has the focus, and its tint.)
+        instrumentation.setInTouchMode(true)
         still("parental-code-set")
         checks { plainAnswer("parental control's Done", hasTestTag("parental-done")) }
         app.onNodeWithTag("parental-done").performClick()
@@ -455,8 +481,6 @@ class SettingsLookTest : AppTest() {
         app.onNodeWithTag("parental-change-code").performScrollTo()
         still("parental")
         checks {
-            switchRow("effects", "effects", inCard)
-            header("Parental control", inCard)
             switchRow("parental control", "parental", inCard)
             row("what is allowed", hasTestTag("parental-choose"), 56)
             words("what is allowed", hasText(t("Allowed")) and hasAnyAncestor(hasTestTag("parental")), inCard)
@@ -467,7 +491,7 @@ class SettingsLookTest : AppTest() {
         // The devices: this one, the first (which the account vouches for), and two more that
         // nothing vouches for, all chosen at once.
         val more = List(2) { peer("pia$run", "pia-secret-1") }
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("the devices that are not verified", hasTestTag("devices unverified"))
         waitUntil("both of them") {
             more.all { app.onAllNodes(hasTestTag("device ${it.deviceId()}")).fetchSemanticsNodes().isNotEmpty() }
@@ -651,8 +675,7 @@ class SettingsLookTest : AppTest() {
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // What parental control allows: the room and ada, each with a box at its end.
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.PARENTAL)
         app.onNodeWithTag("parental-setup").performScrollTo().performClick()
         fun type(tag: String, code: String) {
             waitFor("the field $tag", hasTestTag(tag))

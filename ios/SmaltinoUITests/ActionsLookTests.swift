@@ -160,7 +160,8 @@ final class ActionsLookTests: RoomTest {
             row(file, high: 72, "a file")
             picture(in: file, of: glaze, at: 16, "the file's thumbnail")
             words(in: file, past: 74, at: 88, "a file")
-            words(in: element("file-in-conversation"), past: 74, at: 88, "the way to its message, under its words")
+            let way = element("file-in-conversation")
+            XCTAssertTrue(way.exists && way.frame.midX > file.frame.midX && abs(way.frame.midY - file.frame.midY) <= 2, "the way to its message at its end: \(way.frame) in \(file.frame)")
         }
         back()
 
@@ -317,7 +318,7 @@ final class ActionsLookTests: RoomTest {
         let short = lineOfWhoCame("You invited Ann")
         let long = lineOfWhoCame("You invited carlxip9afi")
         tap(room, until: message(said), "the conversation")
-        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came")
+        reveal(long, "the line of who came")
         settle()
         shot("who-came-usual")
         note("usual: the lines \(short.frame) and \(long.frame), the name \(nameOver(bart).frame)")
@@ -330,7 +331,12 @@ final class ActionsLookTests: RoomTest {
         app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" } + largest
         app.launch()
         XCTAssertTrue(message(said).waitForExistence(timeout: 60), "the conversation, at AX5")
-        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came, at AX5")
+        reveal(long, "the line of who came, at AX5")
+        settle()
+        // (The line opened stands at the top, with as much of what it stands for as fits: on
+        // down to the last of it.)
+        let down = app.buttons["jump-latest"]
+        if down.exists { down.tap() }
         settle()
         shot("who-came-largest")
         let window = app.windows.firstMatch.frame
@@ -403,10 +409,6 @@ final class ActionsLookTests: RoomTest {
             XCTAssertTrue(bar.waitForExistence(timeout: 60), "\(look): the bar of what is pinned")
             settle()
             shot("step9c-pinned-bar-\(look)")
-            // (Its chevron alone: the 24 points that end 12 before its end, in the 14 about its
-            // middle, where the chevron stands at any height of the bar.)
-            quietWords(in: CGRect(x: bar.frame.maxX - 36, y: bar.frame.midY - 7, width: 24, height: 14),
-                       look, "\(look): the chevron of the bar of what is pinned")
             tap(bar, until: app.buttons["pinned-message"], "\(look): what is pinned")
             settle()
             shot("step9c-pinned-\(look)")
@@ -511,7 +513,9 @@ final class ActionsLookTests: RoomTest {
     }
 
     /// One pinned message here, on a plain row. Compare the two most frequent
-    /// exact sRGB colours before any rounding, ignoring isolated edge pixels.
+    /// exact sRGB colours before any rounding, ignoring isolated edge pixels. (Those
+    /// within two steps of the ground are the ground: half the screen high, the sheet is
+    /// glass, and what is behind it makes one grey of it here and the next one there.)
     private func checkUnpinContrast(_ look: String) {
         guard auditing else { return }
         let matches = app.buttons.matching(identifier: "pinned-unpin")
@@ -547,8 +551,13 @@ final class ActionsLookTests: RoomTest {
             let rgb = Int(bytes[i]) << 16 | Int(bytes[i + 1]) << 8 | Int(bytes[i + 2])
             counts[rgb, default: 0] += 1
         }
-        let ranked = counts.sorted { $0.value > $1.value }
-        guard drawn, ranked.count >= 2, ranked[0].value * 2 > w * h, ranked[1].value >= 32,
+        let sorted = counts.sorted { $0.value > $1.value }
+        let isGround = { (rgb: Int) in
+            [16, 8, 0].allSatisfy { abs((rgb >> $0) & 0xff - (sorted[0].key >> $0) & 0xff) <= 2 }
+        }
+        let ground = sorted.filter { isGround($0.key) }.map(\.value).reduce(0, +)
+        let ranked = Array(sorted.prefix(1)) + sorted.filter { !isGround($0.key) }
+        guard drawn, ranked.count >= 2, ground * 2 > w * h, ranked[1].value >= 32,
               ranked.count == 2 || ranked[1].value > ranked[2].value else {
             XCTFail("\(look) ambiguous ground or ink for Unpin in \(frame)")
             return

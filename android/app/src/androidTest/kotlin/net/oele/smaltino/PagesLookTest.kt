@@ -25,6 +25,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import net.oele.smaltino.ui.SettingsPage
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -200,8 +201,7 @@ class PagesLookTest : AppTest() {
 
         // The account: one's own picture 16 from one's name.
         waitFor("the room list", me)
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         val picture = hasContentDescription(t("Picture of {name}", "name" to "").trim(), substring = true)
         waitFor("her picture", picture)
         waitFor("the way to a status", hasTestTag("set-status"))
@@ -231,7 +231,7 @@ class PagesLookTest : AppTest() {
         apart("deleting the account: the words to the password", words(t("This cannot be undone: nobody can sign in to it again, and its name cannot be used again. What you sent stays with those who received it.")), hasTestTag("delete-password"), 16f)
         app.onAllNodes(hasText(t("Cancel")) and inDialog).onFirst().performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("delete-password")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        leaveSettings()
 
         // A new room's page: 24 in, its parts 16 apart.
         waitFor("the room list", hasContentDescription(t("New chat, room or space")))

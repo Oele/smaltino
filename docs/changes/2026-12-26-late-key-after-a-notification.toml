@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "After a notification, new messages no longer stay on \"Waiting for this message\" until the app is started again."
+nl = "Na een melding blijven nieuwe berichten niet meer op \"Wachten op dit bericht\" staan tot je de app opnieuw start."
+es = "Tras una notificación, los mensajes nuevos ya no se quedan en \"Esperando este mensaje\" hasta reiniciar la app."

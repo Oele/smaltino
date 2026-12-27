@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, createContext, useContext } from "react";
+import { Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, createContext, useContext } from "react";
 import { holdPackPicture } from "./PackPicture";
 import type { Held } from "./media";
 import { createPortal } from "react-dom";
@@ -99,17 +99,54 @@ const OUTSIDE = { target: "_blank", rel: "noopener noreferrer" };
  */
 const TYPED = "typed-id";
 
-/** Plain words, with the addresses in them as links. */
-function Plain({ text }: { text: string }): ReactNode {
+/**
+ * "@room" by itself among words, as the core knows a name written there (`stands_alone`,
+ * timeline.rs): a mention of everyone, where the message is one (`names_room`).
+ */
+const ROOM_IN_TEXT = /(?<![^\s([{"'“‘«¿])@room(?=[,.;:!?)\]}"'’”»…]*(?:\s|$))/;
+/** The pill that such a mention is, as a person's. */
+const ROOM_PILL = "room-pill";
+
+/** Plain words, with the addresses in them as links; with `namesRoom`, "@room" as a mention. */
+function Plain({ text, namesRoom = false }: { text: string; namesRoom?: boolean }): ReactNode {
   return pieces(text).map((piece, index) =>
     piece.link ? (
       <a key={index} href={piece.link} className={piece.typed ? TYPED : undefined} {...OUTSIDE}>
         {piece.text}
       </a>
+    ) : namesRoom ? (
+      piece.text.split(ROOM_IN_TEXT).map((words, at) => (
+        <Fragment key={`${index} ${at}`}>
+          {at > 0 && <span className={ROOM_PILL}>@room</span>}
+          {words}
+        </Fragment>
+      ))
     ) : (
       piece.text
     ),
   );
+}
+
+/** Makes "@room" in the words under `root` the mention it is, as `Plain` does. */
+function markRoom(root: HTMLElement) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest(`a, code, pre, .${ROOM_PILL}`)) texts.push(node as Text);
+  }
+  for (const node of texts) {
+    const parts = node.data.split(ROOM_IN_TEXT);
+    if (parts.length === 1) continue;
+    node.replaceWith(
+      ...parts.flatMap((words, at) => {
+        if (at === 0) return [words];
+        const pill = document.createElement("span");
+        pill.className = ROOM_PILL;
+        pill.textContent = "@room";
+        return [pill, words];
+      }),
+    );
+  }
 }
 
 /** Makes every link under `root` open outside, and turns bare addresses in its text into links. */
@@ -343,6 +380,7 @@ export function MessageText({
   html,
   lead,
   large,
+  namesRoom = false,
   onPerson,
   onOpened,
 }: {
@@ -351,6 +389,8 @@ export function MessageText({
   lead?: string;
   /** Nothing but emoji (the core says so, `emoji_only`): shown larger than words are. */
   large?: boolean;
+  /** Whether it is for everyone in the room (the core says so, `names_room`): "@room" in it is a mention then. */
+  namesRoom?: boolean;
   onPerson?: (userId: string) => void;
   /** Called with the hidden parts that are open, when that changes. */
   onOpened?: (opened: Opened) => void;
@@ -372,6 +412,7 @@ export function MessageText({
       return setMentions((was) => (was.length ? [] : was));
     }
     prepareLinks(root);
+    if (namesRoom) markRoom(root);
     markInlineCode(root);
     coverHidden(root);
     onOpened?.(openedIn(root, html ?? null));
@@ -419,7 +460,7 @@ export function MessageText({
     return () => held.forEach((one) => one.release());
     // (`onOpened` is the message's own for as long as it is there.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [html, me, client]);
+  }, [html, namesRoom, me, client]);
   const open = (hidden: HTMLElement, keys: boolean) => {
     openHidden(hidden, keys);
     if (formatted.current) onOpened?.(openedIn(formatted.current, html ?? null));
@@ -447,9 +488,10 @@ export function MessageText({
       onPerson(userId);
       return;
     }
-    // A link to a room or a message is followed here, not in another tab.
+    // A link to a room or a message (or to someone, where nothing else shows them) is
+    // followed here, not in another tab.
     const href = link?.getAttribute("href");
-    if (follow && !userId && intoMatrix(href)) {
+    if (follow && intoMatrix(href)) {
       event.preventDefault();
       follow(href);
     }
@@ -498,7 +540,7 @@ export function MessageText({
   return (
     <span className={lead ? "text emote" : large ? "text emoji-only" : "text"} onClick={toPerson}>
       {lead && <em>{lead} </em>}
-      <Plain text={text} />
+      <Plain text={text} namesRoom={namesRoom} />
     </span>
   );
 }

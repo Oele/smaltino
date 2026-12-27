@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import net.oele.smaltino.Client
 import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.SignOutRisk
 import net.oele.smaltino.core.Verification
 import net.oele.smaltino.t
@@ -74,22 +75,25 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
 
     // A server that takes long to answer, or that is out of reach, holds nobody here either.
     var slow by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(device) {
-        if (device != DeviceTrust.UNKNOWN) return@LaunchedEffect
+    // (Nor is the recovery key asked for before it is known whether there is one.)
+    val unsure = device == DeviceTrust.UNKNOWN || (device == DeviceTrust.UNVERIFIED && security?.recovery == RecoveryStatus.UNKNOWN)
+    LaunchedEffect(unsure) {
+        if (!unsure) return@LaunchedEffect
         delay(SLOW)
         slow = true
     }
+    val looking = through || (!comparing && (device == DeviceTrust.UNKNOWN || (unsure && !slow)))
+    val nothing = device == DeviceTrust.UNVERIFIED && !comparing && !looking && security?.let(::nothingConfirms) == true
 
     // "Can't confirm?" was asked: what going on without it means.
     var helping by rememberSaveable { mutableStateOf(false) }
-    val help = helping && !verified && !comparing
-    // As the account's own "Sign out" does: asked first where that would cost messages.
+    val help = helping && !verified && !comparing && !nothing
+    // As the account's own "Sign out" does: asked first, with what it would cost.
     var question by remember { mutableStateOf<SignOutRisk?>(null) }
 
     BackHandler(enabled = help || comparing) {
         if (help) helping = false else attempt { client.endVerification() }
     }
-    val looking = through || (device == DeviceTrust.UNKNOWN && !comparing)
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
         // (Each of its pages from the top.)
         key(help, comparing) {
@@ -119,7 +123,7 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
                     comparing -> {
                         Comparison(client, trust.verification, verification, verified, party = null, attempt)
                         // (On the account's own screen, going back calls the comparison off.)
-                        if (verification is Verification.TheyScanned || verification is Verification.Comparing || verification is Verification.Confirmed) {
+                        if (verification is Verification.TheyScanned || verification is Verification.Comparing) {
                             TextButton(onClick = { attempt { client.endVerification() } }, modifier = Modifier.fillMaxWidth()) { Text(t("Cancel")) }
                         }
                     }
@@ -135,19 +139,21 @@ fun DeviceCheck(client: Client, trust: Trust, onDone: () -> Unit, onSignOut: sus
                         )
                         Button(onClick = onDone, modifier = Modifier.fillMaxWidth().testTag("device-check-continue")) { Text(t("Continue")) }
                     }
-                    else -> Recover(client, attempt, onTry = { tried = true })
+                    nothing -> {
+                        Text(t("This account has no recovery key, and no other device that can confirm this one."), Modifier.testTag("nothing-confirms"))
+                        Text(t("Messages from before cannot be read here. You can start over with a new identity later, in your account."))
+                        Button(onClick = onDone, modifier = Modifier.fillMaxWidth().testTag("continue-unconfirmed")) { Text(t("Continue")) }
+                    }
+                    else -> Recover(client, security, attempt, onTry = { tried = true })
                 }
-                if (!help && !comparing && (device == DeviceTrust.UNVERIFIED || (device == DeviceTrust.UNKNOWN && slow))) {
+                if (!help && !comparing && !nothing && !verified && (!looking || slow)) {
                     TextButton(onClick = { helping = true }, modifier = Modifier.fillMaxWidth().testTag("cannot-confirm")) {
                         Text(t("Can't confirm?"))
                     }
                 }
                 TextButton(
                     onClick = {
-                        attempt {
-                            val risk = client.signOutRisk()
-                            if (risk == SignOutRisk.NOTHING_ENCRYPTED) onSignOut() else question = risk
-                        }
+                        attempt { question = client.signOutRisk() }
                     },
                     enabled = !attempt.busy,
                     modifier = Modifier.fillMaxWidth().testTag("device-check-sign-out"),

@@ -1,7 +1,7 @@
 import Observation
 import SwiftUI
 
-/// What the server says of the account itself, asked when the account's screen opens: the
+/// What the server says of the account itself, asked when the settings' page Account opens: the
 /// server's own page for an account that signs in there, and the email addresses.
 @Observable @MainActor
 final class AccountFacts {

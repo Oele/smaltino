@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-18: `force_update_all_sender_profiles`, for
-// `members_reload_task`. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
-// repository.
+// `members_reload_task`; and on 2026-12-25: `should_send_receipt` points no threaded read
+// receipt at the root of its thread. See vendor/README.md and vendor/matrix-sdk-ui.patch in
+// the smaltino repository.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1571,7 +1572,13 @@ impl<P: RoomDataProvider> TimelineController<P> {
         event: TimelineEvent,
     ) -> Result<Option<EmbeddedEvent>, Error> {
         let state = self.state.read().await;
-        EmbeddedEvent::try_from_timeline_event(event, &self.room_data_provider, &state.meta).await
+        EmbeddedEvent::try_from_timeline_event(
+            event,
+            Vec::new(),
+            &self.room_data_provider,
+            &state.meta,
+        )
+        .await
     }
 }
 
@@ -1878,6 +1885,16 @@ impl TimelineController {
         // the user's own events for read receipts.
         let target_event_id = match receipt_type {
             SendReceiptType::Read | SendReceiptType::ReadPrivate => {
+                // The root stands at the head of its thread, but is in the main timeline: a
+                // homeserver may refuse a receipt of the thread for it (Synapse, with 400).
+                let thread_root: Option<&EventId> = match receipt_thread {
+                    ReceiptThread::Thread(root) => Some(root),
+                    _ => None,
+                };
+                if thread_root == Some(event_id) {
+                    return SendReceiptDecision::DoNotSend;
+                }
+
                 let is_own_event = all_remote_events
                     .get_by_event_id(event_id)
                     .and_then(|event_meta| event_meta.sender.as_deref())
@@ -1900,6 +1917,7 @@ impl TimelineController {
                         .skip(1)
                         // Never point a read receipt at one of the user's own events.
                         .filter(|event_meta| event_meta.sender.as_deref() != Some(own_user_id))
+                        .filter(|event_meta| thread_root != Some(&*event_meta.event_id))
                         .find_map(|event_meta| {
                             if !filter_out_thread_events {
                                 Some(event_meta.event_id.clone())
@@ -2144,12 +2162,19 @@ async fn fetch_replied_to_event<P: RoomDataProvider>(
     drop(state_guard);
 
     trace!("Fetching replied-to event");
-    let res = match room.load_or_fetch_event(in_reply_to, None).await {
-        Ok(timeline_event) => {
+    // (smaltino: as it is now.)
+    let res = match Box::pin(room.load_or_fetch_event_as_it_is(in_reply_to, true)).await {
+        Ok((timeline_event, corrections)) => {
             let state = state_lock.read().await;
 
             let replied_to_item =
-                EmbeddedEvent::try_from_timeline_event(timeline_event, room, &state.meta).await?;
+                EmbeddedEvent::try_from_timeline_event(
+                    timeline_event,
+                    corrections,
+                    room,
+                    &state.meta,
+                )
+                .await?;
 
             if let Some(item) = replied_to_item {
                 TimelineDetails::Ready(Box::new(item))

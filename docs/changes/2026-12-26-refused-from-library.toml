@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "If a photo cannot go into a pack, the message no longer has a name you never gave it."
+nl = "Kan een foto niet in een pakket, dan staat in de melding geen naam meer die je er nooit aan gaf."
+es = "Si una foto no puede entrar en un paquete, el mensaje ya no muestra un nombre que nunca le diste."

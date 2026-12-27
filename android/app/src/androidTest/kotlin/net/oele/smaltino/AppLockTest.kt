@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,8 +41,7 @@ class AppLockTest : AppTest() {
         register("lou$run", "lou-secret-1")
         signIn("lou$run", "lou-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
-        app.onNodeWithTag("me").performClick()
-        accountTab("security")
+        openSettings(SettingsPage.SECURITY)
         waitFor("the lock's switch", hasTestTag("app-lock-on"))
         app.onNodeWithTag("app-lock-on").performScrollTo().performClick()
         // The code twice; two that differ lead back to the first.
@@ -103,8 +103,7 @@ class AppLockTest : AppTest() {
         waitUntil("the sheet closed") { app.onAllNodes(hasTestTag("start-person")).fetchSemanticsNodes().isEmpty() }
 
         // A dialog: one's own name, being changed.
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings(SettingsPage.ACCOUNT)
         waitFor("the offer to change the name", hasText(t("Change name")))
         app.onNodeWithText(t("Change name")).performClick()
         waitFor("the field for the name", hasTestTag("own-name"))
@@ -113,6 +112,18 @@ class AppLockTest : AppTest() {
         waitUntil("the dialog gone under the lock") { app.onAllNodes(hasTestTag("own-name")).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithTag("lock-code").performTextReplacement("1234")
         waitFor("the dialog back, once open", hasTestTag("own-name"))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the dialog closed") { app.onAllNodes(hasTestTag("own-name")).fetchSemanticsNodes().isEmpty() }
+
+        // A whole page in a window of its own.
+        openSettings(SettingsPage.ABOUT)
+        app.onNodeWithTag("about-licences").performScrollTo().performClick()
+        waitFor("the licences", hasTestTag("licences-page"))
+        AppLock.lockNow()
+        waitFor("the lock screen", hasTestTag("app-locked"))
+        waitUntil("the page gone under the lock") { app.onAllNodes(hasTestTag("licences-page")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("lock-code").performTextReplacement("1234")
+        waitFor("the page back, once open", hasTestTag("licences-page"))
     }
 
     /**

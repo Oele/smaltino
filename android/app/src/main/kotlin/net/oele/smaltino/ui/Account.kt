@@ -9,10 +9,11 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.runtime.rememberUpdatedState
 import net.oele.smaltino.t
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Tab
+import androidx.compose.material3.VerticalDivider
 import android.Manifest
 import android.os.Build
 import androidx.core.app.ActivityCompat
@@ -20,11 +21,15 @@ import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import net.oele.smaltino.core.ThemeChoice
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +40,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -74,10 +81,9 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.ui.window.DialogProperties
 import net.oele.smaltino.core.ShowMedia
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomSummary
@@ -87,10 +93,12 @@ import net.oele.smaltino.core.Status
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -148,10 +156,11 @@ import net.oele.smaltino.core.Verification
 import net.oele.smaltino.onMain
 
 /**
- * The account looked at closely, under four tabs: who is signed in (and signing out), the
- * settings, whether this device is vouched for and the recovery key, and the account's
- * devices. The words and the steps are
- * the web client's (web/src/Security.tsx).
+ * The settings: a list of subjects (SettingsList.kt), each with a page of its own, which slides
+ * in over it from the side; on a wide window ([wideWindow]) the two beside each other, as the
+ * rooms and a conversation. Comparing emoji and a recovery key that was just made take the
+ * place of all of it while they last. The words and the steps are the web client's
+ * (web/src/Security.tsx).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,9 +172,12 @@ fun AccountScreen(
     parental: Parental? = null,
     rooms: List<RoomSummary> = emptyList(),
     onParental: (Parental) -> Unit = {},
+    /** How many rooms are muted, where the whole list of rooms is known. */
+    muted: Int? = null,
     /**
-     * Opened at a setting: [PICTURES_SETTING], when pictures show (from the offer of that choice,
-     * MediaOffer.kt); or at the devices, [DEVICES_PAGE] (the account's new identity is not the user's, Replaced.kt).
+     * Opened at a page, by its key ([SettingsPage]); at when pictures show, [PICTURES_SETTING] (from
+     * the offer of that choice, MediaOffer.kt); or for a verification that goes on,
+     * [VERIFYING_PAGE]: over with it, back to where it was opened from.
      */
     at: String? = null,
 ) {
@@ -177,8 +189,8 @@ fun AccountScreen(
     var newKey by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val attempt = remember(scope) { Attempt(scope) }
-    // Signing out asks first what it would cost, and goes ahead at once when nothing would
-    // be lost. Recovery set up from that question brings it back once the key is saved.
+    // Signing out is always asked first, with what it would cost where messages can be lost.
+    // Recovery set up from that question brings it back once the key is saved.
     var weighing by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var question by remember { mutableStateOf<SignOutRisk?>(null) }
@@ -197,12 +209,11 @@ fun AccountScreen(
     fun askToSignOut() {
         weighing = true
         attempt {
-            val risk = try {
+            question = try {
                 client.signOutRisk()
             } finally {
                 weighing = false
             }
-            if (risk == SignOutRisk.NOTHING_ENCRYPTED) signOut() else question = risk
         }
     }
 
@@ -212,215 +223,343 @@ fun AccountScreen(
         onBack()
     }
 
-    BackHandler(onBack = ::leave)
+    // Opened for a verification, there is nothing to stay for once that is over. (It may not have
+    // been told of yet as this opens.)
+    var verifying by rememberSaveable { mutableStateOf(false) }
+    val left by rememberUpdatedState(onBack)
+    LaunchedEffect(verification is Verification.Idle) {
+        if (verification !is Verification.Idle) verifying = true else if (verifying && at == VERIFYING_PAGE) left()
+    }
+
+    // The way through the settings: the list ([LIST]) and the pages opened from it and from one
+    // another, by their keys, the last one shown. Opened straight at a page, Back leads from there
+    // to where it was opened from.
+    var trail by rememberSaveable {
+        mutableStateOf(
+            listOf(
+                when (at) {
+                    PICTURES_SETTING -> SettingsPage.CONVERSATIONS.key
+                    VERIFYING_PAGE -> SettingsPage.SECURITY.key
+                    else -> at ?: LIST
+                },
+            ),
+        )
+    }
+    val state = security
+    val wide = wideWindow()
+    // Beside the list a page is always open. The first is what asks for attention: Security
+    // while this device is not vouched for or nothing would bring the messages back, else who is
+    // signed in.
+    var first by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(state != null) {
+        if (first == null && state != null) first = (if (advice(state) != null) SettingsPage.SECURITY else SettingsPage.ACCOUNT).key
+    }
+    fun go(page: SettingsPage) {
+        // (Set up on the way to signing out only as long as one stays with it.)
+        settingUp = false
+        if (trail.last() == page.key) return
+        // Beside the list one page takes the place of another; the way back is out of both.
+        trail = if (wide) listOf(LIST, page.key) else trail + page.key
+    }
+    // While a new key is shown or emoji are compared, that is all there is here.
+    val quiet = newKey == null && verification is Verification.Idle
+    val key = newKey
+    val pageShown = SettingsPage.of(trail.last()) ?: (SettingsPage.of(first ?: SettingsPage.ACCOUNT.key).takeIf { wide })
+    fun back() {
+        if (quiet && !wide && trail.size > 1) {
+            settingUp = false
+            trail = trail.dropLast(1)
+        } else {
+            leave()
+        }
+    }
+    // On the way to starting over, from what to do where somebody else replaced the account's
+    // identity (Replaced.kt): the Security page asks about it at once.
+    var startingOver by rememberSaveable { mutableStateOf(false) }
+    // Who is signed in, for the list and the page of the account; asked again after every change
+    // made here.
+    var changes by remember { mutableStateOf(0) }
+    val me by produceState<Person?>(null, client, changes) {
+        value = try {
+            client.profile()
+        } catch (_: ClientException) {
+            null
+        }
+    }
+
+    // This device's safety: verifying it, the recovery key, or what of either goes on.
+    val safety: @Composable ColumnScope.() -> Unit = {
+        when {
+            key != null -> NewKey(key, onSaved = {
+                newKey = null
+                // Set up on the way out: back to signing out, asked anew.
+                if (settingUp) {
+                    settingUp = false
+                    trail = listOf(LIST)
+                    askToSignOut()
+                }
+            })
+            verification !is Verification.Idle -> {
+                // Who it is, past doubt: their Matrix ID.
+                party?.let {
+                    Text(
+                        it.userId,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("verifying-id"),
+                    )
+                }
+                Comparison(client, trust.verification, verification, verified = state?.device == DeviceTrust.VERIFIED, party, attempt)
+            }
+            state == null || state.device == DeviceTrust.UNKNOWN || state.recovery == RecoveryStatus.UNKNOWN ->
+                LoadingInline(Modifier.outset(), words = t("Checking this device…"))
+            state.device == DeviceTrust.UNVERIFIED || state.recovery == RecoveryStatus.INCOMPLETE -> {
+                state.replaced?.let { ReplacedNote(it, onNotMe = { go(SettingsPage.DEVICES) }) }
+                Recover(client, state, attempt, startOver = startingOver, onAsked = { startingOver = false })
+            }
+            state.recovery == RecoveryStatus.DISABLED -> {
+                Text(
+                    t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you."),
+                )
+                Button(enabled = !attempt.busy, onClick = { attempt { newKey = client.newRecoveryKey() } }) {
+                    Text(if (attempt.busy) t("Creating…") else t("Create recovery key"))
+                }
+            }
+            else -> {
+                Text(
+                    if (state.backingUp) {
+                        t("This device is verified, and your message keys are backed up.")
+                    } else {
+                        t("This device is verified.")
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                Quiet(t("Lost your recovery key? You can make a new one here. The old key stops working."))
+                ListRow(
+                    if (attempt.busy) t("Creating…") else t("Create a new recovery key"),
+                    Modifier.outset(),
+                    leading = Leading.Icon(Drawing.Key),
+                    enabled = !attempt.busy,
+                    onClick = { attempt { newKey = client.newRecoveryKey() } },
+                )
+            }
+        }
+    }
+
+    /** What stands on a page, its parts under each other. */
+    val content: @Composable ColumnScope.(SettingsPage) -> Unit = { page ->
+        when (page) {
+            SettingsPage.ACCOUNT -> {
+                Section(null) { Profile(client, attempt, me) { changes += 1 } }
+                Section(null) { OwnStatus(client) }
+                Section(t("Accounts"), list = true) { Accounts(client) }
+                AccountItself(client)
+            }
+            SettingsPage.DEVICES -> {
+                // (While the account's identity is in question this device lets no other in: its devices alone.)
+                if (state?.replaced == null) Section(null, list = true) { LinkDevice(client) }
+                Devices(client, mayVerify = state?.device == DeviceTrust.VERIFIED, state?.replaced) {
+                    startingOver = true
+                    go(SettingsPage.SECURITY)
+                }
+            }
+            SettingsPage.SECURITY -> {
+                Section(null, content = safety)
+                // The lock over the whole app, on this device.
+                Section(null, list = true) { AppLockSetting() }
+            }
+            SettingsPage.NOTIFICATIONS -> {
+                Section(null, list = true) {
+                    Notifications()
+                    NotificationShowsChoice()
+                    Divider()
+                    NotificationSounds()
+                    Divider()
+                    // (Looked at again once the way it is woken is changed.)
+                    var through by remember { mutableStateOf(0) }
+                    WokenThrough { through++ }
+                    key(through) { PushStatus(client) }
+                    // (Only in the build that has it: Google Play's has none.)
+                    if (Built.staying != null) {
+                        Divider()
+                        StayingConnected()
+                    }
+                }
+                Section(null, list = true) { HearingSettings(client) }
+            }
+            // What others, and servers, learn of the user.
+            SettingsPage.PRIVACY -> {
+                Section(null, list = true) { PrivacySettings(client) }
+                Section(null, list = true) {
+                    LinkPreviews()
+                    MapsInEncrypted()
+                }
+                Section(null, list = true) { IgnoredPeopleRow(client) }
+            }
+            SettingsPage.PARENTAL -> parental?.let {
+                Section(null, list = true) { ParentalSettings(client, it, rooms, onParental) }
+            }
+            // What the user sees and sends.
+            SettingsPage.CONVERSATIONS -> {
+                Section(null, list = true) {
+                    PictureChoices(client, sought = at == PICTURES_SETTING)
+                    SmallerSetting()
+                }
+                Section(null, list = true) {
+                    UnreadCountsSetting()
+                    EffectsSetting()
+                    AdultRoomsSetting(client)
+                }
+                // (Nothing to set before Android 12.)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Section(null, list = true) { MatrixLinks() }
+            }
+            SettingsPage.APPEARANCE -> Section(null, list = true) {
+                AppearanceChoice(client)
+                TextSizeChoice()
+                Column(Modifier.padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    FontChoice(t("Typeface of the interface"), "font-interface", Fonts.ofInterface, Fonts::chooseInterface)
+                    FontChoice(t("Typeface of conversations"), "font-chat", Fonts.ofChat, Fonts::chooseChat)
+                }
+            }
+            SettingsPage.LANGUAGE -> Section(null) { LanguageChoice() }
+            SettingsPage.ABOUT -> {
+                Section(null, Modifier.testTag("about"), list = true) {
+                    Fact(t("Account"), client.userId())
+                    Fact(t("This device"), client.deviceId())
+                    Fact(t("Version"), BuildConfig.VERSION_NAME)
+                    ProblemReport(client)
+                    // Where to turn, as both app stores ask an app to say in it; as on the web and iOS.
+                    LinkFact(Drawing.Mail, t("Contact"), CONTACT_ADDRESS, "mailto:$CONTACT_ADDRESS", "about-contact")
+                    LinkFact(Drawing.Help, t("Help"), "smaltino.org/help", HELP_PAGE, "about-help")
+                    LinkFact(Drawing.Book, t("Community rules"), "smaltino.org/terms", RULES_PAGE, "about-rules")
+                    LinkFact(Drawing.Lock, t("Privacy policy"), "smaltino.org/privacy", PRIVACY_PAGE, "about-privacy")
+                    LicencesRow()
+                }
+                // "View source" and "Developer tools", read-only (Sources.kt).
+                Section(null, list = true) { DeveloperSetting() }
+            }
+        }
+    }
+    val list: @Composable () -> Unit = {
+        SettingsList(client, state, me, parental, muted, here = pageShown.takeIf { wide }, onGo = ::go) {
+            OutlinedButton(
+                enabled = !leaving && !weighing,
+                modifier = Modifier.fillMaxWidth().testTag("sign-out"),
+                onClick = ::askToSignOut,
+            ) {
+                Text(if (leaving) t("Signing out…") else t("Sign out"))
+            }
+        }
+    }
+    // (Where one was in the list, while a page is over it.)
+    val listScroll = rememberScrollState()
+
+    BackHandler(onBack = ::back)
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { DrawnButton(Drawing.Back, t("Back to rooms"), onClick = ::leave) },
+                navigationIcon = {
+                    val within = quiet && !wide && trail.last() != LIST
+                    DrawnButton(Drawing.Back, if (within) t("Back") else t("Back to rooms"), ::back, Modifier.testTag("settings-back"))
+                },
                 // Comparing emoji with another person is about them, and says so, as the
                 // web's dialog does.
                 title = {
                     val other = party.takeIf { verification !is Verification.Idle }
                     Text(
-                        if (other != null) t("Verify {name}", "name" to other.name) else t("Account"),
+                        when {
+                            other != null -> t("Verify {name}", "name" to other.name)
+                            !quiet -> SettingsPage.SECURITY.title
+                            wide || pageShown == null -> t("Settings")
+                            else -> pageShown.title
+                        },
                         style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.testTag("settings-title"),
                     )
                 },
             )
         },
     ) { inner ->
-        // While a new key is shown or emoji are compared, that is all there is here.
-        val quiet = newKey == null && verification is Verification.Idle
-        val key = newKey
-        val state = security
-        // One thing at a time, each under its own tab. The first look is at what asks for
-        // attention: at Security while this device is not vouched for or nothing would
-        // bring the messages back, else at who is signed in.
-        var chosen by rememberSaveable { mutableStateOf(if (at == DEVICES_PAGE) DEVICES else if (at != null) SETTINGS else null) }
-        LaunchedEffect(state != null) {
-            if (chosen == null && state != null) chosen = if (advice(state) != null) SECURITY else PROFILE
-        }
-        val tab = chosen ?: PROFILE
-        // On the way to starting over, from what to do where somebody else replaced the account's
-        // identity (Replaced.kt): the Security tab asks about it at once.
-        var startingOver by rememberSaveable { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
-            if (quiet) {
-                AccountTabs(tab) { index ->
-                    chosen = index
-                    settingUp = false
+        // (The keyboard takes room from what is under the bar, never from the bar.)
+        val under = Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner).imePadding()
+        if (!quiet) {
+            SettingsColumn(under, rememberScrollState()) {
+                attempt.problem?.let { ErrorText(it, urgent = true) }
+                Section(null, content = safety)
+            }
+        } else if (wide) {
+            Row(under) {
+                Column(Modifier.width(SETTINGS_LIST).fillMaxHeight().verticalScroll(listScroll).padding(Space.l)) { list() }
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    // (Each page from its top.)
+                    val page = pageShown ?: SettingsPage.ACCOUNT
+                    key(page) {
+                        SettingsColumn(Modifier.fillMaxSize().semantics { paneTitle = page.title }.testTag("settings-page-${page.key}"), rememberScrollState()) {
+                            Text(page.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                            attempt.problem?.let { ErrorText(it, urgent = true) }
+                            content(page)
+                        }
+                    }
                 }
             }
-            // (The keyboard takes room from what is under the tabs, never from the tabs.)
-            Column(
-                Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(Space.l),
-                verticalArrangement = Arrangement.spacedBy(Space.l),
-            ) {
-                attempt.problem?.let { ErrorText(it, urgent = true) }
-                if (quiet && tab == PROFILE) {
-                    Section(null) { Profile(client, attempt) }
-                    Section(null) { OwnStatus(client) }
-                    Section(t("Accounts"), list = true) { Accounts(client) }
-                    Section(t("About"), Modifier.testTag("about"), list = true) {
-                        Fact(t("Account"), client.userId())
-                        Fact(t("This device"), client.deviceId())
-                        Fact(t("Version"), BuildConfig.VERSION_NAME)
-                        ProblemReport(client)
-                        // Where to turn, as both app stores ask an app to say in it; as on the web and iOS.
-                        LinkFact(Drawing.Mail, t("Contact"), CONTACT_ADDRESS, "mailto:$CONTACT_ADDRESS", "about-contact")
-                        LinkFact(Drawing.Help, t("Help"), "smaltino.org/help", HELP_PAGE, "about-help")
-                        LinkFact(Drawing.Book, t("Community rules"), "smaltino.org/terms", RULES_PAGE, "about-rules")
-                        LinkFact(Drawing.Lock, t("Privacy policy"), "smaltino.org/privacy", PRIVACY_PAGE, "about-privacy")
-                        LicencesRow()
+        } else {
+            AnimatedContent(
+                targetState = trail,
+                contentKey = { it.last() },
+                // Deeper in from the right, back out to the list again, as one screen gives way to
+                // another (Moving.kt).
+                transitionSpec = { screenChange(inward = targetState.size > initialState.size) },
+                label = "settings page",
+            ) { way ->
+                val page = SettingsPage.of(way.last())
+                val ground = under.background(MaterialTheme.colorScheme.background)
+                if (page == null) {
+                    SettingsColumn(ground, listScroll) {
+                        attempt.problem?.let { ErrorText(it, urgent = true) }
+                        list()
                     }
-                    OutlinedButton(
-                        enabled = !leaving && !weighing,
-                        modifier = Modifier.fillMaxWidth().testTag("sign-out"),
-                        onClick = ::askToSignOut,
-                    ) {
-                        Text(if (leaving) t("Signing out…") else t("Sign out"))
-                    }
-                    AccountItself(client)
-                    question?.let { risk ->
-                        SignOutQuestion(
-                            client,
-                            risk,
-                            onSignOut = ::signOut,
-                            onSetUpRecovery = {
-                                question = null
-                                settingUp = true
-                                chosen = SECURITY
-                            },
-                            onCancel = { question = null },
-                        )
-                    }
-                }
-                if (quiet && tab == SETTINGS) {
-                    Section(null, list = true) {
-                        Notifications()
-                        NotificationShowsChoice()
-                        Divider()
-                        NotificationSounds()
-                        Divider()
-                        // (Looked at again once the way it is woken is changed.)
-                        var through by remember { mutableStateOf(0) }
-                        WokenThrough { through++ }
-                        key(through) { PushStatus(client) }
-                        // (Only in the build that has it: Google Play's has none.)
-                        if (Built.staying != null) {
-                            Divider()
-                            StayingConnected()
-                        }
-                        Divider()
-                        HearingSettings(client)
-                        Divider()
-                        PrivacySettings(client)
-                        Divider()
-                        LinkPreviews()
-                        MapsInEncrypted()
-                        PictureChoices(client, sought = at == PICTURES_SETTING)
-                        AdultRoomsSetting(client)
-                        SmallerSetting()
-                        // A group of its own, as on the web (nothing to set before Android 12).
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            Divider()
-                            MatrixLinks()
-                        }
-                        Divider()
-                        LanguageChoice()
-                        Divider()
-                        AppearanceChoice(client)
-                        TextSizeChoice()
-                        UnreadCountsSetting()
-                        EffectsSetting()
-                        Column(Modifier.padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                            FontChoice(t("Typeface of the interface"), "font-interface", Fonts.ofInterface, Fonts::chooseInterface)
-                            FontChoice(t("Typeface of conversations"), "font-chat", Fonts.ofChat, Fonts::chooseChat)
-                        }
-                        parental?.let {
-                            Divider()
-                            ParentalSettings(client, it, rooms, onParental)
-                        }
-                        // "View source" and "Developer tools", read-only (Sources.kt).
-                        Divider()
-                        DeveloperSetting()
-                    }
-                }
-                if (!quiet || tab == SECURITY) {
-                    Section(null) {
-                        when {
-                            key != null -> NewKey(key, onSaved = {
-                                newKey = null
-                                // Set up on the way out: back to signing out, asked anew.
-                                if (settingUp) {
-                                    settingUp = false
-                                    chosen = PROFILE
-                                    askToSignOut()
-                                }
-                            })
-                            verification !is Verification.Idle -> {
-                                // Who it is, past doubt: their Matrix ID.
-                                party?.let {
-                                    Text(
-                                        it.userId,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.testTag("verifying-id"),
-                                    )
-                                }
-                                Comparison(client, trust.verification, verification, verified = state?.device == DeviceTrust.VERIFIED, party, attempt)
-                            }
-                            state == null || state.device == DeviceTrust.UNKNOWN || state.recovery == RecoveryStatus.UNKNOWN ->
-                                LoadingInline(Modifier.outset(), words = t("Checking this device…"))
-                            state.device == DeviceTrust.UNVERIFIED || state.recovery == RecoveryStatus.INCOMPLETE -> {
-                                state.replaced?.let { ReplacedNote(it, onNotMe = { chosen = DEVICES }) }
-                                Recover(client, attempt, startOver = startingOver, onAsked = { startingOver = false })
-                            }
-                            state.recovery == RecoveryStatus.DISABLED -> {
-                                Text(
-                                    t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you."),
-                                )
-                                Button(enabled = !attempt.busy, onClick = { attempt { newKey = client.newRecoveryKey() } }) {
-                                    Text(if (attempt.busy) t("Creating…") else t("Create recovery key"))
-                                }
-                            }
-                            else -> {
-                                Text(
-                                    if (state.backingUp) {
-                                        t("This device is verified, and your message keys are backed up.")
-                                    } else {
-                                        t("This device is verified.")
-                                    },
-                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                                )
-                                Quiet(t("Lost your recovery key? You can make a new one here. The old key stops working."))
-                                ListRow(
-                                    if (attempt.busy) t("Creating…") else t("Create a new recovery key"),
-                                    Modifier.outset(),
-                                    leading = Leading.Icon(Drawing.Key),
-                                    enabled = !attempt.busy,
-                                    onClick = { attempt { newKey = client.newRecoveryKey() } },
-                                )
-                            }
-                        }
-                    }
-                }
-                // The lock over the whole app, on this phone.
-                if (quiet && tab == SECURITY) {
-                    Section(null, list = true) { AppLockSetting() }
-                }
-                if (quiet && tab == DEVICES) {
-                    // (While the account's identity is in question this device lets no other in: its devices alone.)
-                    if (state?.replaced == null) Section(null, list = true) { LinkDevice(client) }
-                    Devices(client, mayVerify = state?.device == DeviceTrust.VERIFIED, state?.replaced) {
-                        startingOver = true
-                        chosen = SECURITY
+                } else {
+                    SettingsColumn(ground.semantics { paneTitle = page.title }.testTag("settings-page-${page.key}"), rememberScrollState()) {
+                        attempt.problem?.let { ErrorText(it, urgent = true) }
+                        content(page)
                     }
                 }
             }
         }
     }
+    if (quiet) {
+        question?.let { risk ->
+            SignOutQuestion(
+                client,
+                risk,
+                onSignOut = ::signOut,
+                onSetUpRecovery = {
+                    question = null
+                    go(SettingsPage.SECURITY)
+                    settingUp = true
+                },
+                onCancel = { question = null },
+            )
+        }
+    }
 }
+
+/** What scrolls of the settings, its parts [Space.l] from each other and no wider than a page. */
+@Composable
+private fun SettingsColumn(modifier: Modifier, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.verticalScroll(scroll).pageWide().padding(Space.l),
+        verticalArrangement = Arrangement.spacedBy(Space.l),
+        content = content,
+    )
+}
+
+/** The list of the settings' subjects, in the way through them: no page's key. */
+private const val LIST = ""
+
+/** The list's width beside a page, as Material has a fixed pane beside another. */
+private val SETTINGS_LIST = 360.dp
 
 /**
  * The account itself, as Element has it and as on the web: its password changed and the
@@ -761,50 +900,21 @@ private fun DeleteAccount(client: Client, onCancel: () -> Unit) {
     )
 }
 
-/**
- * The tabs of the account's screen, [selected] the one that is open; [onChoose] is told the one
- * touched. Sharing the width while every name fits a quarter of it whole; else each as wide as
- * its name, scrolling sideways, as the web's do ([TabsThatFit]): at the accessibility sizes of
- * text, and in Dutch or Spanish already at the usual size on a device's screen.
- */
-@Composable
-internal fun AccountTabs(selected: Int, onChoose: (Int) -> Unit) {
-    TabsThatFit(selected, TABS) {
-        TABS.forEachIndexed { index, name ->
-            Tab(
-                selected = selected == index,
-                onClick = { onChoose(index) },
-                text = { Text(name, maxLines = 1) },
-                // (Known to tests by what it is, not by what it is called in a language.)
-                modifier = Modifier.testTag("tab-${TAB_KEYS[index]}"),
-            )
-        }
-    }
-}
-
-/** The tabs of the account's screen, in their order. */
-internal val TAB_KEYS = listOf("profile", "settings", "security", "devices")
-
-/** The setting of when pictures and videos show, as a place the account's screen opens at. */
+/** The setting of when pictures and videos show, as a place the settings open at. */
 const val PICTURES_SETTING = "pictures"
 
-/** The account's devices, as a place its screen opens at. */
-const val DEVICES_PAGE = "devices"
-private val TABS = listOf(t("Profile"), t("Settings"), t("Security"), t("Devices"))
-private const val PROFILE = 0
-private const val SETTINGS = 1
-private const val SECURITY = 2
-private const val DEVICES = 3
+/** A verification that goes on, as a place the settings open at, and close with. */
+const val VERIFYING_PAGE = "verifying"
 
 /**
- * One part of the screen: a header over a card with what belongs together, in the primary
+ * One part of a page of the settings, or of its list: a header over a card with what belongs together, in the primary
  * colour as a group of settings has it, its words in line with the card's. Without a title,
  * the card alone. A card of rows ([list]) has them touch, 8 from its top and bottom as a
  * list has them, each reaching out over the card's padding (`Modifier.outset()`); another
  * spaces what is in it.
  */
 @Composable
-private fun Section(title: String?, modifier: Modifier = Modifier, list: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String?, modifier: Modifier = Modifier, list: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier) {
         // (The page spaces its parts: the header has no room of its own above it.)
         if (title != null) SectionHeader(title, tone = HeaderTone.Primary, atTop = true)
@@ -991,19 +1101,10 @@ internal fun LinkFact(drawing: Drawing, label: String, value: String, uri: Strin
     ) { runCatching { opener.openUri(uri) } }
 }
 
-/** The user's own name and picture, as the server has them. */
+/** The user's own name and picture ([me], as the server has them), both changeable. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Profile(client: Client, attempt: Attempt) {
-    // Asked again after every change made here.
-    var changes by remember { mutableStateOf(0) }
-    val me by produceState<Person?>(null, client, changes) {
-        value = try {
-            client.profile()
-        } catch (_: ClientException) {
-            null
-        }
-    }
+private fun Profile(client: Client, attempt: Attempt, me: Person?, onChanged: () -> Unit) {
     val name = me?.displayName ?: localpart(client.userId())
     var naming by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
@@ -1019,7 +1120,7 @@ private fun Profile(client: Client, attempt: Attempt) {
                     attempt.say(t("That picture could not be read."))
                 } else {
                     client.setAvatar(picture.first, picture.second)
-                    changes += 1
+                    onChanged()
                 }
             }
         }
@@ -1058,7 +1159,7 @@ private fun Profile(client: Client, attempt: Attempt) {
                         naming = false
                         attempt {
                             client.setDisplayName(draft.trim())
-                            changes += 1
+                            onChanged()
                         }
                     },
                 ) { Text(t("Save")) }
@@ -1247,6 +1348,8 @@ private fun HearingSettings(client: Client) {
                 Chip(
                     name,
                     onClick = { if (chosen != how) change { client.setDefaultHearing(oneToOne, how) } },
+                    // The same two under each heading: a screen reader hears which it is of.
+                    modifier = Modifier.semantics { contentDescription = t("{choice}, {scope}", "choice" to name, "scope" to title) },
                     chosen = chosen == how,
                     radio = true,
                     enabled = !busy,
@@ -1718,7 +1821,6 @@ private fun Accounts(client: Client) {
 private fun LanguageChoice() {
     val context = LocalContext.current
     val chosen = remember { Language.chosen(context) }
-    GroupHeader(t("Language"))
     ChipSet(Modifier.testTag("language"), radio = true) {
         for ((code, name) in listOf<Pair<String?, String>>(null to t("As the device has it")) + Language.ALL) {
             Chip(name, onClick = { if (chosen != code) Language.choose(context, code) }, chosen = chosen == code, radio = true)
@@ -2060,8 +2162,6 @@ private fun PrivacySettings(client: Client) {
         now.typingNotices,
         "typing-notices",
     ) { change(now.copy(typingNotices = it)) }
-    // Who is kept out, with the rest of what is shared with whom, as Element has it.
-    IgnoredPeopleRow(client)
     problem?.let { ErrorText(it) }
 }
 
@@ -2122,7 +2222,6 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
             }
         }
     }
-    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
     GroupHeader(t("Show pictures and videos"))
     Column(Modifier.bringIntoViewRequester(inSight).padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Quiet(
@@ -2134,14 +2233,7 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         )
         // (While nothing is kept, the one shown chosen is the default: touched again, it is
         // kept, and the offer of the choice goes: MediaOffer.kt.)
-        Segmented(
-            rules.media,
-            choices,
-            { act { client.setMediaShown(it) } },
-            Modifier.testTag("show-media"),
-            tag = { "show-media-${it.name.lowercase()}" },
-            again = !rules.mediaChosen,
-        )
+        MediaChoices(rules.media, again = !rules.mediaChosen) { act { client.setMediaShown(it) } }
     }
     Setting(
         t("Pictures in invitations"),
@@ -2154,6 +2246,21 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         "invite-pictures",
     ) { on -> act { client.setInvitePictures(on) } }
     problem?.let { ErrorText(it) }
+}
+
+/** Whose pictures show by themselves; "In private rooms" on two lines where one is too narrow for it. */
+@Composable
+internal fun MediaChoices(value: ShowMedia, again: Boolean = false, onChoose: (ShowMedia) -> Unit) {
+    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
+    Segmented(
+        value,
+        choices,
+        onChoose,
+        Modifier.testTag("show-media"),
+        tag = { "show-media-${it.name.lowercase()}" },
+        again = again,
+        wrapLabels = true,
+    )
 }
 
 /**
@@ -2192,15 +2299,29 @@ private fun AdultRoomsSetting(client: Client) {
     problem?.let { ErrorText(it) }
 }
 
+/** Whether nothing can confirm this device: no recovery key, and no other device that could. */
+internal fun nothingConfirms(security: Security): Boolean =
+    security.recovery == RecoveryStatus.DISABLED && security.otherDevice == false
+
 /**
  * Verifying this device with the account's recovery key, or asking another device. In the step
  * after signing in (`onTry`, told as the key is tried: DeviceCheck.kt), without the way of
  * starting over: that is not a way to sign in, and the account's own screen has it. With
  * [startOver] that is asked about at once, for who comes from an identity that is not theirs
- * (Replaced.kt), and [onAsked] told when that is over.
+ * (Replaced.kt), and [onAsked] told when that is over. An account without a recovery key is not
+ * asked for one, and one without another device that could confirm this one is not sent to it.
  */
 @Composable
-internal fun Recover(client: Client, attempt: Attempt, startOver: Boolean = false, onAsked: () -> Unit = {}, onTry: (() -> Unit)? = null) {
+internal fun Recover(
+    client: Client,
+    security: Security?,
+    attempt: Attempt,
+    startOver: Boolean = false,
+    onAsked: () -> Unit = {},
+    onTry: (() -> Unit)? = null,
+) {
+    val noKey = security?.recovery == RecoveryStatus.DISABLED
+    val nothing = security != null && nothingConfirms(security)
     var key by rememberSaveable { mutableStateOf("") }
     var resetting by rememberSaveable { mutableStateOf(startOver) }
     Text(
@@ -2210,42 +2331,52 @@ internal fun Recover(client: Client, attempt: Attempt, startOver: Boolean = fals
             t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")
         },
     )
-    TextInput(
-        key,
-        { key = it },
-        Modifier.fillMaxWidth().testTag("recovery-key-entry"),
-        label = t("Recovery key"),
-        placeholder = "EsTc 5oNy …",
-        supporting = t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."),
-        // Hidden as a password is, until its eye shows it, over three lines as it was written down.
-        kind = FieldKind.Lines(3, monospaced = true, hidden = true),
-        reveal = t("Show recovery key") to t("Hide recovery key"),
-        // As a password is typed: no capitals, no corrections, nothing learnt.
-        keyboard = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Password,
-        ),
-    )
-    // On success the security state changes and this screen shows the verified view.
-    Button(
-        enabled = !attempt.busy && key.isNotBlank(),
-        onClick = {
-            onTry?.invoke()
-            attempt { client.recover(key) }
-        },
-    ) {
-        Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
+    if (!noKey) {
+        TextInput(
+            key,
+            { key = it },
+            Modifier.fillMaxWidth().testTag("recovery-key-entry"),
+            label = t("Recovery key"),
+            placeholder = "EsTc 5oNy …",
+            supporting = t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."),
+            // Hidden as a password is, until its eye shows it, over three lines as it was written down.
+            kind = FieldKind.Lines(3, monospaced = true, hidden = true),
+            reveal = t("Show recovery key") to t("Hide recovery key"),
+            // As a password is typed: no capitals, no corrections, nothing learnt.
+            keyboard = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+            ),
+        )
     }
-    Quiet(t("No recovery key at hand, but signed in somewhere else?"))
-    ListRow(
-        t("Verify with another device"),
-        Modifier.outset(),
-        leading = Leading.Icon(Drawing.Device),
-        onClick = { attempt { client.requestVerification() } },
-    )
+    // On success the security state changes and this screen shows the verified view.
+    if (!noKey) {
+        Button(
+            enabled = !attempt.busy && key.isNotBlank(),
+            onClick = {
+                onTry?.invoke()
+                attempt { client.recover(key) }
+            },
+        ) {
+            Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
+        }
+    }
+    when {
+        nothing -> Text(t("This account has no recovery key, and no other device that can confirm this one."), Modifier.testTag("nothing-confirms"))
+        noKey -> Text(t("This account has no recovery key. Confirm this device with another one you are signed in on."), Modifier.testTag("no-recovery-key"))
+        else -> Quiet(t("No recovery key at hand, but signed in somewhere else?"))
+    }
+    if (!nothing) {
+        ListRow(
+            t("Verify with another device"),
+            Modifier.outset().testTag("verify-with-device"),
+            leading = Leading.Icon(Drawing.Device),
+            onClick = { attempt { client.requestVerification() } },
+        )
+    }
     if (onTry != null) return
-    Quiet(t("Neither of those?"))
+    if (!nothing) Quiet(if (noKey) t("No other device left?") else t("Neither of those?"))
     ListRow(
         t("Start over with a new identity"),
         Modifier.outset().testTag("reset-identity"),
@@ -2390,11 +2521,26 @@ private fun NewKey(key: String, onSaved: () -> Unit) {
 }
 
 /**
- * What signing out would cost, asked before it, as Element and Element X ask (and the web
- * and iOS, in the same words): on the account's only device without recovery, that the
- * encrypted messages are lost for good; with another device left, that they stay readable
- * there only; with recovery, whether the user has the key, which can be checked here
- * without leaving.
+ * What is asked before signing out, its title and its words: where nothing can be lost, only
+ * whether to, with the account's name; where messages can be, what it would cost, as Element and
+ * Element X ask (and the web and iOS, in the same words). On the account's only device without
+ * recovery, that the encrypted messages are lost for good; with another device left, that they
+ * stay readable there only; with recovery, whether the user has the key.
+ */
+internal fun signOutWords(client: Client, risk: SignOutRisk): Pair<String, String> = when (risk) {
+    SignOutRisk.LAST_DEVICE -> t("Sign out without recovery?") to
+        t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
+    SignOutRisk.OTHER_DEVICES -> t("Sign out?") to
+        t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
+    SignOutRisk.KEY_NEEDED -> t("Do you have your recovery key?") to
+        t("You need it to read your encrypted messages when you sign in again.")
+    SignOutRisk.NOTHING_ENCRYPTED -> t("Sign out?") to
+        t("You are signing out of {account} on this device.", "account" to client.userId())
+}
+
+/**
+ * Asked before signing out, always (chosen on 26 December 2026) and once: [signOutWords]. Whether
+ * the user has their recovery key can be checked here without leaving.
  */
 @Composable
 internal fun SignOutQuestion(
@@ -2428,13 +2574,7 @@ internal fun SignOutQuestion(
             }
         }
     }
-    val (title, text) = when (risk) {
-        SignOutRisk.LAST_DEVICE -> t("Sign out without recovery?") to
-            t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
-        SignOutRisk.OTHER_DEVICES -> t("Sign out?") to
-            t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
-        else -> t("Do you have your recovery key?") to t("You need it to read your encrypted messages when you sign in again.")
-    }
+    val (title, text) = signOutWords(client, risk)
     AlertDialog(
         onDismissRequest = onCancel,
         modifier = Modifier.testTag("sign-out-question"),
@@ -2618,7 +2758,14 @@ internal fun Comparison(
             Cancel()
         }
         is Verification.Starting -> {
-            Text(t("Getting ready to compare…"))
+            // (The other side may have to begin: Element X asks for that once more after accepting.)
+            Text(
+                if (party != null) {
+                    t("Waiting for {name}. Their app may ask them to start comparing first.", "name" to party.name)
+                } else {
+                    t("Waiting for your other device. It may ask you to start comparing first.")
+                },
+            )
             Cancel()
         }
         is Verification.Comparing -> {
@@ -2630,15 +2777,22 @@ internal fun Comparison(
                 },
             )
             if (verification.emoji.isNotEmpty()) {
-                FlowRow(
-                    Modifier.fillMaxWidth().testTag("emoji"),
-                    horizontalArrangement = Arrangement.spacedBy(Space.m),
-                    verticalArrangement = Arrangement.spacedBy(Space.m),
-                ) {
-                    for (emoji in verification.emoji) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(emoji.symbol, fontSize = 30.sp)
-                            Text(emoji.description, style = MaterialTheme.typography.bodySmall)
+                // Seven: four and three under them, in the middle, each a quarter of the line; fewer
+                // to a line where the name of one is wider than that, on a narrow screen or in
+                // large text. (The quarter in whole pixels, or a fourth would not fit.)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val quarter = with(LocalDensity.current) { (constraints.maxWidth / 4).toDp() }
+                    FlowRow(
+                        Modifier.fillMaxWidth().testTag("emoji"),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.spacedBy(Space.m),
+                        maxItemsInEachRow = 4,
+                    ) {
+                        for (emoji in verification.emoji) {
+                            Column(Modifier.widthIn(min = quarter), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(emoji.symbol, fontSize = 42.sp)
+                                Text(emoji.description, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
@@ -2650,7 +2804,7 @@ internal fun Comparison(
                 Button(onClick = { attempt { client.confirmVerification() } }) { Text(t("They match")) }
             }
         }
-        is Verification.Confirmed ->
+        is Verification.Confirmed -> {
             Text(
                 if (party != null) {
                     t("Waiting for {name} to confirm on their side…", "name" to party.name)
@@ -2658,6 +2812,8 @@ internal fun Comparison(
                     t("Waiting for you to confirm on the other device…")
                 },
             )
+            Cancel()
+        }
         is Verification.Done -> {
             Text(
                 if (party != null) {
@@ -2674,7 +2830,7 @@ internal fun Comparison(
                 party != null -> t("The verification was called off by {name}.", "name" to party.name)
                 else -> t("The verification was called off on the other device.")
             }
-            Text("$calledOff ${verification.reason}.")
+            Text(if (verification.reason.isEmpty()) calledOff else "$calledOff ${verification.reason}.")
             Button(onClick = { attempt { client.endVerification() } }) { Text(t("Close")) }
         }
         is Verification.Idle -> Unit
@@ -2944,7 +3100,7 @@ private fun goodColour() = if (isDark()) Color(0xFF8FD6A0) else Color(0xFF1D6B33
 /** Whether parental control holds now: then the ways to what it refuses are not offered. */
 val LocalParentalLock = compositionLocalOf { false }
 
-/** Asks for parental control's code before the account's screen opens; with the right one it is open until that screen is left. */
+/** Asks for parental control's code before the settings open; with the right one they are open until they are left. */
 @Composable
 fun ParentalCodeDialog(client: Client, onOpened: (Parental) -> Unit, onDismiss: () -> Unit) {
     var code by remember { mutableStateOf("") }
@@ -2995,13 +3151,12 @@ private fun ParentalSettings(client: Client, parental: Parental, rooms: List<Roo
     var settingCode by remember { mutableStateOf(false) }
     var choosing by remember { mutableStateOf(false) }
     Column(Modifier.testTag("parental")) {
-        GroupHeader(t("Parental control"))
         // What it does: said as what would happen while it is off, as what
         // happens while it is on.
         if (parental.enabled) {
-            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         } else {
-            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         }
         if (!parental.hasCode) {
             Button(onClick = { settingCode = true }, modifier = Modifier.padding(vertical = Space.s).testTag("parental-setup")) {
@@ -3194,62 +3349,63 @@ private fun AllowedDialog(client: Client, parental: Parental, rooms: List<RoomSu
         AllowedOrder.ALLOWED_FIRST -> narrowed.sortedByDescending(::allowed)
         AllowedOrder.BY_NAME -> narrowed.sortedBy { it.name.lowercase() }
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().testTag("parental-allowed"), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                FullScreenDialogHeader(t("What is allowed"), t("Cancel"), onClose) {
-                    TextButton(
-                        enabled = !attempt.busy,
-                        onClick = { attempt { onSaved(client.setParental(parental.enabled, allowedRooms.toList(), allowedPeople.toList())) } },
-                        modifier = Modifier.testTag("parental-save"),
-                    ) { Text(t("Save")) }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Space.l),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    SearchField(sought, { sought = it }, t("Find a room or a person"), "parental-find", Modifier.weight(1f))
-                    Box {
-                        DrawnButton(Drawing.Arrange, t("Order"), onClick = { ordering = true }, modifier = Modifier.testTag("parental-order"))
-                        DropdownMenu(expanded = ordering, onDismissRequest = { ordering = false }) {
-                            for ((which, name) in listOf(
-                                AllowedOrder.ROOMS_FIRST to t("Rooms first, then people"),
-                                AllowedOrder.ALLOWED_FIRST to t("Allowed first"),
-                                AllowedOrder.BY_NAME to t("By name"),
-                            )) {
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    trailingIcon = { if (order == which) Icon(Drawing.Save.image, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                    onClick = {
-                                        order = which
-                                        ordering = false
-                                    },
-                                    modifier = Modifier.testTag("parental-order-${which.name.lowercase()}"),
-                                )
-                            }
-                        }
-                    }
-                }
-                attempt.problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
-                if (people == null) LoadingRows(RowShape.TwoLine, 3, t("Loading…"))
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("parental-allowables"), contentPadding = PaddingValues(vertical = Space.s)) {
-                    items(shown, key = { (if (it.person) "person " else "room ") + it.id }) { thing ->
-                        ListRow(
-                            thing.name,
-                            Modifier.testTag("allow ${thing.id}"),
-                            supporting = if (thing.person) t("Person") else t("Room"),
-                            leading = Leading.Picture(client, thing.id, thing.avatarUrl, thing.name),
-                            trailing = Trailing.Check(allowed(thing)) { now ->
-                                if (thing.person) {
-                                    allowedPeople = if (now) allowedPeople + thing.id else allowedPeople - thing.id
-                                } else {
-                                    allowedRooms = if (now) allowedRooms + thing.id else allowedRooms - thing.id
-                                }
+    FullScreenDialog(
+        t("What is allowed"),
+        t("Cancel"),
+        onClose,
+        modifier = Modifier.testTag("parental-allowed"),
+        action = {
+            TextButton(
+                enabled = !attempt.busy,
+                onClick = { attempt { onSaved(client.setParental(parental.enabled, allowedRooms.toList(), allowedPeople.toList())) } },
+                modifier = Modifier.testTag("parental-save"),
+            ) { Text(t("Save")) }
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.l),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            SearchField(sought, { sought = it }, t("Find a room or a person"), "parental-find", Modifier.weight(1f))
+            Box {
+                DrawnButton(Drawing.Arrange, t("Order"), onClick = { ordering = true }, modifier = Modifier.testTag("parental-order"))
+                DropdownMenu(expanded = ordering, onDismissRequest = { ordering = false }) {
+                    for ((which, name) in listOf(
+                        AllowedOrder.ROOMS_FIRST to t("Rooms first, then people"),
+                        AllowedOrder.ALLOWED_FIRST to t("Allowed first"),
+                        AllowedOrder.BY_NAME to t("By name"),
+                    )) {
+                        DropdownMenuItem(
+                            text = { Text(name) },
+                            trailingIcon = { if (order == which) Icon(Drawing.Save.image, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            onClick = {
+                                order = which
+                                ordering = false
                             },
+                            modifier = Modifier.testTag("parental-order-${which.name.lowercase()}"),
                         )
                     }
                 }
+            }
+        }
+        attempt.problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+        if (people == null) LoadingRows(RowShape.TwoLine, 3, t("Loading…"))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("parental-allowables"), contentPadding = PaddingValues(vertical = Space.s)) {
+            items(shown, key = { (if (it.person) "person " else "room ") + it.id }) { thing ->
+                ListRow(
+                    thing.name,
+                    Modifier.testTag("allow ${thing.id}"),
+                    supporting = if (thing.person) t("Person") else t("Room"),
+                    leading = Leading.Picture(client, thing.id, thing.avatarUrl, thing.name),
+                    trailing = Trailing.Check(allowed(thing)) { now ->
+                        if (thing.person) {
+                            allowedPeople = if (now) allowedPeople + thing.id else allowedPeople - thing.id
+                        } else {
+                            allowedRooms = if (now) allowedRooms + thing.id else allowedRooms - thing.id
+                        }
+                    },
+                )
             }
         }
     }

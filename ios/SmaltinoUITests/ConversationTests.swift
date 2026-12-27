@@ -109,7 +109,9 @@ struct HeldSends {
     let proxy: String
     let id: Int
 
-    static func start(_ proxy: String, signedInAs name: String) async throws -> HeldSends {
+    /// With `path`, other requests than the messages: those whose path fits that expression.
+    static func start(_ proxy: String, signedInAs name: String, _ method: String = "PUT",
+                      path: String = "/send/m\\.room\\.(message|encrypted)/") async throws -> HeldSends {
         var token: String?
         for select in [["path": name], ["body": name]] where token == nil {
             let entries = try await askProxy(proxy, "POST", "/_proxy/log", select) as? [[String: Any]] ?? []
@@ -117,7 +119,7 @@ struct HeldSends {
         }
         guard let token else { throw LabError(what: "the app's access token, at the lab proxy") }
         let made = try await askProxy(proxy, "POST", "/_proxy/rules", [
-            "action": "stall", "method": "PUT", "path": "/send/m\\.room\\.(message|encrypted)/", "token": token,
+            "action": "stall", "method": method, "path": path, "token": token,
         ]) as? [String: Any]
         guard let id = made?["id"] as? Int else { throw LabError(what: "a rule at the lab proxy") }
         return HeldSends(proxy: proxy, id: id)
@@ -262,7 +264,7 @@ final class ConversationTests: FurnitureTest {
 
         // Switched on by the user, the encrypted room gets previews too.
         back()
-        openSettings()
+        openSettings("privacy")
         XCTAssertFalse(isOn(toggle("previews")), "off, as it comes")
         flip("previews")
         XCTAssertTrue(showing("On: your homeserver fetches the page of every link").exists, "what that means")
@@ -313,7 +315,7 @@ final class ConversationTests: FurnitureTest {
 
         // Switched off in the settings: nothing plays.
         back()
-        openSettings()
+        openSettings("conversations")
         XCTAssertTrue(isOn(toggle("effects")), "on, as it comes")
         flip("effects")
         closeAccount()
@@ -488,6 +490,8 @@ final class ConversationTests: FurnitureTest {
         let beginning = showing("This is the beginning of the conversation.")
         /// What was on screen at each look, for a message where she did not stop as asked.
         var went: [String] = []
+        /// Whether the last look found no message at all, in sight or not.
+        var emptied = false
         /// The messages wholly on screen, under the bar and over the box, from the top down:
         /// their numbers and where they stand. (From one look at all of the screen: every
         /// message loaded is among what XCTest sees, a hundred and more, and they change as
@@ -519,6 +523,7 @@ final class ConversationTests: FurnitureTest {
                 went.append("no look: \(error)")
             }
             shown.sort { $0.frame.minY < $1.frame.minY }
+            emptied = loaded.isEmpty
             went.append((shown.isEmpty ? "none" : "\(shown[0].n)-\(shown[shown.count - 1].n)")
                         + " of \(loaded.min() ?? 0)-\(loaded.max() ?? 0)")
             return shown
@@ -535,6 +540,17 @@ final class ConversationTests: FurnitureTest {
                 let before = shown.last?.n
                 goBack(by: step, times: 1)
                 shown = onScreen()
+                // (Seen once in a dozen runs, on 25 December 2026: nothing in the conversation from
+                // one move to the next, nor after thirty more. Here is what there was then.)
+                if emptied { shown = onScreen() }
+                if emptied {
+                    shot("emptied-\(name)")
+                    let tree = XCTAttachment(string: app.debugDescription)
+                    tree.name = "emptied-\(name)-tree"
+                    tree.lifetime = .keepAlways
+                    add(tree)
+                    return XCTFail("\(name): the conversation is empty: \(went)")
+                }
                 if let before, let now = shown.last?.n {
                     XCTAssertLessThanOrEqual(before - now, 12, "\(name): moved by her hand alone, a few lines a move: \(went)")
                 }
@@ -684,7 +700,7 @@ final class ConversationTests: FurnitureTest {
         XCTAssertTrue(window.contains(bar) && window.contains(up))
         XCTAssertGreaterThanOrEqual(bar.height, 44, "the pinned bar as high as its touch area")
         XCTAssertGreaterThanOrEqual(gap, -0.1, "the two touch areas apart")
-        XCTAssertEqual(pin.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "the one pinned message in the bar")
         XCTAssertEqual(jump.label, "Jump to first unread")
 
         // A point inside the foot of the bar's touch area.
@@ -850,7 +866,7 @@ final class ConversationTests: FurnitureTest {
         guard let ready = try await settled() else {
             return XCTFail("not within 30 s: the unread row below the pin and above the conversation")
         }
-        XCTAssertEqual(pinned.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "the one pinned message in the bar")
         XCTAssertEqual(jump.label, "Jump to first unread")
         let top = jump.frame.minY
         shot("jump-ax2-ready")
@@ -900,7 +916,8 @@ final class ConversationTests: FurnitureTest {
 
         // Something happens in the room that is not shown (what is pinned there changes):
         // back in it, no line stands at the foot with nothing under it, and nothing leads
-        // to it. What is said next has the line above it.
+        // to it. What is said next, while she looks at the end, she sees come in: no line
+        // comes above it.
         try await yke.setState("m.room.pinned_events", ["pinned": [read]], in: roomId)
         try await eventually("the change, at the server") {
             try await yke.events(in: roomId).contains { $0["type"] as? String == "m.room.pinned_events" }
@@ -913,12 +930,10 @@ final class ConversationTests: FurnitureTest {
         shot("nothing-new")
         try await yke.send("and one thing more", to: roomId)
         XCTAssertTrue(message("and one thing more").waitForExistence(timeout: 30), "what is said next")
-        try await eventually("the line above what is said next") { inSight(line) }
-        XCTAssertLessThan(message("read up to here").frame.midY, line.frame.midY, "the line stands under what she read")
-        XCTAssertLessThan(line.frame.midY, message("and one thing more").frame.midY, "and over what is new")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(line.exists, "no line above what she saw come in")
 
-        // She leaves again where she had left before (the line is not moved by what came
-        // in under her eyes: she says so by leaving). A hundred messages come in meanwhile,
+        // She leaves again: up to what she saw come in. A hundred messages come in meanwhile,
         // more than are at hand when she comes back.
         back()
         var seen = ""
@@ -1083,7 +1098,7 @@ final class ConversationTests: FurnitureTest {
         for look in ["Light", "Dark"] {
             if look == "Dark" {
                 back()
-                openSettings()
+                openSettings("appearance")
                 let choices = app.segmentedControls["appearance"]
                 reach(choices, "the choice of light or dark")
                 choices.buttons[look].tap()
@@ -1373,8 +1388,9 @@ final class ConversationTests: FurnitureTest {
         // (To within a pixel, a third of a point: the foot of a conversation that grew was
         // seen a pixel apart from where it stands opened anew, 676 against 675.67, on both
         // lab servers, as the layout rounds to the screen's pixels. A message that did not
-        // end its rise would stand up to 8 points off.)
-        XCTAssertEqual(composer.frame.minY - place.maxY, gap, accuracy: 0.4, "as far over the box as the latest stood")
+        // end its rise would stand up to 8 points off. The distance has two edges, each to
+        // within its pixel: 50 against 49.33, 26 December 2026.)
+        XCTAssertEqual(composer.frame.minY - place.maxY, gap, accuracy: 0.7, "as far over the box as the latest stood")
         XCTAssertTrue(inSight(came), "in sight")
         back()
         XCTAssertTrue(came.waitForNonExistence(timeout: 10), "the list again")
@@ -1454,7 +1470,7 @@ final class ConversationTests: FurnitureTest {
         XCTAssertTrue(app.buttons["reader"].waitForExistence(timeout: 15), "the list of who has read it, from a touch under its row")
         app.buttons["readers-close"].tap()
         XCTAssertTrue(app.buttons["reader"].waitForNonExistence(timeout: 15), "the conversation again")
-        standsStill(said, at: place, "nothing moved for any of it")
+        standsStill(said, at: place, "nothing moved for any of it", within: onePixel + 0.1)
 
         // Beside the search's cross, past its drawing: the box is emptied.
         tap(app.buttons["room-search"], until: element("search"), "the search of this conversation")

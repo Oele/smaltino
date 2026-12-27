@@ -42,7 +42,7 @@ simulator=1
 core_only=
 while [ $# -gt 0 ]; do
     case "$1" in
-        --release) profile=release; configuration=Release ;;
+        --release) profile=mobile; configuration=Release ;;
         --device) device=1 ;;
         --device-only) device=1; simulator=; core_only=1 ;;
         --core-only) core_only=1 ;;
@@ -50,7 +50,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-[ "$profile" = release ] && dir=release || dir=debug
+[ "$profile" = dev ] && dir=debug || dir=$profile
 
 # What the project says (IPHONEOS_DEPLOYMENT_TARGET), so that the core and the app agree.
 export IPHONEOS_DEPLOYMENT_TARGET=17.0

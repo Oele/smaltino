@@ -208,11 +208,11 @@ final class StatesLookTests: RoomTest {
         signIn(lab, login, password)
         let entry = app.buttons["room \(title)"]
         XCTAssertTrue(entry.waitForExistence(timeout: 60))
-        openSettings()
+        openSettings("language")
         let spanish = element("language-es")
         reach(spanish, "the languages")
         spanish.tap()
-        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Idioma"].waitForExistence(timeout: 10))
         XCTAssertTrue(spanish.isSelected)
         closeAccount()
 
@@ -317,13 +317,14 @@ final class StatesLookTests: RoomTest {
         XCTAssertTrue(entry.waitForExistence(timeout: 60))
 
         // Sign in at the defaults. Each new test starts with --forget-everything.
-        openSettings()
+        openSettings("language")
         let spanish = element("language-es")
         reach(spanish, "the languages")
         XCTAssertTrue(element("language-device").isSelected)
         spanish.tap()
-        XCTAssertTrue(app.navigationBars["Ajustes"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Idioma"].waitForExistence(timeout: 10))
         XCTAssertTrue(spanish.isSelected)
+        openSettings("appearance")
         let menu = element("font-interface")
         reach(menu, "the interface typeface")
         // Read the choice in one query. Asking for .label on a missing
@@ -952,7 +953,16 @@ final class StatesLookTests: RoomTest {
         let offline = showing("Offline. Reconnecting…")
         XCTAssertTrue(offline.waitForExistence(timeout: 60), "offline, said over the list")
         settle()
-        holds(ground(beside: offline, card: true).near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1)), "offline, on amber")
+        // (Its asking whether the server is there carries no token, so it is answered: the app
+        // tries again each time, and the banner is away for that moment.)
+        var amber = false
+        for _ in 0..<40 where !amber {
+            if let shown = try? offline.snapshot().frame, !shown.isEmpty {
+                amber = ground(at: shown.midY, card: true, of: "offline").near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1))
+            }
+            if !amber { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        holds(amber, "offline, on amber")
         inEachLook("step7-rooms-offline")
         _ = try await rule(proxy, ["action": "delay", "path": "/sync", "seconds": 5, "times": 6])
         try await noMore(proxy, cut)
@@ -1128,8 +1138,7 @@ final class StatesLookTests: RoomTest {
         // The devices, while the server is asked for them.
         XCTAssertTrue(app.buttons["room \(bare)"].waitForExistence(timeout: 30), "the list")
         held = try await rule(proxy, ["action": "hold", "path": "/devices$"])
-        openAccount()
-        element("devices").tap()
+        openSettings("devices")
         try await placeholdersGiveWay("devices", proxy, held, words: "Loading devices…", row: nil)
         XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "this device")
     }
@@ -1421,7 +1430,7 @@ final class StatesLookTests: RoomTest {
         signIn(lab, name, "olav-secret-1")
         let words = "The two new passwords are not the same."
         let differ = {
-            self.openAccount()
+            self.openSettings("account")
             self.reach(self.element("change-password"), "the way to another password")
             self.element("change-password").tap()
             self.write("not the password", in: "password-old")
@@ -1533,11 +1542,15 @@ final class StatesLookTests: RoomTest {
     /// from where the banner begins (a card, 16 in from the screen's edge; or a band, at the
     /// edge itself), before its drawing, at `element`'s middle.
     private func ground(beside element: XCUIElement, card: Bool = false) -> Colour {
-        let y = element.frame.midY
+        ground(at: element.frame.midY, card: card, of: element.identifier.isEmpty ? element.label : element.identifier)
+    }
+
+    /// The same at a height on the screen, `of` what stands there.
+    private func ground(at y: CGFloat, card: Bool, of name: String) -> Colour {
         let screen = XCUIScreen.main.screenshot().image
         let card = colour(at: CGPoint(x: (card ? cardInset : 0) + 6, y: y), in: screen)
         let found = Colour(red: card.red, green: card.green, blue: card.blue)
-        note("\(element.identifier.isEmpty ? element.label : element.identifier): ground \(found.red),\(found.green),\(found.blue)")
+        note("\(name): ground \(found.red),\(found.green),\(found.blue)")
         return found
     }
 

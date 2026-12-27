@@ -46,9 +46,9 @@ final class StoreShotsTests: RoomTest {
         XCTAssertTrue(room("Weekend in Lisbon").waitForExistence(timeout: 60), "the room list, in \(look)")
     }
 
-    /// The account's security, from the account's screen, as `store-05-security-LOOK`.
+    /// The account's security, from the settings, as `store-05-security-LOOK`.
     private func security(_ look: String) {
-        openAccount()
+        openSettings("security")
         tap(element("security"), until: element("device-verified"), "the account's security")
         Thread.sleep(forTimeInterval: 1.5)
         shot("store-05-security-\(look)")

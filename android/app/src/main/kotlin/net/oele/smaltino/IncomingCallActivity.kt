@@ -48,6 +48,7 @@ class IncomingCallActivity : ComponentActivity() {
                     // The caller's picture is fetched by the account that is rung.
                     client = remember { app.account.everyone().firstOrNull { it.userId() == rung.account } },
                     caller = caller,
+                    video = rung.ring.video,
                     onAnswer = { answer(call) },
                     onDecline = {
                         Ringing.live(call)?.let { Ringing.decline(it) }

@@ -8,8 +8,8 @@
 # --track    the track to put it on: internal (the default), alpha, beta, production, or a
 #            track of one's own
 # --status   draft (the default: it waits in Play Console until it is rolled out there) or
-#            completed (out to the track at once). Play takes drafts only from an app it has
-#            not reviewed yet.
+#            completed (out to the track at once; the internal track takes it from an app that
+#            Play has not reviewed yet, too)
 # --dry-run  builds and checks the bundle as for an upload, and says what would be sent and
 #            where; nothing leaves the machine, and no service account is needed
 #
@@ -82,6 +82,11 @@ sync "$aab"
 # Signed with smaltino's key, as the site's APK is: Play would refuse another upload key.
 signer=$("$JAVA_HOME/bin/keytool" -printcert -jarfile "$aab" | sed -n 's/^Owner: //p' | head -1)
 [ "$signer" = "CN=smalt, O=Oele" ] || { echo "publish-play: signed by '$signer', not by smaltino's key" >&2; exit 1; }
+
+# With the mapping file in it, by which Play Console reads the stack traces it shows (R8 made
+# the build small and renamed things; the Android Gradle plugin puts the file in the bundle).
+unzip -l "$aab" | grep -F BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map > /dev/null \
+    || { echo "publish-play: R8's mapping file is not in the bundle" >&2; exit 1; }
 
 mkdir -p .lab/android
 cp "$aab" ".lab/android/smaltino-$name-play.aab"

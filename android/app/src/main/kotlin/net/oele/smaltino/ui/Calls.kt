@@ -2,6 +2,7 @@ package net.oele.smaltino.ui
 
 import android.Manifest
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -62,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -280,6 +284,7 @@ private fun memberName(state: CallState, people: List<Person>, userId: String) =
  * their names; none while they are not known yet (see [CallScreen]).
  */
 private fun standing(state: CallState, people: List<Person>?, ownId: String): String {
+    if (state.over && state.notBegun) return state.problem.orEmpty()
     if (state.over) return state.problem?.let { t("The call ended: {problem}", "problem" to it) } ?: t("You left the call.")
     return when (state.status) {
         null, CallStatus.JOINING -> t("Joining the call…")
@@ -551,6 +556,113 @@ private fun CallReactions(up: Boolean, onDismiss: () -> Unit) {
     }
 }
 
+/** That whoever is [unheard] hears and sees nothing of us, and why: the first by name, the others counted (as on the web and iOS). */
+private fun unheardWords(unheard: List<Person>): String {
+    val name = unheard.first().let { it.displayName ?: localpart(it.userId) }
+    return when (unheard.size) {
+        1 -> t("{name} can't hear or see you: their identity changed.", "name" to name)
+        2 -> t("{name} and 1 other can't hear or see you: their identity changed.", "name" to name)
+        else -> t("{name} and {n} others can't hear or see you: their identity changed.", "name" to name, "n" to unheard.size - 1)
+    }
+}
+
+/** The two ways to settle somebody's changed identity from the call, each by their Matrix ID. */
+@Immutable
+internal class IdentityWays(val withdraw: suspend (String) -> Unit = {}, val verify: suspend (String) -> Unit = {})
+
+/**
+ * That whoever is [unheard] hears and sees nothing of us, for as long as it is so; with the two
+ * [ways] to settle it that the notice in the conversation has (Identities.kt), for the one who is
+ * named: the next is named then. Once it is settled they hear and see us at once.
+ */
+@Composable
+private fun CallUnheard(unheard: List<Person>, ways: IdentityWays) {
+    val userId = unheard.first().userId
+    val settling = rememberSettling(userId)
+    val ink = MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = ink,
+        shape = RoundedCornerShape(Radius.l),
+        modifier = Modifier.testTag("call-unheard"),
+    ) {
+        Column(Modifier.padding(start = Space.m, end = Space.m, top = Space.xs), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                unheardWords(unheard),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            settling.problem?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.xs).semantics { liveRegion = LiveRegionMode.Assertive },
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally)) {
+                val colours = ButtonDefaults.textButtonColors(contentColor = ink)
+                TextButton(
+                    onClick = { settling.by { ways.withdraw(userId) } },
+                    enabled = !settling.busy,
+                    colors = colours,
+                    modifier = Modifier.testTag("call-identity-settle"),
+                ) { Text(t("Withdraw verification")) }
+                TextButton(
+                    onClick = { settling.by { ways.verify(userId) } },
+                    enabled = !settling.busy,
+                    colors = colours,
+                    modifier = Modifier.testTag("call-identity-verify"),
+                ) { Text(t("Verify again")) }
+            }
+        }
+    }
+}
+
+/**
+ * Over the top of the call: who cannot be heard or seen, and why (on an SFU this device may not
+ * use), in the core's words, as on the web and iOS, in the order they are in it, a person's
+ * devices once; who cannot hear or see us, with the [ways] to settle that (CallUnheard); and under
+ * them who has a hand up (CallGestures). They scroll where there is no
+ * room for all of them, with large text or in a low window: those further down lay under the
+ * call's bar, where nobody saw them.
+ */
+@Composable
+internal fun CallOver(state: CallState, nameOf: (String) -> String, modifier: Modifier = Modifier, ways: IdentityWays = IdentityWays()) {
+    val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        if (unreachable.isNotEmpty()) {
+            Column(
+                Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                for (why in unreachable) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = RoundedCornerShape(Radius.l),
+                    ) {
+                        Text(
+                            why,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                        )
+                    }
+                }
+            }
+        }
+        if (!state.over && state.unheard.isNotEmpty()) CallUnheard(state.unheard, ways)
+        CallGestures(state, nameOf)
+    }
+}
+
 /** Who has a hand up, and the emoji shown just now, each with whose it is: over the top of the call. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -757,7 +869,7 @@ private val CallInk = Color(0xFFF1E8DE)
  * named: not by their user ID, which would give way to their name a moment later.
  */
 @Composable
-fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Boolean, onBack: () -> Unit) {
+fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Boolean, onVerifying: () -> Unit, onBack: () -> Unit) {
     val people = if (known) room?.inCall.orEmpty() else null
     fun nameOf(of: String): String {
         val member = state.members.firstOrNull { it.memberId == of } ?: return t("Someone")
@@ -794,7 +906,7 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Space.m),
                 ) {
-                    Avatar(client, room?.id ?: state.roomId, room?.avatarUrl, name, 128.dp)
+                    Avatar(client, room?.pictureId ?: state.roomId, room?.avatarUrl, name, 128.dp)
                     Text(name, color = CallInk, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                     // Nobody else in it: they are being called, while nobody has been here
                     // yet; once someone was, who left last, until the call ends.
@@ -849,39 +961,16 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     )
                 }
             }
-            // Who cannot be heard or seen, and why (on an SFU this device may not use), in the
-            // core's words: over the top of the call, as on the web and iOS, in the order they
-            // are in it, a person's devices once.
-            val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
-            Column(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(Space.m),
-            ) {
-                if (unreachable.isNotEmpty()) {
-                    Column(
-                        Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        for (why in unreachable) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                shape = RoundedCornerShape(Radius.l),
-                            ) {
-                                Text(
-                                    why,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
-                                )
-                            }
-                        }
-                    }
+            // (Comparing emoji is in the settings, under Security, as from the conversation: the
+            // call goes on in its bar meanwhile.)
+            val verifying by rememberUpdatedState(onVerifying)
+            val ways = remember(client) {
+                IdentityWays(client::withdrawVerification) {
+                    client.requestVerificationOfPerson(it)
+                    verifying()
                 }
-                CallGestures(state, ::nameOf)
             }
+            CallOver(state, ::nameOf, Modifier.align(Alignment.TopCenter), ways)
         }
         CallBar(client, state, people, onBack = onBack)
     }
@@ -974,6 +1063,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             }
                         },
                         words = wording(rung.ring),
+                        kind = ringKind(rung.ring.video).takeIf { rung.ring.rings },
                     ) {
                         // Drawn as a telephone's, without words: the words are
                         // what a screen reader says, and what a long press shows. (Not
@@ -1013,66 +1103,76 @@ fun RingingBar(modifier: Modifier = Modifier) {
 }
 
 /**
- * What the window of a ringing call shows, over the lock screen too: who calls, and the two
- * answers, drawn as the ring's bar has them ([RingingBar]), larger. Without a [caller] (where
- * notifications are to show nothing) only that there is a call. Nothing of where the call is.
+ * What the window of a ringing call shows, over the lock screen too: who calls, by voice or by
+ * [video] where that is known, and at its foot, in reach of a thumb, the two answers, drawn as
+ * the ring's bar has them ([RingingBar]), larger, far apart and with their words under them.
+ * Without a [caller] (where notifications are to show nothing) only that there is a call. Nothing
+ * of where the call is.
  */
 @Composable
-internal fun IncomingCall(client: Client?, caller: Person?, onAnswer: () -> Unit, onDecline: () -> Unit) {
+internal fun IncomingCall(client: Client?, caller: Person?, video: Boolean?, onAnswer: () -> Unit, onDecline: () -> Unit) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(Space.xl).testTag("incoming-call"),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            if (caller == null) {
-                Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            } else {
-                val name = caller.displayName ?: localpart(caller.userId)
-                if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
-                Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-                Text(
-                    t("Incoming call"),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = Space.xs),
-                )
-            }
-            Row(Modifier.padding(top = Space.xxl), horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
-                RoundDrawnButton(
-                    Drawing.HangUp,
-                    t("Decline"),
-                    ground = MaterialTheme.colorScheme.error,
-                    ink = MaterialTheme.colorScheme.onError,
-                    onClick = onDecline,
-                    modifier = Modifier.testTag("incoming-decline"),
-                    size = 64.dp,
-                )
-                RoundDrawnButton(
-                    Drawing.Phone,
-                    t("Answer"),
-                    ground = AnswerGreen,
-                    ink = Color.White,
-                    onClick = onAnswer,
-                    modifier = Modifier.testTag("incoming-answer"),
-                    size = 64.dp,
-                )
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            // (As high as the window, so that the answers stand at its foot; higher where that is
+            // not enough, and then it scrolls.)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(Space.xl).testTag("incoming-call"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.padding(top = Space.xxl), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (caller == null) {
+                        Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                    } else {
+                        val name = caller.displayName ?: localpart(caller.userId)
+                        if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
+                        Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                        Text(
+                            ringKind(video),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = Space.xs),
+                        )
+                    }
+                }
+                Row(Modifier.padding(top = Space.xxl, bottom = Space.l).widthIn(max = 480.dp).fillMaxWidth()) {
+                    IncomingAnswer(
+                        Drawing.HangUp, t("Decline"), MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError,
+                        onDecline, Modifier.testTag("incoming-decline"),
+                    )
+                    IncomingAnswer(Drawing.Phone, t("Answer"), AnswerGreen, Color.White, onAnswer, Modifier.testTag("incoming-answer"))
+                }
             }
         }
     }
 }
 
+/** One of the two answers in the window of a ringing call, in the middle of its half: a round button, and its word under it. */
+@Composable
+private fun RowScope.IncomingAnswer(drawing: Drawing, label: String, ground: Color, ink: Color, onClick: () -> Unit, modifier: Modifier) {
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        RoundDrawnButton(drawing, label, ground, ink, onClick, modifier, size = 64.dp)
+        // (To a screen reader the button has said it.)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = Space.s).semantics { hideFromAccessibility() },
+        )
+    }
+}
+
 /**
  * The inside of a ring's card: the caller's [picture], who is calling and where ([words]),
- * and the two [answers], side by side. At an accessibility size of text (LargeText.kt) the
- * two answers stand under the words, together, where the words begin, where beside them the
- * longest of the words would break ([BesideOrUnder], as a row's button does): beside the
- * picture and the two round buttons of 48, a caller's name broke ("Bartholome", "w"). The
- * picture stays beside the words.
+ * under it by voice or by video ([kind]), and the two [answers], side by side. At an
+ * accessibility size of text (LargeText.kt) the two answers stand under the words, together,
+ * where the words begin, where beside them the longest of the words would break
+ * ([BesideOrUnder], as a row's button does): beside the picture and the two round buttons of
+ * 48, a caller's name broke ("Bartholome", "w"). The picture stays beside the words.
  */
 @Composable
-internal fun RingCard(picture: @Composable () -> Unit, words: String, answers: @Composable RowScope.() -> Unit) {
+internal fun RingCard(picture: @Composable () -> Unit, words: String, kind: String? = null, answers: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s),
         verticalAlignment = Alignment.CenterVertically,
@@ -1080,11 +1180,17 @@ internal fun RingCard(picture: @Composable () -> Unit, words: String, answers: @
     ) {
         picture()
         val told: @Composable (Modifier) -> Unit = { place ->
-            Text(
-                words,
-                style = MaterialTheme.typography.titleSmall,
-                modifier = place.testTag("ring-told"),
-            )
+            Column(place) {
+                Text(words, style = MaterialTheme.typography.titleSmall, modifier = Modifier.testTag("ring-told"))
+                if (kind != null) {
+                    Text(
+                        kind,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("ring-kind"),
+                    )
+                }
+            }
         }
         if (largeText) {
             BesideOrUnder(

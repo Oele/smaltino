@@ -18,14 +18,19 @@ mod account;
 pub mod android_tls;
 mod announcements;
 mod app;
+mod as_typed;
 mod bidi;
 mod bundled;
 mod call_answer;
 mod call_away;
 mod call_items;
+mod call_unheard;
 mod calls;
+mod clock;
 mod commands;
 mod dates;
+mod deleted_files;
+mod deleted_whole;
 mod details;
 mod devices;
 mod directory;
@@ -34,24 +39,32 @@ mod emoji_only;
 mod error;
 mod export;
 mod files;
+mod forwarding;
 mod forwards;
 mod full_rooms;
 mod gestures;
 mod gifs;
 mod hearing;
+mod held;
+mod hide_selected;
 #[cfg(not(target_family = "wasm"))]
 mod http;
 mod identities;
 mod ignored;
+mod invites;
 mod joins;
 mod key_queries;
 mod knocks;
+mod late_keys;
 mod left;
 mod links;
 mod live_locations;
+mod marks;
 mod media;
+mod nudges;
 mod oauth;
 mod one_line;
+mod outside;
 mod own_lists;
 mod parental;
 mod pause;
@@ -67,9 +80,12 @@ mod privacy;
 mod push;
 mod qrlogin;
 mod quotes;
+mod read_late;
 mod recent_emoji;
+mod redactions;
 mod renewals;
 mod replaced;
+mod reset_left;
 mod restricted;
 mod ring_again;
 mod ring_end;
@@ -85,8 +101,10 @@ mod settings;
 mod several;
 mod sources;
 mod spaces;
+mod spoilers;
 mod status;
 mod stickers;
+mod stopper;
 mod subscription;
 mod tending;
 mod theme_choice;
@@ -96,6 +114,7 @@ mod timeline_change;
 mod transport;
 mod turns;
 mod typing;
+mod underline;
 mod unread_gaps;
 mod upgrades;
 mod verification;
@@ -121,6 +140,7 @@ pub use files::{RoomFile, RoomFiles};
 pub use forwards::ForwardedFrom;
 pub use gifs::Gif;
 pub use hearing::Hearing;
+pub use hide_selected::{MarkedText, hide_selected};
 #[cfg(not(target_family = "wasm"))]
 pub use http::{name_the_app, user_agent};
 pub use identities::IdentityChange;
@@ -158,16 +178,19 @@ pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, WayBack};
 pub use status::Status;
 pub use stickers::{
-    EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks, ImagePack, LinkedPacks,
-    PackDetails, PackImage, PackUse,
+    Bringing, Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks,
+    ImagePack, LinkedPacks, NotTaken, PackDetails, PackImage, PackUse, PictureForMessage,
+    ServerEmoji, ServerEmojiGroup, ServerEmojiList, SignalPack, SignalSticker, picture_for_message,
 };
+pub use stopper::Stopper;
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};
 pub use theme_choice::ThemeChoice;
 pub use threads::{MessageVersion, RoomThread};
 pub use timeline::{
     Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
-    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    SendState, Shield, SmallPicture, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    first_link_written,
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;

@@ -30,6 +30,7 @@ import net.oele.smaltino.core.ThemeChoice
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import net.oele.smaltino.ui.SettingsPage
 import net.oele.smaltino.ui.Themes
 import org.json.JSONArray
 import org.json.JSONObject
@@ -100,8 +101,7 @@ class ThemesTest : AppTest() {
         // Another device of the account: the core alone.
         val other = peer("tilde$run", "tilde-secret-1")
         instrumentation.runOnMainSync { Appearance.choose(context, Brightness.LIGHT) }
-        app.onNodeWithContentDescription(t("Account")).performClick()
-        accountTab("settings")
+        openSettings(SettingsPage.APPEARANCE)
         waitFor("the themes", hasTestTag("theme-solarized"))
         // As it comes: Smaltino's own, with the gold, by the app's name as it is written.
         shows("smaltino", "smaltino", "gold", dark = false)
@@ -148,8 +148,8 @@ class ThemesTest : AppTest() {
         runBlocking { bob.createRoom("Kiln log", listOf(ada), false, null) }
         waitFor("the invitation", hasText("Glaze notes"))
         runBlocking { ownOther.joinRoom(room) }
-        val bobs = runBlocking { bob.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
-        val adas = runBlocking { ownOther.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }
+        val bobs = runBlocking { bob.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
+        val adas = runBlocking { ownOther.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} }) }.kept()
         runBlocking { bobs.sendText("The celadon came out greener than the test tile.") }
         runBlocking { adas.sendText("Two coats on the rim next time?") }
         runBlocking { bobs.sendText("**Yes**: and fire it to cone 10. Notes at https://example.org/glaze") }
@@ -224,7 +224,7 @@ class ThemesTest : AppTest() {
         // voice message and a picture.
         say(link("example.org/firing", "https://example.org/firing", "The celadon firing log: "))
         say(naming(link("example.org/glaze", "https://example.org/glaze")))
-        val sound = runBlocking { bo.uploadForPack("audio/ogg", "not a sound".toByteArray()) }
+        val sound = JSONObject(send("POST", "/_matrix/media/v3/upload", "not a sound", boToken)).getString("content_uri")
         say(
             naming(
                 JSONObject().put("msgtype", "m.audio").put("body", "Voice message.ogg").put("url", sound)
@@ -235,7 +235,7 @@ class ThemesTest : AppTest() {
         )
         val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.rgb(230, 120, 20)) }
         val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        val picture = runBlocking { bo.uploadForPack("image/png", png) }
+        val picture = runBlocking { bo.uploadForPack("picture", png).url }
         say(
             naming(
                 JSONObject().put("msgtype", "m.image").put("body", "glaze.png").put("url", picture)

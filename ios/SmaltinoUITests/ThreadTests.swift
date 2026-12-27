@@ -650,7 +650,7 @@ private func content(_ event: [String: Any]) -> [String: Any] { event["content"]
 private func relation(_ event: [String: Any]) -> [String: Any] { content(event)["m.relates_to"] as? [String: Any] ?? [:] }
 private func body(_ event: [String: Any]) -> String? { content(event)["body"] as? String }
 
-private extension Someone {
+extension Someone {
     /// Says something in the thread under the message `root`, as a client that knows
     /// threads does: and gives the answer's event ID.
     @discardableResult
@@ -676,7 +676,7 @@ private final class ThreadHeard: TimelineListener, @unchecked Sendable {
     func eventId(of text: String) -> String? {
         lock.withLock {
             for item in items {
-                guard case let .event(_, eventId, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item,
+                guard case let .event(_, eventId, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item,
                       case let .text(said, _) = body, said == text else { continue }
                 return eventId
             }

@@ -15,8 +15,9 @@
 // Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
 // does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
 // invitation back is none (`rtc_invitation`). On 2026-12-25: whether who ends a poll may redact
-// the events of others is looked at. See vendor/README.md and vendor/matrix-sdk-ui.patch in the
-// smaltino repository.
+// the events of others is looked at. On 2026-12-26: a correction of a message that is not in the
+// timeline is taken over by the answers that quote it. See vendor/README.md and
+// vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -799,6 +800,15 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
 
         let encryption_info =
             as_variant!(&self.ctx.flow, Flow::Remote { encryption_info, .. } => encryption_info.clone()).flatten();
+        // smaltino: whether this is news for answers that quote the message without its being in
+        // the timeline: the latest that came, encrypted where the room is, and by its sender
+        // (looked at below).
+        let news = matches!(
+            &self.ctx.flow,
+            Flow::Remote { position: TimelineItemPosition::End { .. }, .. }
+        ) && self.items.get_remote_event_by_event_id(&edited_event_id).is_none()
+            && (encryption_info.is_some() || !self.meta.is_room_encrypted);
+        let news = news.then(|| edit_kind.clone());
         let aggregation = self.new_aggregation(AggregationKind::Edit(PendingEdit {
             kind: edit_kind,
             edit_json: self.ctx.flow.raw_event().cloned(),
@@ -823,7 +833,26 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
                 &edited_event_id,
                 EmbeddedEvent::from_timeline_item(&new_item),
             );
+        } else if let Some(corrected) = news.and_then(|correction| {
+            self.quoted(&edited_event_id)
+                .filter(|quoted| quoted.sender == self.ctx.sender)?
+                .corrected(correction)
+        }) {
+            Self::maybe_update_responses(self.meta, self.items, &edited_event_id, corrected);
         }
+    }
+
+    /// smaltino: an event as an answer in the timeline quotes it, where that is
+    /// loaded.
+    fn quoted(&self, event_id: &EventId) -> Option<&EmbeddedEvent> {
+        self.meta.replies.get(event_id)?.iter().find_map(|reply_id| {
+            let index = self.items.get_remote_event_by_event_id(reply_id)?.timeline_item_index?;
+            let item = self.items.get(index)?.as_event()?;
+            match &item.content.as_msglike()?.in_reply_to.as_ref()?.event {
+                TimelineDetails::Ready(embedded) => Some(&**embedded),
+                _ => None,
+            }
+        })
     }
 
     /// Apply a reaction to a _remote_ event.

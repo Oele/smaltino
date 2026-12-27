@@ -7,7 +7,7 @@ import { chooseUnreadCounts, useUnreadCounts } from "./unreadCounts";
 import { accounts, setAdding, switchTo } from "./core";
 import { chooseLanguage, chosenLanguage, type Language, LANGUAGES, t, tx, locale } from "./i18n";
 import { LEAVING_ACCOUNT, suspendedWords, useSuspended } from "./account";
-import { type FormEvent, type HTMLAttributes, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, Fragment, type HTMLAttributes, type ReactNode, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Device, EmailAddresses, Hearing, Notifying, Person, Privacy, Security, ShowMedia, SignOutRisk, Status, Verification } from "./core";
 import { PictureRulesContext } from "./pictures";
@@ -21,7 +21,7 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
-import { localpart } from "./format";
+import { dateOf, localpart } from "./format";
 import { ListRow } from "./ListRow";
 import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced";
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
@@ -57,6 +57,9 @@ import {
   webPushBuilt,
 } from "./webPush";
 import { Unfold } from "./Unfold";
+import { PAGE_NAMES, SettingsList } from "./SettingsList";
+import { leaveSettings, type SettingsPage, type SettingsPlace } from "./settingsPlace";
+import { useNarrow } from "./pickerSize";
 import { ErrorText, errorWords } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
 import { LoadingInline, LoadingRows } from "./Loading";
@@ -73,6 +76,9 @@ const DEVICES_WAITING = 3;
  * drawing. (An identity replaced on another device asks something first: Replaced.tsx.)
  */
 function advice(security: Security): { text: string; action: string; icon: IconName } | undefined {
+  // (Not asked for what cannot be done: the one way that is left.)
+  if (security.device === "unverified" && nothingConfirms(security))
+    return { text: t("This account has no recovery key, and no other device that can confirm this one."), action: t("Start over"), icon: "unverified" };
   if (security.device === "unverified" || (security.device === "verified" && security.recovery === "incomplete"))
     return { text: t("Confirm it is you to read your message history on this device."), action: t("Verify"), icon: "unverified" };
   if (security.device === "verified" && security.recovery === "disabled")
@@ -82,36 +88,36 @@ function advice(security: Security): { text: string; action: string; icon: IconN
 
 /**
  * A banner over the list while something about the account's safety needs doing: something to act
- * on. `onOpen` opens the account's dialog, at its devices where the user says that the account's
- * new identity is not theirs.
+ * on; and over the list of the settings. `onOpen` opens the settings' page of it, or that of the
+ * devices where the user says that the account's new identity is not theirs.
  */
-export function SecurityBanner({ security, onOpen }: { security: Security; onOpen: (at?: "devices") => void }) {
+export function SecurityBanner({ security, onOpen }: { security: Security; onOpen: (at: "security" | "devices") => void }) {
   const needed = advice(security);
   if (security.replaced) {
     return (
       <Unfold>
-        <ReplacedBanner replaced={security.replaced} onYes={() => onOpen()} onNo={() => onOpen("devices")} />
+        <ReplacedBanner replaced={security.replaced} onYes={() => onOpen("security")} onNo={() => onOpen("devices")} />
       </Unfold>
     );
   }
   return (
     <Unfold>
-      {needed && <Banner tone="warning" text={needed.text} icon={needed.icon} className="security-advice" actions={[{ label: needed.action, main: true, onClick: () => onOpen() }]} />}
+      {needed && <Banner tone="warning" text={needed.text} icon={needed.icon} className="security-advice" actions={[{ label: needed.action, main: true, onClick: () => onOpen("security") }]} />}
     </Unfold>
   );
 }
 
-/** The user's own name and picture, both changeable. */
-function Profile({ client }: { client: Client }) {
-  const [person, setPerson] = useState<Person>();
-  // Suspended: the profile cannot be changed; said under it (account.tsx).
-  const suspended = useSuspended();
-  const [name, setName] = useState("");
-  const [naming, setNaming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string>();
-  const picker = useRef<HTMLInputElement>(null);
+/** Who is signed in, as the server has them, and as they change it here. */
+interface Own {
+  person?: Person;
+  /** Why the server did not say. */
+  problem?: string;
+  changed: (changes: Partial<Person>) => void;
+}
 
+function useOwn(client: Client): Own {
+  const [person, setPerson] = useState<Person>();
+  const [problem, setProblem] = useState<string>();
   useEffect(() => {
     let current = true;
     client.profile().then(
@@ -122,13 +128,25 @@ function Profile({ client }: { client: Client }) {
       current = false;
     };
   }, [client]);
+  return { person, problem, changed: (changes) => setPerson((old) => old && { ...old, ...changes }) };
+}
+
+/** The user's own name and picture, both changeable. */
+function Profile({ client, own }: { client: Client; own: Own }) {
+  const { person } = own;
+  // Suspended: the profile cannot be changed; said under it (account.tsx).
+  const suspended = useSuspended();
+  const [name, setName] = useState("");
+  const [naming, setNaming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const picker = useRef<HTMLInputElement>(null);
 
   async function change(action: () => Promise<Partial<Person>>) {
     setBusy(true);
     setProblem(undefined);
     try {
-      const changed = await action();
-      setPerson((old) => old && { ...old, ...changed });
+      own.changed(await action());
     } catch (e) {
       setProblem(errorWords(e));
     } finally {
@@ -150,7 +168,7 @@ function Profile({ client }: { client: Client }) {
   function savePicture(file: File | undefined) {
     if (!file) return;
     void change(async () => {
-      const { mime, bytes } = await readFile(file);
+      const { mime, bytes } = await readFile(client, file);
       return { avatar_url: await client.setAvatar(mime, bytes) };
     });
   }
@@ -209,7 +227,7 @@ function Profile({ client }: { client: Client }) {
           </form>
         </Dialog>
       )}
-      {problem && <ErrorText text={problem} assertive />}
+      {(problem ?? own.problem) && <ErrorText text={problem ?? own.problem ?? ""} assertive />}
     </>
   );
 }
@@ -736,23 +754,36 @@ export function PersonVerificationDialog({
   );
 }
 
-/** Verifying this device, by recovery key or with another device, and creating a recovery key. */
-export function SecurityDialog({
+/** From this width on (in rem) the settings show their list of subjects beside the page that is open. */
+const LIST_BESIDE = 56;
+
+/**
+ * The settings: a list of subjects (SettingsList.tsx), each with a page of its own. Beside each other
+ * on a wide window; on a narrow one the list, and over it the page, with a way back. Where one is in
+ * them is the page's address (settingsPlace.ts). Verifying this device and a recovery key that was
+ * just made take the place of all of it while they last.
+ */
+export function SettingsDialog({
   client,
   security,
   verification,
-  at,
+  muted,
+  place,
+  onGo,
+  onBack,
   onClose,
   onSignOut,
 }: {
   client: Client;
   security: Security;
   verification: Verification;
-  /**
-   * Opened at a setting: when pictures show (from the offer of that choice, MediaOffer.tsx). Or at
-   * the devices: the account's new identity is not the user's (Replaced.tsx).
-   */
-  at?: "pictures" | "devices";
+  /** How many rooms are muted, where the whole list of rooms is known. */
+  muted?: number;
+  /** Which page is open, if one is; and at which setting of it (`sought`). */
+  place: SettingsPlace;
+  onGo: (page: SettingsPage) => void;
+  /** From a page back to the list. */
+  onBack: () => void;
   onClose: () => void;
   /** Signs this account out of this browser. */
   onSignOut: () => void;
@@ -762,9 +793,9 @@ export function SecurityDialog({
   const [newKey, setNewKey] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
-  // Signing out asks first what it would cost, and goes ahead at once when nothing would
-  // be lost. Recovery set up from that question brings it back once the key is saved.
-  const [question, setQuestion] = useState<Exclude<SignOutRisk, "nothing_encrypted">>();
+  // Signing out is always asked first, with what it would cost where messages can be lost.
+  // Recovery set up from that question brings it back once the key is saved.
+  const [question, setQuestion] = useState<SignOutRisk>();
   const [weighing, setWeighing] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
 
@@ -772,9 +803,7 @@ export function SecurityDialog({
     setWeighing(true);
     setProblem(undefined);
     try {
-      const risk = await client.signOutRisk();
-      if (risk === "nothing_encrypted") onSignOut();
-      else setQuestion(risk);
+      setQuestion(await client.signOutRisk());
     } catch (e) {
       setProblem(errorWords(e));
     } finally {
@@ -786,7 +815,6 @@ export function SecurityDialog({
     if (!settingUp) return onClose();
     setNewKey(undefined);
     setSettingUp(false);
-    setTab("profile");
     void askToSignOut();
   }
 
@@ -802,38 +830,36 @@ export function SecurityDialog({
     }
   }
 
-  // Closing the dialog in the middle of a verification calls it off.
-  function close() {
-    if (verification.stage !== "idle") void client.endVerification();
-    onClose();
-  }
-
+  const own = useOwn(client);
   const quiet = !newKey && verification.stage === "idle";
-  // One thing at a time, each under its own tab. The first look is at what asks for
-  // attention: at Security while this device is not vouched for or nothing would bring
-  // the messages back, else at who is signed in.
-  const [tab, setTab] = useState<(typeof TABS)[number]>(() =>
-    at === "pictures" ? "settings" : at === "devices" ? "devices" : advice(security) ? "security" : "profile",
-  );
+  const wide = !useNarrow(LIST_BESIDE);
+  // Beside the list a page is always open. The first is what asks for attention: Security while
+  // this device is not vouched for or nothing would bring the messages back, else who is signed in.
+  const [first] = useState<SettingsPage>(() => (advice(security) ? "security" : "account"));
+  const page = place.page ?? (wide ? first : undefined);
+  // (Set up on the way to signing out only as long as one stays with it.)
+  useEffect(() => {
+    if (page !== "security") setSettingUp(false);
+  }, [page]);
   // On the way to starting over, from what to do where somebody else replaced the account's
   // identity (Replaced.tsx): the Security page asks about it at once.
   const [startingOver, setStartingOver] = useState(false);
-  let body;
+  let safety;
   if (newKey) {
-    body = <NewKey recoveryKey={newKey} onSaved={savedKey} />;
+    safety = <NewKey recoveryKey={newKey} onSaved={savedKey} />;
   } else if (verification.stage !== "idle") {
-    body = <Comparison client={client} verification={verification} verified={security.device === "verified"} />;
+    safety = <Comparison client={client} verification={verification} verified={security.device === "verified"} />;
   } else if (security.device === "unknown" || security.recovery === "unknown") {
-    body = <LoadingInline words={t("Checking this device…")} />;
+    safety = <LoadingInline words={t("Checking this device…")} />;
   } else if (security.device === "unverified" || security.recovery === "incomplete") {
-    body = (
+    safety = (
       <>
-        {security.replaced && <ReplacedNote replaced={security.replaced} onNotMe={() => setTab("devices")} />}
-        <Recover client={client} startOver={startingOver} onAsked={() => setStartingOver(false)} />
+        {security.replaced && <ReplacedNote replaced={security.replaced} onNotMe={() => onGo("devices")} />}
+        <Recover client={client} security={security} startOver={startingOver} onAsked={() => setStartingOver(false)} />
       </>
     );
   } else if (security.recovery === "disabled") {
-    body = (
+    safety = (
       <div className="stack">
         <p>
           {t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you.")}
@@ -844,7 +870,7 @@ export function SecurityDialog({
       </div>
     );
   } else {
-    body = (
+    safety = (
       <div className="stack">
         <p role="status">
           {security.backing_up ? t("This device is verified, and your message keys are backed up.") : t("This device is verified.")}
@@ -857,145 +883,197 @@ export function SecurityDialog({
     );
   }
 
-  return (
-    <Dialog title={t("Account")} onClose={close}>
-      {/* While a new key is shown or emoji are compared, that is all there is here. */}
-      {quiet && (
-        <div className="tabs" role="tablist" aria-label={t("Account")}>
-          {TABS.map((name) => (
-            <button
-              key={name}
-              type="button"
-              role="tab"
-              aria-selected={name === tab}
-              onClick={() => {
-                setTab(name);
-                setSettingUp(false);
-              }}
-            >
-              {TAB_NAMES[name]}
-            </button>
-          ))}
-        </div>
-      )}
-      {problem && <ErrorText text={problem} assertive />}
-      {quiet && tab === "profile" && (
-        <div role="tabpanel" aria-label={t("Profile")} className="account-parts">
-          <Part>
-            <Profile client={client} />
+  const pages: Record<SettingsPage, () => ReactNode> = {
+    account: () => (
+      <>
+        <Part>
+          <Profile client={client} own={own} />
+        </Part>
+        <Part>
+          <OwnStatus client={client} />
+        </Part>
+        <Accounts client={client} />
+        <AccountItself client={client} />
+      </>
+    ),
+    devices: () => (
+      <>
+        {/* (While the account's identity is in question this device lets no other in: its devices alone.) */}
+        {!security.replaced && (
+          <Part rows>
+            <LinkDevice client={client} />
           </Part>
-          <Part>
-            <OwnStatus client={client} />
-          </Part>
-          <Accounts client={client} />
-          <Part title={t("About")} rows className="about">
-            <Fact label={t("Account")} value={client.userId} />
-            <Fact label={t("This device")} value={client.deviceId} />
-            <Fact label={t("Version")} value={versionLabel} />
-            <ProblemReportRow client={client} />
-            {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
-            <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
-            <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />
-            <LinkRow icon="book" label={t("Community rules")} value={<>smaltino.org/<wbr />terms</>} href={RULES_PAGE} />
-            <LinkRow icon="lock" label={t("Privacy policy")} value={<>smaltino.org/<wbr />privacy</>} href={PRIVACY_PAGE} />
-            <LicencesRow />
-          </Part>
-          {/* Signing out at the foot of who one is, as on Android; the account itself under it. */}
-          <button type="button" className="outlined sign-out" onClick={() => void askToSignOut()} disabled={weighing}>
-            {t("Sign out")}
-          </button>
-          <AccountItself client={client} />
-          {question && (
-            <SignOutQuestion
-              client={client}
-              risk={question}
-              onSignOut={onSignOut}
-              onSetUpRecovery={() => {
-                setQuestion(undefined);
-                setSettingUp(true);
-                setTab("security");
-              }}
-              onCancel={() => setQuestion(undefined)}
-            />
-          )}
-        </div>
-      )}
-      {/* One card of rows, as on Android, a line between its groups. */}
-      {quiet && tab === "settings" && (
-        <section className="group rows" role="tabpanel" aria-label={t("Settings")}>
+        )}
+        <Part rows>
+          <Devices
+            client={client}
+            security={security}
+            onStartOver={() => {
+              setStartingOver(true);
+              onGo("security");
+            }}
+          />
+        </Part>
+      </>
+    ),
+    security: () => <Part>{safety}</Part>,
+    notifications: () => (
+      <>
+        <Part rows>
           <NotificationSwitch />
           <NotificationSounds />
           <PushStatus client={client} />
+        </Part>
+        <Part rows>
           <HearingSettings client={client} />
+        </Part>
+      </>
+    ),
+    // What others, and servers, learn of the user.
+    privacy: () => (
+      <>
+        <Part rows>
           <PrivacySwitches client={client} />
-          <div className="setting-part">
-            <PreviewSwitch />
-            <MapSwitch />
-            <PictureChoices client={client} sought={at === "pictures"} />
-            <AdultRoomsSwitch client={client} />
-            <SmallerSwitch />
-          </div>
-          <MatrixLinksSetting />
-          <div className="setting-part">
-            <LanguageChoice />
-          </div>
-          <div className="setting-part">
-            <AppearanceChoice client={client} />
-            <TextSizeChoice />
-            <UnreadCountsSwitch />
-            <EffectsSwitch />
-            <FontChoice use="interface" title={t("Typeface of the interface")} />
-            <FontChoice use="chat" title={t("Typeface of conversations")} />
-          </div>
-          <div className="setting-part">
-            <KeysButton />
-          </div>
-          <div className="setting-part">
-            <DeveloperSwitch />
-          </div>
-        </section>
-      )}
-      {quiet ? (
-        tab === "security" && (
-          <section className="group" role="tabpanel" aria-label={t("Security")}>
-            {body}
-          </section>
-        )
-      ) : (
-        body
-      )}
-      {quiet && tab === "devices" && (
-        <div role="tabpanel" aria-label={t("Devices")} className="account-parts">
-          {/* (While the account's identity is in question this device lets no other in: its devices alone.) */}
-          {!security.replaced && (
-            <Part rows>
-              <LinkDevice client={client} />
-            </Part>
-          )}
+        </Part>
+        <Part rows>
+          <PreviewSwitch />
+          <MapSwitch />
+        </Part>
+        <Part rows>
+          <IgnoredPeopleRow client={client} />
+        </Part>
+      </>
+    ),
+    // What the user sees and sends.
+    conversations: () => (
+      <>
+        <Part rows>
+          <PictureChoices client={client} sought={place.sought === "pictures"} />
+          <SmallerSwitch />
+        </Part>
+        <Part rows>
+          <UnreadCountsSwitch />
+          <EffectsSwitch />
+          <AdultRoomsSwitch client={client} />
+        </Part>
+        {canOpenMatrixLinks() && (
           <Part rows>
-            <Devices
-              client={client}
-              security={security}
-              onStartOver={() => {
-                setStartingOver(true);
-                setTab("security");
-              }}
-            />
+            <MatrixLinksSetting />
           </Part>
+        )}
+      </>
+    ),
+    appearance: () => (
+      <Part rows>
+        <AppearanceChoice client={client} />
+        <TextSizeChoice />
+        <FontChoice use="interface" title={t("Typeface of the interface")} />
+        <FontChoice use="chat" title={t("Typeface of conversations")} />
+      </Part>
+    ),
+    language: () => (
+      <Part>
+        <LanguageChoice />
+      </Part>
+    ),
+    about: () => (
+      <>
+        <Part rows className="about">
+          <Fact label={t("Account")} value={client.userId} />
+          <Fact label={t("This device")} value={client.deviceId} />
+          <Fact label={t("Version")} value={versionLabel} />
+          <ProblemReportRow client={client} />
+          {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
+          <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
+          <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />
+          <LinkRow icon="book" label={t("Community rules")} value={<>smaltino.org/<wbr />terms</>} href={RULES_PAGE} />
+          <LinkRow icon="lock" label={t("Privacy policy")} value={<>smaltino.org/<wbr />privacy</>} href={PRIVACY_PAGE} />
+          <LicencesRow />
+        </Part>
+        <Part rows>
+          <KeysButton />
+        </Part>
+        <Part rows>
+          <DeveloperSwitch />
+        </Part>
+      </>
+    ),
+  };
+
+  // Beside the list: another page begins at its top, and where what led to it is gone with the
+  // page before (a row there), its title has the focus. (On a narrow window Dialog sees to it.)
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shown = useRef(page);
+  useLayoutEffect(() => {
+    if (shown.current === page) return;
+    shown.current = page;
+    if (document.activeElement === document.body || document.activeElement === null) heading.current?.focus();
+  }, [page]);
+  const title = !quiet ? PAGE_NAMES.security : wide || page === undefined ? t("Settings") : PAGE_NAMES[page];
+  // (A page anew for each subject: none begins with what was open in another.)
+  const opened = page && (
+    <section className="settings-page account-parts" aria-label={PAGE_NAMES[page]} data-page={page}>
+      {wide && (
+        <h2 ref={heading} tabIndex={-1}>
+          {PAGE_NAMES[page]}
+        </h2>
+      )}
+      {pages[page]()}
+    </section>
+  );
+  const list = (
+    <SettingsList
+      client={client}
+      security={security}
+      person={own.person}
+      muted={muted}
+      here={wide ? page : undefined}
+      advice={<SecurityBanner security={security} onOpen={onGo} />}
+      onGo={onGo}
+      onSignOut={() => void askToSignOut()}
+      signingOut={weighing}
+    />
+  );
+  return (
+    <Dialog
+      title={title}
+      name={t("Settings")}
+      className={wide && quiet ? "settings beside" : "settings"}
+      page={wide ? undefined : (page ?? "list")}
+      back={quiet && !wide && page ? { label: t("Back to {name}", { name: t("Settings") }), onClick: onBack } : undefined}
+      onClose={onClose}
+    >
+      {problem && <ErrorText text={problem} assertive />}
+      {/* While a new key is shown or emoji are compared, that is all there is here. */}
+      {!quiet ? (
+        safety
+      ) : wide ? (
+        <div className="settings-panes">
+          {list}
+          <Fragment key={page}>{opened}</Fragment>
         </div>
+      ) : (
+        <Fragment key={page}>{opened ?? list}</Fragment>
+      )}
+      {quiet && question && (
+        <SignOutQuestion
+          client={client}
+          risk={question}
+          onSignOut={onSignOut}
+          onSetUpRecovery={() => {
+            setQuestion(undefined);
+            setSettingUp(true);
+            onGo("security");
+          }}
+          onCancel={() => setQuestion(undefined)}
+        />
       )}
     </Dialog>
   );
 }
 
-/** The tabs of the account's dialog, in their order. */
-// (By names of their own, not by what they are called on screen: that differs by language.)
-const TABS = ["profile", "settings", "security", "devices"] as const;
-/** What each tab is called in the user's language. */
-const TAB_NAMES = { profile: t("Profile"), settings: t("Settings"), security: t("Security"), devices: t("Devices") };
-
 /**
- * One part of the account's dialog, as Android's: a header over a card with what belongs
+ * One part of a page of the settings, as Android's: a header over a card with what belongs
  * together, in the primary colour as a group of settings has it, its words in line with the
  * card's; without a title, the card alone. A card of rows (`rows`) has them touch, 8px from its
  * top and bottom, each reaching out over the card's padding (`outset`); another spaces what is
@@ -1046,11 +1124,11 @@ const TRUST = { verified: t("Verified"), unverified: t("Not verified"), unknown:
 /** Letting a new device in by a QR code shown here, which it scans. */
 function LinkDevice({ client }: { client: Client }) {
   const [linking, setLinking] = useState(false);
-  // In development builds only, a code "scanned" from a new device can be handed in, as a
-  // phone would scan it: the tests let one browser let another in that way.
+  // In development builds and those built for the tests only, a code "scanned" from a new device
+  // can be handed in, as a phone would scan it: the tests let one browser let another in that way.
   const [scanned, setScanned] = useState<Uint8Array>();
   useEffect(() => {
-    if (!import.meta.env.DEV) return;
+    if (!(import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built")) return;
     const hook = window as unknown as { smaltinoScanQr?: (code: number[]) => void };
     hook.smaltinoScanQr = (code) => {
       setScanned(Uint8Array.from(code));
@@ -1257,7 +1335,7 @@ function DeviceRow({
         supporting={
           <>
             {device.id}
-            {device.last_seen != null && ` · ${t("last seen")} ${new Date(device.last_seen).toLocaleString(locale)}`}
+            {device.last_seen != null && ` · ${t("last seen")} ${dateOf(device.last_seen).toLocaleString(locale)}`}
           </>
         }
         supportingLines={2}
@@ -1345,8 +1423,6 @@ function PrivacySwitches({ client }: { client: Client }) {
         on={privacy.typing_notices}
         onChange={(on) => change({ ...privacy, typing_notices: on })}
       />
-      {/* Who is kept out, with the rest of what is shared with whom, as Element has it. */}
-      <IgnoredPeopleRow client={client} />
       {problem && <ErrorText text={problem} assertive />}
     </div>
   );
@@ -1548,13 +1624,12 @@ function PreviewSwitch() {
  * Links to rooms, messages and people open in the app; `matrix:` links from other sites and
  * apps too, once this browser may open them here (outsideLink.ts), which this asks it for. A
  * browser does not say whether it was allowed. Where none can be asked (Safari), there is
- * nothing to set. As Android's "Matrix links", which says how matrix.to's links come there.
+ * nothing to set, and this is left out (`canOpenMatrixLinks`). As Android's "Matrix links", which says how matrix.to's links come there.
  */
 function MatrixLinksSetting() {
   const title = useId();
   // Whether the browser was asked, and whether it refused at once.
   const [asked, setAsked] = useState<"asked" | "refused">();
-  if (!canOpenMatrixLinks()) return null;
   return (
     <div className="setting-part matrix-links" role="group" aria-labelledby={title}>
       <ListRow
@@ -1968,15 +2043,35 @@ function SettingSwitch({
   return <ListRow className={`outset ${className}`} headline={title} supporting={means} wrap disabled={disabled} trailing={{ switch: { on, onChange } }} />;
 }
 
+/** Whether nothing can confirm this device: no recovery key, and no other device that could. */
+export function nothingConfirms(security: Security): boolean {
+  return security.recovery === "disabled" && security.other_device === false;
+}
+
 /**
  * The ways to verify this device: the account's recovery key, or another device of it. With
  * `onTry`, as the step after signing in has it (ConfirmDevice.tsx), told when the key is tried;
- * starting over with a new identity is left to the account's dialog there. `startOver`: asks
+ * starting over with a new identity is left to the settings there. `startOver`: asks
  * about that at once, for who comes from an identity that is not theirs (Replaced.tsx), and
- * tells `onAsked` when that is over.
+ * tells `onAsked` when that is over. An account without a recovery key is not asked for one,
+ * and one without another device that could confirm this one is not sent to it.
  */
-export function Recover({ client, onTry, startOver = false, onAsked }: { client: Client; onTry?: () => void; startOver?: boolean; onAsked?: () => void }) {
+export function Recover({
+  client,
+  security,
+  onTry,
+  startOver = false,
+  onAsked,
+}: {
+  client: Client;
+  security: Security;
+  onTry?: () => void;
+  startOver?: boolean;
+  onAsked?: () => void;
+}) {
   const signingIn = onTry !== undefined;
+  const noKey = security.recovery === "disabled";
+  const nothing = nothingConfirms(security);
   const [key, setKey] = useState("");
   const [resetting, setResetting] = useState(startOver);
   const [busy, setBusy] = useState(false);
@@ -2008,37 +2103,49 @@ export function Recover({ client, onTry, startOver = false, onAsked }: { client:
           : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")}
       </p>
       {/* Hidden as a password is, until its eye shows it, over three lines as it was written down. */}
-      <TextInput
-        kind="password"
-        shownLines={3}
-        reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
-        monospace
-        label={t("Recovery key")}
-        value={key}
-        onChange={setKey}
-        placeholder="EsTc 5oNy …"
-        autoCapitalize="none"
-        autoCorrect="off"
-        autoComplete="off"
-        spellCheck={false}
-        autoFocus
-        supporting={t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there.")}
-      />
+      {!noKey && (
+        <TextInput
+          kind="password"
+          shownLines={3}
+          reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
+          monospace
+          label={t("Recovery key")}
+          value={key}
+          onChange={setKey}
+          placeholder="EsTc 5oNy …"
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          supporting={t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there.")}
+        />
+      )}
       {problem && <ErrorText text={problem} assertive />}
-      <button className="filled" type="submit" disabled={busy || key.trim() === ""}>
-        {busy ? t("Checking…") : t("Verify this device")}
-      </button>
+      {!noKey && (
+        <button className="filled" type="submit" disabled={busy || key.trim() === ""}>
+          {busy ? t("Checking…") : t("Verify this device")}
+        </button>
+      )}
       {/* The other ways, each a row that does something, as on Android. */}
-      <p className="muted small">{t("No recovery key at hand, but signed in somewhere else?")}</p>
-      <ListRow
-        className="outset"
-        leading={{ icon: "device" }}
-        headline={t("Verify with another device")}
-        onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
-      />
+      <p className={noKey ? undefined : "muted small"}>
+        {nothing
+          ? t("This account has no recovery key, and no other device that can confirm this one.")
+          : noKey
+            ? t("This account has no recovery key. Confirm this device with another one you are signed in on.")
+            : t("No recovery key at hand, but signed in somewhere else?")}
+      </p>
+      {!nothing && (
+        <ListRow
+          className="outset"
+          leading={{ icon: "device" }}
+          headline={t("Verify with another device")}
+          onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
+        />
+      )}
       {!signingIn && (
         <>
-          <p className="muted small">{t("Neither of those?")}</p>
+          {!nothing && <p className="muted small">{noKey ? t("No other device left?") : t("Neither of those?")}</p>}
           <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={() => setResetting(true)} />
         </>
       )}
@@ -2142,12 +2249,13 @@ function ResetIdentity({ client, notTheirs, onDone }: { client: Client; notTheir
 }
 
 /**
- * In development builds only: a verification code "scanned" by this browser can be handed in,
- * as a camera would read it, while there is one to scan. As `LinkDevice` does.
+ * In development builds and those built for the tests only: a verification code "scanned" by
+ * this browser can be handed in, as a camera would read it, while there is one to scan. As
+ * `LinkDevice` does.
  */
 function useScanned(client: Client, wanted: boolean) {
   useEffect(() => {
-    if (!import.meta.env.DEV || !wanted) return;
+    if (!(import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built") || !wanted) return;
     const hook = window as unknown as { smaltinoScanQr?: (code: number[]) => void };
     const before = hook.smaltinoScanQr;
     hook.smaltinoScanQr = (code) => void client.scanVerificationCode(Uint8Array.from(code));
@@ -2325,7 +2433,14 @@ export function Comparison({
     case "starting":
       body = (
         <>
-          <LoadingInline words={t("Getting ready to compare…")} />
+          {/* (The other side may have to begin: Element X asks for that once more after accepting.) */}
+          <LoadingInline
+            words={
+              person
+                ? t("Waiting for {name}. Their app may ask them to start comparing first.", { name: person.name })
+                : t("Waiting for your other device. It may ask you to start comparing first.")
+            }
+          />
           {cancel}
         </>
       );
@@ -2367,7 +2482,10 @@ export function Comparison({
       break;
     case "confirmed":
       body = (
-        <LoadingInline words={person ? t("Waiting for {name} to confirm on their side…", { name: person.name }) : t("Waiting for you to confirm on the other device…")} />
+        <>
+          <LoadingInline words={person ? t("Waiting for {name} to confirm on their side…", { name: person.name }) : t("Waiting for you to confirm on the other device…")} />
+          {cancel}
+        </>
       );
       break;
     case "done":
@@ -2388,8 +2506,8 @@ export function Comparison({
               ? t("The verification was called off here.")
               : person
                 ? t("The verification was called off by {name}.", { name: person.name })
-                : t("The verification was called off on the other device.")}{" "}
-            {verification.reason}.
+                : t("The verification was called off on the other device.")}
+            {verification.reason && ` ${verification.reason}.`}
           </p>
           <button className="filled" onClick={run(() => client.endVerification())}>{t("Close")}</button>
         </>
@@ -2435,11 +2553,12 @@ function NewKey({ recoveryKey, onSaved }: { recoveryKey: string; onSaved: () => 
 }
 
 /**
- * What signing out would cost, asked before it, as Element and Element X ask (the same on
- * Android and iOS): on the account's only device without recovery, that the encrypted
- * messages are lost for good; with another device left, that they stay readable there
- * only; with recovery, whether the user has the key, which can be checked here without
- * leaving.
+ * Asked before signing out, always (chosen on 26 December 2026; the same on Android and iOS), and
+ * once. Where nothing can be lost, only whether to, with the account's name; where messages can
+ * be, what it would cost, as Element and Element X ask: on the account's only device without
+ * recovery, that the encrypted messages are lost for good; with another device left, that they
+ * stay readable there only; with recovery, whether the user has the key, which can be checked
+ * here without leaving.
  */
 export function SignOutQuestion({
   client,
@@ -2449,7 +2568,7 @@ export function SignOutQuestion({
   onCancel,
 }: {
   client: Client;
-  risk: Exclude<SignOutRisk, "nothing_encrypted">;
+  risk: SignOutRisk;
   onSignOut: () => void;
   /** Sets up recovery first; left out where that cannot be done (the step after signing in). */
   onSetUpRecovery?: () => void;
@@ -2493,6 +2612,7 @@ export function SignOutQuestion({
       t("There is no recovery key, so your encrypted messages stay readable on your other devices only."),
     ],
     key_needed: [t("Do you have your recovery key?"), t("You need it to read your encrypted messages when you sign in again.")],
+    nothing_encrypted: [t("Sign out?"), t("You are signing out of {account} on this device.", { account: client.userId })],
   }[risk] as [string, string];
   const signOut = (
     <button type="button" className={risk === "last_device" ? "link danger" : "link"} disabled={leaving} onClick={leave}>
@@ -2574,16 +2694,13 @@ function LanguageChoice() {
   const choices: [Language | undefined, string][] = [[undefined, t("As the browser has it")], ...LANGUAGES];
   // As choice chips, one of them chosen, as on Android.
   return (
-    <div className="setting-choice">
-      <SectionHeader className="outset" title={t("Language")} tone="primary" />
-      <ChipSet label={t("Language")} radio>
-        {choices.map(([code, name]) => (
-          <Chip key={code ?? ""} kind="choice" radio chosen={chosen === code} onClick={() => chosen !== code && chooseLanguage(code)}>
-            {name}
-          </Chip>
-        ))}
-      </ChipSet>
-    </div>
+    <ChipSet label={t("Language")} radio>
+      {choices.map(([code, name]) => (
+        <Chip key={code ?? ""} kind="choice" radio chosen={chosen === code} onClick={() => chosen !== code && chooseLanguage(code)}>
+          {name}
+        </Chip>
+      ))}
+    </ChipSet>
   );
 }
 
@@ -2741,9 +2858,11 @@ function FontChoice({ use, title }: { use: FontUse; title: string }) {
 function Accounts({ client }: { client: Client }) {
   const others = accounts().filter((account) => !account.active);
   // Only the account on screen notifies: this browser is no longer woken for this one.
-  const leave = () => {
+  const leave = async () => {
     window.dispatchEvent(new Event(LEAVING_ACCOUNT));
-    return leaveWebPush(client).catch(() => undefined);
+    await leaveWebPush(client).catch(() => undefined);
+    // (The page loads anew, at its address: for the other account not in the settings.)
+    await leaveSettings();
   };
   // A card of rows under its header, as on Android.
   return (

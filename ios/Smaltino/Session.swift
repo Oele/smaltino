@@ -208,8 +208,14 @@ final class Session {
         let there = Set(list.rooms.map(\.id))
         let done = waiting.subtracting(now).filter { there.contains($0) || !list.hasMore }
         waiting = waiting.subtracting(done).union(now)
-        for roomId in done { CallNotifications.answered(roomId, account: userId) }
-        Push.shared.done(with: done, of: userId)
+        // (Not where it was read in the conversation on screen here, as it came: a call missed
+        // there is only then being said, and stands until the room is opened again.)
+        let here = UIApplication.shared.applicationState == .active
+        for roomId in done where !(here && Push.shared.onScreen(roomId, of: userId)) {
+            CallNotifications.answered(roomId, account: userId)
+        }
+        // (By now: what iOS shows a moment later is news.)
+        Push.shared.done(with: done, of: userId, before: .now)
     }
 
     /// Caught up after a while away: what was announced meanwhile, before `then`, in a room
@@ -218,11 +224,34 @@ final class Session {
     private func doneWhileAway(before then: Date) {
         Task { [weak self] in
             guard let client = self?.client, await client.caughtUp() else { return }
-            // (The list hears of it a moment after.)
-            try? await Task.sleep(for: .seconds(1))
-            guard let self, self.roomList != nil else { return }
-            Push.shared.done(with: Set(self.roomsUnheard.filter { !Self.waits($0) }.map(\.id)), of: self.userId, before: then)
+            await self?.takeDoneAway(before: then)
         }
+    }
+
+    /// Something was read on another device while the app is out of sight, and iOS woke it to
+    /// hear what (`Push.readElsewhere`): what was announced there goes. Half a minute is all
+    /// iOS gives for it, and the core pauses in that too: a server that takes longer to answer
+    /// is heard the next time.
+    func readElsewhere() async {
+        let since = Date()
+        let client = client
+        let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+        Task { answer.yield(await client.caughtUp()) }
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            answer.yield(false)
+        }
+        guard await answers.first(where: { _ in true }) == true else { return }
+        await takeDoneAway(before: since)
+    }
+
+    /// Takes away what was announced before `then` in the rooms where nothing waits any more,
+    /// once the list has them as they are now.
+    private func takeDoneAway(before then: Date) async {
+        // (The list hears of it a moment after the core has caught up.)
+        try? await Task.sleep(for: .seconds(1))
+        guard roomList != nil else { return }
+        await Push.shared.done(with: Set(roomsUnheard.filter { !Self.waits($0) }.map(\.id)), of: userId, before: then)?.value
     }
 
     /// Notes which rooms this account is in, where the extension for notifications looks to
@@ -392,10 +421,13 @@ final class Session {
         let attempt = UUID()
         let coming = Task { [client] () -> UIImage? in
             guard let bytes = try? await client.media(source: source, fresh: fresh) else { return nil }
-            let drawn = await Svg.picture(bytes, side: side)
+            switch await Svg.picture(bytes, side: side) {
+            case let .drawn(drawn): return UIImage(cgImage: drawn)
             // (Not where the app went out of sight meanwhile, which WebKit does not draw for.)
-            if drawn == nil, side == Svg.smallSide, UIApplication.shared.applicationState == .active { Undrawn.shared.add(source) }
-            return drawn
+            case .not where side == Svg.smallSide && UIApplication.shared.applicationState == .active: Undrawn.shared.add(source)
+            case .not, .noStart: break
+            }
+            return nil
         }
         drawingsComing[key] = (attempt, coming)
         let drawn = await coming.value
@@ -495,6 +527,10 @@ struct Party: Equatable {
 /// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt). (An
 /// identity replaced on another device asks something first: ReplacedView.swift.)
 func advice(_ security: Security) -> (text: String, action: String, symbol: String)? {
+    // (Not asked for what cannot be done: the one way that is left.)
+    if security.device == .unverified && security.nothingConfirms {
+        return (t("This account has no recovery key, and no other device that can confirm this one."), t("Start over"), "lock.shield")
+    }
     if security.device == .unverified || (security.device == .verified && security.recovery == .incomplete) {
         return (t("Confirm it is you to read your message history on this device."), t("Verify"), "lock.shield")
     }

@@ -642,11 +642,11 @@ async fn the_app_and_a_woken_process_renewing_at_once_end_with_one_session() {
 }
 
 /// A renewal of the app's own that the keychain refused to keep (as often as it was asked),
-/// and then a woken process, which finds only the tokens before it (the server ended them
-/// when the app used the new ones) and puts them in the store as the newest. The app does
-/// not take those up, which would end in a refused renewal and the app signed out: what is
-/// kept was renewed fewer times than what it holds, so it keeps its own again, and goes on;
-/// and the next woken process reads the message.
+/// which leaves only the tokens before it there (the server ended them when the app used the
+/// new ones). A woken process finds what the app renewed in the account's store, and reads the
+/// message with it, rather than present a refresh token that is spent: a server may take that
+/// for a stolen one and end the session. Nor is the app signed out that is ended and started
+/// again before it could keep its own; and at its next renewal it is kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renewal_the_app_could_not_keep_is_kept_again_and_not_lost() {
     at_most(Box::pin(async {
@@ -673,22 +673,26 @@ async fn a_renewal_the_app_could_not_keep_is_kept_again_and_not_lost() {
         two.reader.client().whoami().await.unwrap();
         assert!(!accepted(&lab, &before.matrix.tokens.access_token).await);
 
-        // A woken process finds only the tokens before: nothing is known.
+        // A woken process reads the message all the same, with what the app renewed.
         let event_id = two.send("the lids are dry").await;
-        let keeper: Arc<dyn SessionKeeper> = two.keychain.clone();
-        let within = TIMEOUT * 2;
-        let woken = announcement_for(
-            before.clone(),
-            None,
-            &two.room,
-            &event_id,
-            within,
-            Some(keeper),
-        )
-        .await;
-        assert_eq!(woken, Woken::Unknown);
+        let held = two.held();
+        two.woken_announces(two.keychain.clone(), &event_id, "the lids are dry")
+            .await;
+        assert_eq!(two.held(), held);
+        assert!(
+            accepted(&lab, &held.access_token).await,
+            "no renewal needed"
+        );
+        let kept = two.keychain.session(&user);
+        assert_eq!(kept.renewals, before.renewals, "still behind");
 
-        // The app renews: it keeps its own again rather than take up what was kept.
+        // The app, ended and started again before it could keep it, goes on with it too.
+        two.start_again().await;
+        assert_eq!(two.held(), held, "what it renewed before it was ended");
+        two.reader.client().whoami().await.unwrap();
+        two.reading(false).await;
+
+        // It renews, and that is kept.
         two.reader
             .client()
             .oauth()

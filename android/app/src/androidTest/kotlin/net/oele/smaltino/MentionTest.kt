@@ -286,7 +286,7 @@ class MentionTest : AppTest() {
             inSight("at twice the size of text", offer, "mention-offers-large-$server")
         } finally {
             keysOnScreen(false)
-            fontScale(1f)
+            usualFontScale()
             instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
             instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
             shell("wm size reset")
@@ -521,7 +521,7 @@ class MentionTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         return timeline to { seen.get().filterIsInstance<TimelineItem.Event>() }
     }
 

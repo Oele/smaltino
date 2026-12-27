@@ -296,12 +296,16 @@ struct PackPicture: View {
     }
 }
 
-/// One group as the list has it: the room's pack, those picked most often, or one of Unicode's.
+/// One group as the list has it: a pack of the room or its space, those picked most often, or one of Unicode's.
 private struct EmojiSection: Identifiable {
     let id: Int
     let name: String
     /// What stands on its tab: an emoji, or the first picture of a pack.
     var sign = ""
+    /// The space that a pack comes from, in words, where it does.
+    var origin: String?
+    /// The pack that `own` are of.
+    var pack: ImagePack?
     var own: [PackImage] = []
     var emoji: [EmojiEntry] = []
 }
@@ -313,6 +317,8 @@ struct EmojiBody: View {
     let pick: (String) -> Void
     /// One of the room's own was picked.
     var pickOwn: (PackImage) -> Void = { _ in }
+    /// Takes away what is before the cursor: where it stands in the keyboard's place.
+    var erase: (() -> Void)?
     /// Told while the search has the keyboard.
     var searching: (Bool) -> Void = { _ in }
 
@@ -326,6 +332,8 @@ struct EmojiBody: View {
     @State private var looking: Int?
     @State private var adding = false
     @State private var savingPack: String?
+    @State private var leaving: StickerLeaving?
+    @State private var problem: String?
     @FocusState private var seeking: Bool
     /// Under the box, the conversation's colours; in a sheet for a reaction, the theme's.
     @Environment(\.inChat) private var inChat
@@ -333,7 +341,7 @@ struct EmojiBody: View {
     private let columns = [GridItem(.adaptive(minimum: 44), spacing: 0)]
 
     private var sections: [EmojiSection] {
-        var all: [EmojiSection] = packs.map { EmojiSection(id: 0, name: $0.name, own: $0.images) }
+        var all: [EmojiSection] = packs.map { EmojiSection(id: 0, name: $0.name, origin: packOrigin($0), pack: $0, own: $0.images) }
         let names = Dictionary((groups ?? []).flatMap(\.emoji).map { ($0.symbol, $0.name) }, uniquingKeysWith: { first, _ in first })
         if let often, !often.isEmpty {
             all.append(EmojiSection(id: 0, name: t(Emojis.mostOften), sign: Emojis.signs[Emojis.mostOften] ?? "",
@@ -341,7 +349,7 @@ struct EmojiBody: View {
         }
         all += (groups ?? []).map { EmojiSection(id: 0, name: t($0.name), sign: Emojis.signs[$0.name] ?? "", emoji: $0.emoji) }
         return all.enumerated().map { index, section in
-            EmojiSection(id: index, name: section.name, sign: section.sign, own: section.own, emoji: section.emoji)
+            EmojiSection(id: index, name: section.name, sign: section.sign, origin: section.origin, pack: section.pack, own: section.own, emoji: section.emoji)
         }
     }
 
@@ -355,14 +363,21 @@ struct EmojiBody: View {
             HStack(spacing: Space.s) {
                 SearchField(t("Search emoji"), text: $sought, id: "emoji-search", size: .compact, focus: $seeking)
                 if home != nil {
-                    // (A drawing, not words: kept outside the type roles.)
                     Button { adding = true } label: {
-                        Image(systemName: "plus").font(.title3).frame(width: 36, height: 36).touchArea()
+                        keyDrawing("plus")
                     }
                     .accessibilityLabel(t("Add emoji"))
                     .accessibilityIdentifier("add-emoji")
                 }
+                if let erase {
+                    Button(action: erase) {
+                        keyDrawing("delete.left")
+                    }
+                    .accessibilityLabel(t("Erase"))
+                    .accessibilityIdentifier("erase")
+                }
             }
+            if let problem { ErrorText(problem, id: "emoji-problem") }
             if groups == nil {
                 LoadingInline(words: t("Fetching the emoji…"), inset: false).padding(.top, Space.m)
                 Spacer(minLength: 0)
@@ -382,6 +397,12 @@ struct EmojiBody: View {
         .task(id: adding) { if !adding { await readPacks() } }
         .modifier(PackExport(session: home?.session, roomId: nil, key: $savingPack))
         .onChange(of: seeking) { searching(seeking) }
+        .alert(t("Take this emoji out of the pack?"), isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } })) {
+            Button(t("Take out"), role: .destructive) { if let leaving { takeOut(leaving) } }
+            Button(t("Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("If the pack has it as a sticker too, that goes with it. Where it was sent before, it stays."))
+        }
         .sheet(isPresented: $adding) {
             if let home {
                 // A selection and the right to add it belong to this room and account alone.
@@ -391,12 +412,34 @@ struct EmojiBody: View {
         }
     }
 
+    /// What a key beside the search shows. (A drawing, not words: kept outside the type roles.)
+    private func keyDrawing(_ name: String) -> some View {
+        Image(systemName: name).font(.title3).frame(width: 36, height: 36).touchArea()
+    }
+
     /// The room's own emoji, pack by pack, where there are any; asked again once one was added.
     private func readPacks() async {
         guard let home else { return }
         packs = ((try? await home.session.client.emoticonPacks(roomId: home.roomId)) ?? []).filter { !$0.images.isEmpty }
         // The room's own come first once they have come: brought into sight, at the top.
         if !packs.isEmpty { looking = 0 }
+    }
+
+    private func takeOut(_ asked: StickerLeaving) {
+        guard let client = home?.session.client else { return }
+        problem = nil
+        Task {
+            do {
+                if let room = asked.pack.roomId {
+                    try await client.removeFromPack(roomId: room, key: asked.pack.key, name: asked.image.name)
+                } else {
+                    try await client.removeFromOwnPack(name: asked.image.name)
+                }
+                await readPacks()
+            } catch {
+                problem = said(error)
+            }
+        }
     }
 
     /// All of them, group after group, under a row of signs that goes to each.
@@ -448,8 +491,13 @@ struct EmojiBody: View {
                                     SaveOwnPack(key: $savingPack)
                                 }
                             }
+                            if let origin = section.origin {
+                                PackOrigin(words: origin, colour: inChat ? InChat.onSurfaceVariant : Theme.onSurfaceVariant)
+                                    .padding(.leading, Space.xs)
+                                    .padding(.bottom, Space.xxs)
+                            }
                             LazyVGrid(columns: columns, spacing: 0) {
-                                ForEach(section.own, id: \.name) { ownTile($0) }
+                                ForEach(section.own, id: \.name) { ownTile($0, of: section.pack) }
                                 ForEach(section.emoji, id: \.symbol) { tile($0) }
                             }
                         }
@@ -465,7 +513,11 @@ struct EmojiBody: View {
 
     /// What the search found, the room's own first.
     @ViewBuilder private func found(_ words: [String]) -> some View {
-        let own = packs.flatMap(\.images).filter { image in words.allSatisfy { Emojis.folded(image.name).contains($0) } }
+        // (Each once: a space's pack can hold the picture that the room's holds.)
+        var seen = Set<String>()
+        let own = packs.flatMap(\.images).filter { image in
+            words.allSatisfy { Emojis.folded(image.name).contains($0) } && seen.insert(image.found).inserted
+        }
         let emoji = (groups ?? []).flatMap(\.emoji).filter { emoji in words.allSatisfy { emoji.sought.contains($0) } }.uniqued()
         if own.isEmpty && emoji.isEmpty {
             EmptyState(text: t("No emoji by that name."), inset: false)
@@ -473,7 +525,7 @@ struct EmojiBody: View {
         } else {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(own, id: \.url) { ownTile($0) }
+                    ForEach(own, id: \.found) { ownTile($0) }
                     ForEach(emoji, id: \.symbol) { tile($0) }
                 }
             }
@@ -493,8 +545,9 @@ struct EmojiBody: View {
         .accessibilityIdentifier("emoji")
     }
 
-    /// One of the room's own, by its name as it is written.
-    private func ownTile(_ image: PackImage) -> some View {
+    /// One of the room's own, by its name as it is written; a long press takes it out of its
+    /// `pack`, where the user may change that here.
+    private func ownTile(_ image: PackImage, of pack: ImagePack? = nil) -> some View {
         Button { pickOwn(image) } label: {
             Group {
                 if let home { PackPicture(session: home.session, image: image).frame(width: 30, height: 30) }
@@ -503,11 +556,24 @@ struct EmojiBody: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressed)
+        .contextMenu {
+            if let pack, let home, pack.editable(in: home.roomId) {
+                Button(role: .destructive) { leaving = StickerLeaving(pack: pack, image: image) } label: {
+                    Label(t("Take out of the pack"), systemImage: "trash")
+                }
+                .accessibilityIdentifier("emoji-take-out")
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(":\(image.name):")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("own-emoji")
     }
+}
+
+private extension PackImage {
+    /// What it is told apart by among those that a search finds in several packs.
+    var found: String { "\(name) \(url)" }
 }
 
 /// Every emoji there is, to pick one from, coming up from below: for a reaction.
@@ -560,8 +626,10 @@ struct AddEmoji: View {
     @State private var source: EmojiImportSource?
     /// Whole packs of another room, by the link to it, are being looked for.
     @State private var linking = false
+    /// The emoji of a Mastodon server are being looked through.
+    @State private var asking = false
     @State private var chosen: [PhotosPickerItem] = []
-    @State private var picture: Attachment?
+    @State private var picture: EmojiFile?
     @State private var name = ""
     @State private var mine = true
     @State private var usage = PackUse.emoji
@@ -576,7 +644,7 @@ struct AddEmoji: View {
         NavigationStack {
             Form {
                 Section {
-                    Button(picture?.filename ?? t("Picture")) { choosing = true }
+                    Button(picture?.name ?? t("Picture")) { choosing = true }
                         .accessibilityHint(packPictureNotice)
                         .accessibilityIdentifier("emoji-picture-pick")
                     TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
@@ -631,7 +699,7 @@ struct AddEmoji: View {
                             .disabled(busy)
                             .accessibilityIdentifier("emoji-zip-pick")
                     } footer: {
-                        Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")).formNote()
+                        Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. ZIP up to 16 MiB.")).formNote()
                     }
                     .raised()
                     Section {
@@ -646,7 +714,7 @@ struct AddEmoji: View {
                         VStack(alignment: .leading, spacing: Space.xxs) {
                             Text(t("Includes pictures in subfolders."))
                                 .accessibilityIdentifier("emoji-folder-includes")
-                            Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total."))
+                            Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total."))
                         }
                         .formNote().lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                         .accessibilityElement(children: .contain)
@@ -673,6 +741,9 @@ struct AddEmoji: View {
                     Button(t("Packs from a link")) { linking = true }
                         .disabled(busy)
                         .accessibilityIdentifier("packs-from-link")
+                    Button(t("From a Mastodon server")) { asking = true }
+                        .disabled(busy)
+                        .accessibilityIdentifier("emoji-from-server")
                 }
                 .raised()
                 if let problem {
@@ -688,6 +759,7 @@ struct AddEmoji: View {
                     .id(selected)
             }
             .navigationDestination(isPresented: $linking) { AddLinkedPacks(session: session, added: { dismiss() }) }
+            .navigationDestination(isPresented: $asking) { AddServerEmoji(session: session, roomId: roomId, added: { dismiss() }) }
             .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                 guard mayImport, !busy else { return }
                 do { source = .folder(try result.get()) }
@@ -726,15 +798,11 @@ struct AddEmoji: View {
             chosen = []
             problem = nil
             Task {
-                guard let read = await readPicked(item) else {
+                guard let read = await readForPack(item) else {
                     problem = t("That picture could not be read.")
                     return
                 }
-                guard read.attachment.mime.hasPrefix("image/") else {
-                    problem = t("{name} is not a picture.", ["name": read.attachment.filename])
-                    return
-                }
-                picture = read.attachment
+                picture = read
             }
         }
         .task {
@@ -819,14 +887,10 @@ struct AddEmoji: View {
         Task {
             do {
                 if !mine, let key = permissions?.packKey {
-                    _ = try await session.client.addToPack(roomId: roomId, key: key, name: written, mime: shown.mime, bytes: shown.bytes,
-                                                           width: shown.width, height: shown.height, usage: usage)
+                    _ = try await session.client.addToPack(roomId: roomId, key: key, name: written, bytes: shown.bytes, usage: usage)
                 } else {
-                    let url = try await session.client.uploadForPack(mime: shown.mime, bytes: shown.bytes)
-                    try await session.client.putInOwnPack(
-                        images: [PackImage(name: written, url: url, body: written, mime: shown.mime, width: shown.width,
-                                           height: shown.height, size: UInt64(shown.bytes.count))],
-                        attribution: nil, usage: usage)
+                    let image = try await session.client.uploadForPack(name: written, bytes: shown.bytes)
+                    try await session.client.putInOwnPack(images: [image], attribution: nil, usage: usage)
                 }
                 dismiss()
             } catch {

@@ -26,9 +26,17 @@ ban: Role,
  */
 delete: Role, 
 /**
- * To change the room's name, topic and picture.
+ * To change the room's name.
  */
-describe: Role, 
+name: Role, 
+/**
+ * To change the room's topic.
+ */
+topic: Role, 
+/**
+ * To change the room's picture.
+ */
+avatar: Role, 
 /**
  * To change everything else about the room, these settings among it.
  */

@@ -393,6 +393,11 @@ async fn look_up(
     drop(RENEWING.lock().await);
 
     let client = client(session, key, false).await?;
+    let newest = match &keeper {
+        Some(_) => crate::renewals::newest(&client, session.clone()).await,
+        None => session.clone(),
+    };
+    let session = &newest;
     let rooms = RoomLoadSettings::One(room_id.to_owned());
     let mut shared = None;
     match (&session.oauth_client, keeper) {
@@ -555,6 +560,7 @@ async fn find(
             raw,
             &session.matrix.meta.user_id,
             room.as_ref().is_none_or(rings::in_two),
+            crate::clock::of(client).by(raw),
         )
     {
         // An invitation that is an ordinary event here counts for nothing, nor one whose slot
@@ -629,6 +635,7 @@ async fn call_passed_over(
         event.raw(),
         &session.matrix.meta.user_id,
         rings::in_two(&room),
+        crate::clock::of(client).by(event.raw()),
     ) else {
         return Ok(Woken::Nothing);
     };

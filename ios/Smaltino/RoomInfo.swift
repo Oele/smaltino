@@ -68,7 +68,8 @@ final class RoomInfo {
 }
 
 /// What someone is in a room besides a member, in a word; nothing for most.
-func marks(_ member: Member) -> String? {
+/// Verified left out where a mark says that (`trust`).
+func marks(_ member: Member, trust: Bool = true) -> String? {
     let all = [
         member.isOwn ? t("You") : nil,
         { switch member.role {
@@ -78,9 +79,30 @@ func marks(_ member: Member) -> String? {
         case .member: nil
         } }(),
         member.membership == .invited ? t("Invited") : nil,
-        member.verified == true ? t("Verified") : nil,
+        trust && member.verified == true ? t("Verified") : nil,
     ].compactMap { $0 }
     return all.isEmpty ? nil : all.joined(separator: " · ")
+}
+
+/// One of the marks under a room's or a person's name: its drawing close before its words (not a
+/// list's label, whose drawing has a column of its own), read as its words alone.
+struct RoomMark: View {
+    let words: String
+    let symbol: String
+    let id: String
+    /// Whether it says that something is wrong now: in the error colour.
+    var wrong = false
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(words)
+        }
+        .font(.bodySmall)
+        .foregroundStyle(wrong ? Theme.error : Theme.onSurfaceVariant)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
+    }
 }
 
 /// Goes to another room, whatever is open: the conversation with someone, or the room an
@@ -270,6 +292,8 @@ struct RoomInfoView: View {
     /// Whether the other person of a conversation of two was asked to verify from here: the
     /// comparing of emoji is shown over the info for as long as it goes on.
     @State private var verifying = false
+    /// Whose identity changed: said of the other person of a conversation of two.
+    @State private var changes = IdentityChanges()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var client: Client { session.client }
@@ -289,7 +313,7 @@ struct RoomInfoView: View {
             Section {
                 WholePoints {
                     VStack(spacing: Space.s) {
-                        OwnPicture(session: session, id: roomId, name: name, mxc: room?.avatarUrl ?? info.details?.avatarUrl, size: 88)
+                        OwnPicture(session: session, id: room?.pictureId ?? roomId, name: name, mxc: room?.avatarUrl ?? info.details?.avatarUrl, size: 88)
                         if info.details?.canSetPicture == true {
                             // (Words a line high, touched over `Touch.least`.)
                             PhotosPicker(selection: $chosen, matching: .images) {
@@ -476,23 +500,16 @@ struct RoomInfoView: View {
             mark(t("New members see history"), "clock.arrow.circlepath", id: "mark-history")
         }
         // In a conversation of two, whether the other person is verified, as Element X's
-        // profile has it under their name.
+        // profile has it under their name; or that they were, until an identity changed.
         if let other, info.details?.members.first(where: { $0.userId == other })?.verified == true {
             mark(t("Verified"), "checkmark.shield.fill", id: "mark-verified")
+        } else if let lost = changes.lost(other) {
+            LostMark(change: lost, id: "mark-lost")
         }
     }
 
-    /// One of them: its drawing close before its words (not a list's label, whose drawing has a
-    /// column of its own), read as its words alone.
     private func mark(_ words: String, _ symbol: String, id: String) -> some View {
-        HStack(spacing: Space.xs) {
-            Image(systemName: symbol).accessibilityHidden(true)
-            Text(words)
-        }
-        .font(.bodySmall)
-        .foregroundStyle(Theme.onSurfaceVariant)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(id)
+        RoomMark(words: words, symbol: symbol, id: id)
     }
 
     /// A row of what can be done here, or (with a chevron at its end) the way to a page.
@@ -532,7 +549,9 @@ struct RoomInfoView: View {
                 .buttonStyle(RoomBarButtonStyle())
             }
         }
+        .onAppear { changes.open(session, roomId: roomId) }
         .onDisappear {
+            changes.close()
             pendingCall?.cancel()
             pendingCall = nil
         }
@@ -630,7 +649,7 @@ struct RoomInfoView: View {
                 // vouch for them), the way to verify them, as Element X's profile has it: asked
                 // here, compared over the info, as from their page (PersonPage.swift).
                 if let them, them.verified == false, them.membership == .joined {
-                    row(t("Verify {name}", ["name": them.displayName ?? localpart(other)]), "checkmark.shield") {
+                    row(changes.lost(other) != nil ? t("Verify again") : t("Verify {name}", ["name": them.displayName ?? localpart(other)]), "checkmark.shield") {
                         attempt(nil) {
                             try await client.requestVerificationOfPerson(userId: other)
                             verifying = true
@@ -864,11 +883,11 @@ struct FoldedTopic: View {
     @State private var whole: CGFloat = 0
 
     var body: some View {
-        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+        Text(linked(topic)).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
             .lineLimit(unfolded ? nil : Self.topicLines)
             .background {
                 if !unfolded {
-                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
+                    Text(linked(topic)).font(.bodyMedium).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .hidden()
                         .accessibilityHidden(true)
@@ -876,6 +895,9 @@ struct FoldedTopic: View {
                 }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !unfolded { folded = $0 } }
+            // (A link into Matrix is followed in the app, as one it was opened at: what lies over
+            // the list of rooms closes first. OutsideLinks.swift.)
+            .environment(\.openURL, OpenURLAction { OutsideLinks.shared.opened($0) ? .handled : .systemAction })
             .accessibilityIdentifier("room-topic")
         // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
         if whole > folded + 1 {

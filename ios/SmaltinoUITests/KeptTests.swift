@@ -289,10 +289,10 @@ final class KeptTests: AppTest {
         app.launchArguments += ["--own-places"]
         signIn(lab, me, "nel-secret-1")
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "an empty room list")
-        openSettings()
+        openSettings("language")
         reach(element("language-nl"), "the languages")
         element("language-nl").tap()
-        XCTAssertTrue(app.navigationBars["Instellingen"].waitForExistence(timeout: 10), "the settings, in Dutch")
+        XCTAssertTrue(app.navigationBars["Taal"].waitForExistence(timeout: 10), "the settings, in Dutch")
         closeAccount()
 
         // This build: still Dutch, now from the shared settings.

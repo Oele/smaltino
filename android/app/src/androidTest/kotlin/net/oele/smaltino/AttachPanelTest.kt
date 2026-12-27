@@ -54,7 +54,6 @@ class AttachPanelTest : PanelTest() {
     /** Each round button does what its menu item did, and puts the panel away. */
     @Test
     fun dEachButtonDoesWhatItsMenuItemDid() {
-        noPhotoQuestion()
         grant(Manifest.permission.CAMERA)
         inARoom("Kiln")
 
@@ -166,7 +165,6 @@ class AttachPanelTest : PanelTest() {
 
     @Test
     fun dbAnAnswerCanAttachFilesPollsAndPlacesInItsRoomOrThread() {
-        noPhotoQuestion()
         grant(Manifest.permission.ACCESS_FINE_LOCATION)
         val ben = register("ben$run", "ben-secret-1")
         val room = inARoom("Kiln", listOf(ben))
@@ -176,7 +174,7 @@ class AttachPanelTest : PanelTest() {
             override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
         }
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
-        val timeline = runBlocking { peer.openTimeline(room, observer(seen)) }
+        val timeline = runBlocking { peer.openTimeline(room, observer(seen)) }.kept()
         val words = "Was the cone down?"
         runBlocking { timeline.sendText(words) }
         waitFor("the question", hasText(words))
@@ -267,7 +265,7 @@ class AttachPanelTest : PanelTest() {
         app.onNodeWithText(t("Reply in thread")).performClick()
         waitFor("the thread opened", hasContentDescription(t("Back to the conversation")))
         val threadSeen = AtomicReference<List<TimelineItem>>(emptyList())
-        val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }
+        val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }.kept()
         val followUp = "And the blue glaze?"
         runBlocking { thread.sendText(followUp) }
         waitFor("the message inside the thread", hasText(followUp))
@@ -338,7 +336,6 @@ class AttachPanelTest : PanelTest() {
     /** The panel goes with the back key, a swipe down, and a touch beside it. */
     @Test
     fun eThePanelGoesWithBackASwipeOrATouchBesideIt() {
-        noPhotoQuestion()
         inARoom("Kiln")
         openPanel()
         back()
@@ -363,7 +360,6 @@ class AttachPanelTest : PanelTest() {
      */
     @Test
     fun fThePanelLeavesNoSliverToTouchAtTheEdge() {
-        noPhotoQuestion()
         inARoom("Kiln")
         val shown = { app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isNotEmpty() }
         try {
@@ -388,7 +384,7 @@ class AttachPanelTest : PanelTest() {
                 panelGone("at the $size size")
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 }

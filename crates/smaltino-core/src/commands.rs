@@ -12,9 +12,7 @@ use matrix_sdk::ruma::{
             NewUnstablePollStartEventContent, UnstablePollAnswer, UnstablePollStartContentBlock,
             UnstablePollStartEventContent,
         },
-        room::message::{
-            FormattedBody, MessageType, RoomMessageEventContent, TextMessageEventContent,
-        },
+        room::message::{MessageType, RoomMessageEventContent, TextMessageEventContent},
     },
 };
 use serde::Serialize;
@@ -98,7 +96,7 @@ pub struct CommandHelp {
 
 /// Every command, in the order `/help` lists them: those that change what is sent, those
 /// for the room, those for oneself and for other rooms.
-const COMMANDS: [(&str, &str); 26] = [
+const COMMANDS: [(&str, &str); 27] = [
     (
         "/me words",
         "Says what you do: reads as \"* Your name words\".",
@@ -110,6 +108,10 @@ const COMMANDS: [(&str, &str); 26] = [
     (
         "/plain words",
         "Sends the words exactly as written, without formatting.",
+    ),
+    (
+        "/spoiler words",
+        "Hides the words until their reader asks for them.",
     ),
     ("/shrug [words]", "Puts ¯\\_(ツ)_/¯ before the words."),
     (
@@ -297,8 +299,10 @@ impl App {
                 if let Some(said) = said {
                     let to = self.room(&room)?;
                     let _turn = self.take_turn(to.room_id()).await;
-                    let mut content = TextMessageEventContent::plain(said);
-                    content.formatted = FormattedBody::markdown(crate::quotes::ended(said));
+                    let (plain, formatted) =
+                        crate::timeline::with_formatting(said.to_owned(), said, false);
+                    let mut content = TextMessageEventContent::plain(plain);
+                    content.formatted = formatted;
                     let content = RoomMessageEventContent::new(MessageType::Text(content));
                     crate::turns::queue(&to, content.into()).await?;
                 }
@@ -332,6 +336,7 @@ mod tests {
             "me",
             "slap",
             "plain",
+            "spoiler",
             "shrug",
             "tableflip",
             "unflip",

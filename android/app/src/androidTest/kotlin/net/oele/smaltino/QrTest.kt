@@ -1,9 +1,13 @@
 package net.oele.smaltino
 
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,6 +25,7 @@ import net.oele.smaltino.core.QrStep
 import net.oele.smaltino.core.RecoveryStatus
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.ui.QrScanning
+import net.oele.smaltino.ui.SettingsPage
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -81,7 +86,7 @@ class QrTest : AppTest() {
             object : SecurityListener {
                 override fun onChange(security: Security) = now.set(security)
             },
-        )
+        ).kept()
         try {
             waitUntil("the device to vouch for itself") { now.get()?.device == DeviceTrust.VERIFIED }
             runBlocking { client.newRecoveryKey() }
@@ -89,6 +94,12 @@ class QrTest : AppTest() {
         } finally {
             watching.cancel()
         }
+    }
+
+    private fun dismissalButtons(header: String, footer: String) {
+        val button = hasAnyAncestor(isDialog()) and hasClickAction()
+        app.onNode(button and hasContentDescription(header)).assertIsDisplayed()
+        app.onNode(button and hasText(footer)).assertIsDisplayed()
     }
 
     @Test
@@ -106,6 +117,11 @@ class QrTest : AppTest() {
 
         app.onNodeWithTag("sign-in-qr").performClick()
         waitFor("the way to scan", hasTestTag("qr-scan"))
+        dismissalButtons(t("Cancel QR sign-in"), t("Cancel"))
+        app.onNode(hasContentDescription(t("Cancel QR sign-in")) and hasClickAction()).performClick()
+        waitUntil("QR sign-in dismissed") { app.onAllNodes(hasTestTag("qr-scan")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("sign-in-qr").performClick()
+        waitFor("the way to scan again", hasTestTag("qr-scan"))
         shot("qr-sign-in")
         app.onNodeWithTag("qr-scan").performClick()
         waitFor("the digits to type on the other device", hasTestTag("told-check-code"))
@@ -131,7 +147,7 @@ class QrTest : AppTest() {
             object : DevicesListener {
                 override fun onUpdate(devices: List<Device>) = listed.set(devices)
             },
-        )
+        ).kept()
         try {
             waitUntil("the phone under its name") { listed.get().any { !it.isCurrent && it.name == account.deviceName() } }
         } finally {
@@ -158,11 +174,11 @@ class QrTest : AppTest() {
         var approveAt: String? = null
         QrScanning.approveForTests = { approveAt = it }
 
-        app.onNode(hasContentDescription(t("Account"))).performClick()
-        accountTab("devices")
+        openSettings(SettingsPage.DEVICES)
         waitFor("the way to link one", hasTestTag("link-device-open"))
         app.onNodeWithTag("link-device-open").performClick()
         waitFor("the way to scan", hasTestTag("link-scan"))
+        dismissalButtons(t("Cancel QR sign-in"), t("Cancel"))
         app.onNodeWithTag("link-scan").performClick()
         waitFor("the digits to type on the new device", hasTestTag("told-check-code"))
         val digits = app.onNodeWithTag("told-check-code").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
@@ -177,5 +193,8 @@ class QrTest : AppTest() {
         waitFor("done", hasTestTag("qr-done"))
         val newDevice = runBlocking { signedIn.await() }
         assertTrue("the same account", newDevice.userId() == account.everyone().single().userId())
+        dismissalButtons(t("Close QR sign-in"), t("Close"))
+        app.onNode(hasAnyAncestor(isDialog()) and hasText(t("Close")) and hasClickAction()).performClick()
+        waitUntil("linking dismissed") { app.onAllNodes(hasTestTag("qr-done")).fetchSemanticsNodes().isEmpty() }
     }
 }

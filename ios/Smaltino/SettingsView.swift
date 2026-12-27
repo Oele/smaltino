@@ -70,12 +70,16 @@ final class HearingKept {
     }
 }
 
-/// The settings, from the account's screen: notifications and whether push works, what is
-/// heard of across the account, what others are told, pictures, the language, and how the
-/// app looks. As Android's settings tab (ui/Account.kt), with its words; what is kept on
-/// the server is the same on every device of the account, the rest is this device's.
+/// A page of the settings, behind their list (AccountView.swift), for the subjects that are
+/// switches and choices: notifications (and whether push works, and what is heard of across the
+/// account), privacy (what others and servers learn), parental control, conversations (what one
+/// sees and sends), how the app looks, and the language. As Android's (ui/Account.kt), with its
+/// words; what is kept on the server is the same on every device of the account, the rest is
+/// this device's.
 struct SettingsView: View {
     let session: Session
+    /// Which of them.
+    let page: SettingsPage
     /// Whether it was opened for the choice of when pictures show (MediaOffer.swift): that is
     /// brought into sight.
     var sought = false
@@ -160,24 +164,33 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        ScrollViewReader { page in
+        ScrollViewReader { scroll in
             Form {
                 Group {
-                    notifications
-                    sounds
-                    heardOf
-                    told
-                    SealedRoomSettings()
-                    pictures
-                    language
-                    looks
-                    EffectsSetting()
-                    TypefaceSettings()
-                    // The lock over the app, and parental control, on this device (Lock.swift, Parental.swift).
-                    AppLockSetting()
-                    ParentalSettings(session: session)
-                    // "View source" and "Developer tools", read-only (Sources.swift).
-                    DeveloperSetting()
+                    switch page {
+                    case .notifications:
+                        notifications
+                        sounds
+                        heardOf
+                    case .privacy:
+                        told
+                        SealedRoomSettings()
+                        ignored
+                    case .parental:
+                        // On this device (Parental.swift).
+                        ParentalSettings(session: session)
+                    case .conversations:
+                        pictures
+                        shown
+                    case .appearance:
+                        looks
+                        TypefaceSettings()
+                    case .language:
+                        language
+                    // (Pages of their own: AccountView.swift.)
+                    case .account, .devices, .security, .about:
+                        EmptyView()
+                    }
                 }
                 .raised()
             }
@@ -192,7 +205,7 @@ struct SettingsView: View {
                 try? await Task.sleep(for: .milliseconds(350))
                 for _ in 0..<12 {
                     let there = choiceThere
-                    page.scrollTo(Self.showMedia, anchor: .center)
+                    scroll.scrollTo(Self.showMedia, anchor: .center)
                     if there { return }
                     try? await Task.sleep(for: .milliseconds(250))
                 }
@@ -202,16 +215,22 @@ struct SettingsView: View {
             .onChange(of: Look.shared.textSize) {
                 Task {
                     try? await Task.sleep(for: .milliseconds(350))
-                    withAnimation(reduced ? nil : .default) { page.scrollTo(Self.sizes, anchor: .bottom) }
+                    withAnimation(reduced ? nil : .default) { scroll.scrollTo(Self.sizes, anchor: .bottom) }
                 }
             }
         }
-        .navigationTitle(t("Settings"))
+        .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $ignoring) { IgnoredPeopleView(session: session) }
-        .task { await hearing.open(client) }
-        .task { privacy = await client.privacy() }
-        .task { adultRooms = await client.adultRoomsShown() }
+        // (Each asked for by the page that shows it.)
+        .task {
+            switch page {
+            case .notifications: await hearing.open(client)
+            case .privacy: privacy = await client.privacy()
+            case .conversations: adultRooms = await client.adultRoomsShown()
+            default: break
+            }
+        }
         .onDisappear { hearing.close() }
     }
 
@@ -234,8 +253,6 @@ struct SettingsView: View {
             if !Push.built || push.on { PushStatus(session: session) }
             // How much they show, chosen also before they are switched on.
             if Push.built { notificationShows }
-        } header: {
-            SettingsHeader(t("Notifications"), id: "notifications-head")
         }
     }
 
@@ -404,10 +421,10 @@ struct SettingsView: View {
 
     /// What the user tells others, on every smaltino device of the account: how far they
     /// have read (else only to their own devices), whether they are online, and whether they
-    /// are typing; and the way to the people they ignore.
+    /// are typing.
     @ViewBuilder private var told: some View {
-        Section {
-            if let now = privacy {
+        if let now = privacy {
+            Section {
                 Setting(t("Read receipts"),
                         now.readReceipts ? t("On: others in a room see how far you have read.")
                             : t("Off: others do not see how far you have read. You still see how far they have, and your other devices still know."),
@@ -428,6 +445,12 @@ struct SettingsView: View {
                 }
                 if let privacyProblem { ErrorText(privacyProblem, id: "privacy-problem") }
             }
+        }
+    }
+
+    /// The way to the people the user ignores (IgnoredPeople.swift).
+    private var ignored: some View {
+        Section {
             ListRow(t("Ignored people"), leading: .icon("person.crop.circle.badge.xmark"), trailing: .chevron(),
                     density: .oneLine, highlight: .card) { ignoring = true }
                 .accessibilityIdentifier("ignored-people")
@@ -492,6 +515,25 @@ struct SettingsView: View {
                 act { try await client.setInvitePictures(shown: on) }
             }
             if let picturesProblem { ErrorText(picturesProblem, id: "pictures-problem") }
+            // (Videos too: one larger than 720p goes as 720p while this is on, Attachments.swift,
+            // as on Android and the web.)
+            Setting(t("Send pictures smaller"),
+                    Look.shared.smaller ? t("Photos are sent at most 2048 pixels wide or high: sooner there, and with less data. What the camera wrote into them, such as where they were taken, is left out.")
+                        + " " + t("Videos larger than 720p go as 720p.")
+                        : t("Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out."),
+                    on: Look.shared.smaller, id: "send-smaller") { Look.shared.sendSmaller($0) }
+        } header: {
+            SettingsHeader(t("Pictures and videos"), id: "pictures-head")
+        }
+    }
+
+    /// What the lists and a conversation show: the unread counts, effects (ConversationChoices.swift),
+    /// and rooms for adults in the directory.
+    private var shown: some View {
+        Section {
+            Setting(t("Show unread counts"), t("Turn off to show dots in the conversation list."),
+                    on: Look.shared.unreadCounts, id: "show-unread-counts") { Look.shared.showUnreadCounts($0) }
+            EffectsSetting()
             // Rooms marked as for adults (NSFW, 18+ and the like in their name, topic or address:
             // the core's directory.rs) left out of the server's room directory unless chosen, as
             // on Android and the web.
@@ -513,15 +555,6 @@ struct SettingsView: View {
                 }
             }
             if let adultRoomsProblem { ErrorText(adultRoomsProblem, id: "adult-rooms-problem") }
-            // (Videos too: one larger than 720p goes as 720p while this is on, Attachments.swift,
-            // as on Android and the web.)
-            Setting(t("Send pictures smaller"),
-                    Look.shared.smaller ? t("Photos are sent at most 2048 pixels wide or high: sooner there, and with less data. What the camera wrote into them, such as where they were taken, is left out.")
-                        + " " + t("Videos larger than 720p go as 720p.")
-                        : t("Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out."),
-                    on: Look.shared.smaller, id: "send-smaller") { Look.shared.sendSmaller($0) }
-        } header: {
-            SettingsHeader(t("Pictures and videos"), id: "pictures-head")
         }
     }
 
@@ -567,8 +600,6 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, Space.xs)
-        } header: {
-            SettingsHeader(t("Language"), id: "language-head")
         }
     }
 
@@ -656,10 +687,6 @@ struct SettingsView: View {
             .id(Self.sizes)
         } header: {
             SettingsHeader(t("Text size"), id: "text-size-heading")
-        }
-        Section {
-            Setting(t("Show unread counts"), t("Turn off to show dots in the conversation list."),
-                    on: look.unreadCounts, id: "show-unread-counts") { look.showUnreadCounts($0) }
         }
     }
 }

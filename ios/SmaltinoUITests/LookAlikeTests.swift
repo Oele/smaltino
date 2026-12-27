@@ -45,7 +45,7 @@ final class LookAlikeTests: FurnitureTest {
     /// to the rooms. (At an accessibility size of text, `chips`, the choices are a chip each,
     /// Choices.swift: the one with those words.)
     private func lookAs(_ which: String, chips: Bool = false) {
-        openSettings()
+        openSettings("appearance")
         if chips {
             let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'appearance-' AND label == %@", which)).firstMatch
             reach(chip, "the choice of light or dark")
@@ -129,7 +129,8 @@ final class LookAlikeTests: FurnitureTest {
         shot("alike-bottom")
         for _ in 0..<20 where abs(picture.frame.width - window.width * 0.78) >= 4 { try await Task.sleep(for: .milliseconds(500)) }
         XCTAssertLessThan(abs(picture.frame.width - window.width * 0.78), 4, "the picture as wide as a ground: \(picture.frame) in \(window)")
-        XCTAssertTrue(showing("File: notes.pdf (25 kB)").exists, "the file by what it is, its name and size")
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS 'notes.pdf'")).firstMatch
+        XCTAssertTrue(file.exists && file.label.contains("PDF · 25 kB"), "the file by its name, kind and size: \(file.exists ? file.label : "none")")
 
         // Bo's mention of Ada on the theme's light gold (#FFDDB1), under his name.
         let mention = message("look at this")
@@ -643,7 +644,7 @@ final class LookAlikeTests: FurnitureTest {
         let (me, room, _, _) = try await conversation(lab, Lab.run)
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
         signIn(lab, me, "ada-secret-1")
-        openSettings()
+        openSettings("appearance")
         let sizes = app.segmentedControls["text-size"]
         reach(sizes, "the sizes of text")
         sizes.buttons["Largest"].tap()
@@ -882,7 +883,7 @@ final class LookAlikeTests: FurnitureTest {
 
     /// A conversation opened again, after the app started anew, has every row in its
     /// accessibility tree once it has settled, where VoiceOver reaches it: up to its top,
-    /// cy's joining and Bo's two messages too. In about one opening in six its first layout
+    /// the line of who came and Bo's two messages too. In about one opening in six its first layout
     /// was cut short, and the rest of it came only as the tree was read, 1.6 seconds later:
     /// the conversation went past its end and back in that one pass, and the rows at the top
     /// of what was laid out, gone and back in it, were missing from the tree from then on,
@@ -903,7 +904,8 @@ final class LookAlikeTests: FurnitureTest {
         // (Bo's first message by its own row, which begins with his name: its words are in
         // Ada's answer to it as well.)
         let top: [(String, XCUIElement)] = [
-            ("cy's joining", app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "cy\(run) joined")).firstMatch),
+            // (Who was invited and who joined, cy the last of them, stand in one line.)
+            ("the line of who came", app.buttons["room-changes"].firstMatch),
             ("Bo's first message", app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'message' AND label BEGINSWITH %@", "bo\(run), Hello from Bo")).firstMatch),
             ("Bo's second message", second),

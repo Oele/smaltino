@@ -213,8 +213,7 @@ class SignInAgainTest : AppTest() {
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         val before = session()
         val (token, store) = before.getString("access_token") to before.getString("store")
-        app.onNodeWithTag("me").performClick()
-        accountTab("profile")
+        openSettings()
         rule(JSONObject().put("action", "answer").put("token", token).put("status", 502).put("json", JSONObject()))
         signOutHere()
         waitUntil("the account, gone") { account.accounts.value.isEmpty() }

@@ -58,9 +58,7 @@ final class RoomListTests: RoomListTest {
         // Three invitations, under a heading of their own. Two are accepted: a
         // conversation of two, and a room.
         XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 60))
-        XCTAssertFalse(app.buttons["accept \(wheel)"].exists, "invitations start compact")
-        expandSection("Invites")
-        XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel)")
+        XCTAssertTrue(app.buttons["accept \(wheel)"].waitForExistence(timeout: 60), "the invitation to \(wheel), in sight by itself")
         XCTAssertTrue(element("section-Invites").waitForExistence(timeout: 30), "the invitations' heading")
         shot("invites")
         tap(app.buttons["accept \(wheel)"], until: message("the wheel is free"), "the room, joined")
@@ -77,6 +75,7 @@ final class RoomListTests: RoomListTest {
         XCTAssertFalse(element("section-People").exists, "people and rooms start together")
         try await bo.send("the newest message", to: talkId)
         wait(person, says: "the newest message", "the direct chat updated")
+        XCTAssertFalse(person.label.contains("bo\(run): "), "his name is on the row already: \(person.label)")
         try await eventually("the newest message first") { person.frame.minY < room.frame.minY }
         shot("recent-conversations")
         let unread = roomFilter("Unread")
@@ -150,6 +149,14 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(room.waitForExistence(timeout: 60), "the list after a restart")
         XCTAssertTrue(person.exists)
         XCTAssertFalse(app.buttons["accept \(kiln)"].exists, "invitations stay folded")
+        // Another one comes: they stand open again, with both.
+        let clay = "Clay \(run)"
+        _ = try await bo.createRoom(named: clay, invite: [myId])
+        XCTAssertTrue(app.buttons["accept \(clay)"].waitForExistence(timeout: 60), "the new one, in sight by itself")
+        XCTAssertTrue(app.buttons["accept \(kiln)"].exists, "with the one from before")
+        shot("invites-open-again")
+        element("section-Invites").tap()
+        XCTAssertTrue(app.buttons["accept \(clay)"].waitForNonExistence(timeout: 30))
         expandSection("Invites")
         XCTAssertTrue(app.buttons["accept \(kiln)"].waitForExistence(timeout: 30))
     }
@@ -208,7 +215,7 @@ final class RoomListTests: RoomListTest {
         shot("unread-counts")
 
         let key = "show-unread-counts"
-        openSettings()
+        openSettings("conversations")
         let counts = toggle(key)
         XCTAssertTrue(isOn(counts))
         XCTAssertTrue(counts.label.contains("Show unread counts"))
@@ -247,7 +254,7 @@ final class RoomListTests: RoomListTest {
         try await eventually("the manual dot") { abs(width(plain, gold) - 10) < 2 }
         shot("unread-marked")
 
-        openSettings()
+        openSettings("conversations")
         XCTAssertFalse(isOn(toggle(key)))
         flip(key)
         XCTAssertTrue(isOn(counts))
@@ -640,9 +647,12 @@ final class RoomListTests: RoomListTest {
 
         signIn(Lab(through: proxy), me, "lia-secret-1")
         expandSection("Invites")
+        let dots = app.buttons["invitation-more \(first)"]
+        XCTAssertTrue(dots.waitForExistence(timeout: 60))
+        XCTAssertEqual(dots.label, "More about \(first)")
         let button = app.buttons["decline-report \(first)"]
-        XCTAssertTrue(button.waitForExistence(timeout: 60))
-        XCTAssertEqual(button.label, "Decline and report: \(first)")
+        tap(dots, until: button, "the menu of the invitation's row")
+        shot("invitation-menu")
         let question = app.alerts["Decline and report \(first)?"]
         let why = question.textFields.firstMatch
         tap(button, until: why, "the report from the invitation's row")
@@ -653,6 +663,7 @@ final class RoomListTests: RoomListTest {
         XCTAssertTrue(question.waitForNonExistence(timeout: 10))
         let stillInvited = try await sender.invited(in: flyers)
         XCTAssertEqual(stillInvited, [mine.userId])
+        tap(dots, until: button, "the menu again")
         tap(button, until: why, "the question again")
         let draft = why.value as? String ?? ""
         XCTAssertTrue(draft.isEmpty || draft == why.placeholderValue)
@@ -662,7 +673,7 @@ final class RoomListTests: RoomListTest {
         let before = try await reports(in: rooms, through: proxy)
         XCTAssertTrue(before.isEmpty, "no report before confirmation")
         question.buttons["Decline and report"].tap()
-        XCTAssertTrue(button.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(dots.waitForNonExistence(timeout: 30))
         try await eventually("the first invitation declined") { try await sender.invited(in: flyers).isEmpty }
         let sent = try await reports(in: rooms, through: proxy)
         XCTAssertEqual(sent.map { $0.room }, [flyers])
@@ -706,13 +717,19 @@ final class RoomListTests: RoomListTest {
         signIn(Lab(through: proxy), me, "ida-secret-1")
         expandSection("Invites")
         let report = app.buttons["decline-report \(name)"]
+        let dots = app.buttons["invitation-more \(name)"]
+        XCTAssertTrue(dots.waitForExistence(timeout: 60), "the dots under the invitation")
+        tap(dots, until: report, "the menu of the invitation's row")
         let question = app.alerts["Decline and report \(name)?"]
         tap(report, until: question, "the report from the invitation's row")
         question.buttons["Decline and report"].tap()
         let partial = element("invitation-report-unconfirmed")
         XCTAssertTrue(partial.waitForExistence(timeout: 30))
         XCTAssertEqual(partial.label, "The room was reported. The invitation may still be open.")
-        XCTAssertFalse(report.exists)
+        tap(dots, until: app.buttons["decline-ignore \(name)"], "the menu again")
+        XCTAssertFalse(report.exists, "not to be reported again")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        XCTAssertTrue(app.buttons["decline-ignore \(name)"].waitForNonExistence(timeout: 10), "the menu closed")
         let stillInvited = try await sender.invited(in: room)
         XCTAssertEqual(stillInvited, [mine.userId])
 
@@ -740,9 +757,10 @@ final class RoomListTests: RoomListTest {
         signIn(lab, me, "gus-secret-1")
         expandSection("Invites")
         let decline = app.buttons["decline-ignore \(name)"]
-        XCTAssertTrue(decline.waitForExistence(timeout: 60), "the way to decline and ignore")
-        // (Named with the room it answers, to VoiceOver.)
-        XCTAssertEqual(decline.label, "Decline and ignore: \(name)")
+        // In the menu behind the dots under the row, named with the room to VoiceOver.
+        let dots = app.buttons["invitation-more \(name)"]
+        XCTAssertTrue(dots.waitForExistence(timeout: 60), "the dots under the invitation")
+        XCTAssertEqual(dots.label, "More about \(name)")
         // Who sent it, by name and, under that, by Matrix ID, which no look-alike name can take.
         let invitation = element("invitation \(name)")
         XCTAssertTrue(invitation.label.contains("Invitation from hal\(run)"), "who invited, by name: \(invitation.label)")
@@ -750,20 +768,22 @@ final class RoomListTests: RoomListTest {
 
         // Asked once more, with what it means; "Cancel" leaves the invitation.
         let asked = app.alerts["Decline and ignore hal\(run)?"]
+        tap(dots, until: decline, "the menu")
         tap(decline, until: asked, "the question")
         XCTAssertTrue(asked.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "they cannot invite you again")).firstMatch.exists,
                       "what ignoring means")
         shot("decline-ignore")
         asked.buttons["Cancel"].tap()
         XCTAssertTrue(asked.waitForNonExistence(timeout: 30), "the question, gone")
-        XCTAssertTrue(decline.exists, "the invitation, still there")
+        XCTAssertTrue(dots.exists, "the invitation, still there")
         let before = try await mine.ignored()
         XCTAssertEqual(before, [], "nobody ignored yet")
 
         // Said yes: the invitation is gone, and Hal is ignored.
+        tap(dots, until: decline, "the menu again")
         tap(decline, until: asked, "the question again")
         asked.buttons["Decline and ignore"].tap()
-        XCTAssertTrue(decline.waitForNonExistence(timeout: 30), "the invitation, gone")
+        XCTAssertTrue(dots.waitForNonExistence(timeout: 30), "the invitation, gone")
         try await eventually("Hal is ignored, as the server has it") { try await mine.ignored() == [hal.userId] }
         try await eventually("nobody is invited to the room any more") { try await hal.invited(in: roomId).isEmpty }
     }

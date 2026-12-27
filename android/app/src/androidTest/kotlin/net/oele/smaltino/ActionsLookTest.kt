@@ -6,9 +6,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -223,11 +228,11 @@ class ActionsLookTest : AppTest() {
                     override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
                 },
             )
-        }
+        }.kept()
         runBlocking { talk.sendFile(Attachment("glaze.png", "image/png", square(190, 80, 30), 96u, 96u, null, null, null, null)) }
         // Her room's own stickers, which she offers in every room.
         runBlocking {
-            mine.addToPack(kiln, "", "cone", "image/png", square(240, 200, 60), 96u, 96u, PackUse.STICKER)
+            mine.addToPack(kiln, "", "cone", square(240, 200, 60), PackUse.STICKER)
             mine.setPackEverywhere(kiln, "", true)
         }
         // (With the server before ada says anything: it is sent after its upload, and what ada
@@ -303,6 +308,7 @@ class ActionsLookTest : AppTest() {
         waitFor("what ada said", hasText("The kiln is at 1200 degrees"))
         app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
         waitFor("what can be done with it", hasText(t("Reply")))
+        waitFor("which message it is about", hasTestTag("actions-about") and hasText("The kiln is at 1200 degrees"))
         waitFor("to the end of it", hasText(t("Delete")))
         expandSheet()
         still("message-actions")
@@ -359,9 +365,22 @@ class ActionsLookTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
 
         // Her stickers: the pack in every room with a tick before the words, a plus over "Add".
+        val button = hasClickAction() and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val openPicker = button and hasContentDescription(t("Emoji"))
+        val closePicker = button and hasContentDescription(t("Close emoji picker"))
+        val emojiTab = hasTestTag("tab-Emoji") and hasContentDescription(t("Emoji")) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        app.onNode(openPicker).assertIsEnabled()
         touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Stickers"))
+        app.onNode(closePicker).assertIsEnabled().performClick()
+        waitUntil("closed with the composer button") { app.onAllNodes(hasTestTag("picker")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(openPicker).assertIsEnabled()
+        touchUntil("the picker again", openPicker, hasTestTag("tab-Stickers"))
         app.onNodeWithTag("tab-Stickers").performClick()
         waitFor("the pack's sticker", hasTestTag("sticker"))
+        app.onNode(openPicker).assertDoesNotExist()
+        app.onNode(closePicker).assertIsEnabled()
+        app.onNode(emojiTab).assertIsNotSelected()
         waitFor("the pack in every room", hasTestTag("pack-everywhere"))
         waitFor("the way to add one", hasTestTag("sticker-add"))
         Thread.sleep(1500)
@@ -378,8 +397,12 @@ class ActionsLookTest : AppTest() {
         // (Back on the emoji: the picker keeps its tab for the app, and the tests after this one
         // look for what the emoji tab holds.)
         app.onNodeWithTag("tab-Emoji").performClick()
+        app.onNode(emojiTab).assertIsSelected()
+        app.onNode(closePicker).assertIsEnabled()
         back()
         waitUntil("the picker gone") { app.onAllNodes(hasTestTag("tab-Stickers")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(openPicker).assertIsEnabled()
+        app.onNode(closePicker).assertDoesNotExist()
 
         // Ada's menu, by her name over what she said: Material's menu, its words in line,
         // also those of her roles, and taking her out and banning her in the error colour.
@@ -418,14 +441,16 @@ class ActionsLookTest : AppTest() {
             plain("exporting", hasText(t("Export conversation")))
         }
 
-        // Its files: each a row with its picture, and the way to its message under its words.
+        // Its files: each a row with its picture, and the way to its message at its end.
         app.onNodeWithTag("files-row").performScrollTo().performClick()
         waitFor("the file", hasText("glaze.png"))
         still("files")
         if (checking) {
             row("a file", hasTestTag("room-file"), 72)
             words("a file", "glaze.png", 88f)
-            words("the way to its message", "Show in conversation", 88f)
+            row("the way to its message", hasContentDescription(t("Show in conversation")), 40)
+            val touched = app.onAllNodes(hasContentDescription(t("Show in conversation"))).onFirst().fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("the way to its message is touched ${touched.height / dp} dp high", touched.height > 47 * dp)
         }
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("threads-row"))

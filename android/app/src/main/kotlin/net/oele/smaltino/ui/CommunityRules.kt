@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,8 +68,8 @@ fun AgreedToRules(client: Client, onSignOut: suspend () -> Unit, content: @Compo
 /**
  * The rules, short: no tolerance for objectionable content or abusive users, how to report
  * and ignore, that the server's moderators get reports, and a link to them in full. "I agree"
- * goes on; the way back is signing out, asked first where that would cost encrypted messages,
- * in the words the account's own "Sign out" uses.
+ * goes on; the way back is signing out, asked first in the words the account's own "Sign out"
+ * uses.
  */
 @Composable
 private fun CommunityRules(client: Client, onAgreed: () -> Unit, onSignOut: suspend () -> Unit) {
@@ -122,13 +121,8 @@ private fun CommunityRules(client: Client, onAgreed: () -> Unit, onSignOut: susp
             TextButton(
                 onClick = {
                     act {
-                        val risk = client.signOutRisk()
-                        if (risk == SignOutRisk.NOTHING_ENCRYPTED) {
-                            onSignOut()
-                        } else {
-                            question = risk
-                            busy = false
-                        }
+                        question = client.signOutRisk()
+                        busy = false
                     }
                 },
                 enabled = !busy,
@@ -137,13 +131,7 @@ private fun CommunityRules(client: Client, onAgreed: () -> Unit, onSignOut: susp
         }
     }
     question?.let { risk ->
-        val (title, text) = when (risk) {
-            SignOutRisk.LAST_DEVICE -> t("Sign out without recovery?") to
-                t("This is your account's only device, and there is no recovery key. If you sign out, your encrypted messages are lost for good: no device can read them again.")
-            SignOutRisk.OTHER_DEVICES -> t("Sign out?") to
-                t("There is no recovery key, so your encrypted messages stay readable on your other devices only.")
-            else -> t("Do you have your recovery key?") to t("You need it to read your encrypted messages when you sign in again.")
-        }
+        val (title, text) = signOutWords(client, risk)
         AlertDialog(
             onDismissRequest = { question = null },
             modifier = Modifier.testTag("rules-sign-out-question"),

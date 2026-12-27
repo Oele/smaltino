@@ -3,7 +3,7 @@ import UIKit
 import Vision
 import XCTest
 
-/// The account's screen, from the person over the rooms: one's own name and picture, the
+/// The settings' page Account, from the person over the rooms: one's own name and picture, the
 /// password changed and the account deleted, its email addresses, and its devices. As
 /// Android's AccountsTest, FilesTest (`changeOnesOwnNameAndPicture`) and TrustTest
 /// (`devicesAreGroupedAndSeveralSignedOutAtOnce`).
@@ -15,7 +15,7 @@ final class AccountTests: AppTest {
         let mirte = try await lab.register(me, "mirte-secret-1", signedIn: true)
 
         signIn(lab, me, "mirte-secret-1")
-        openAccount()
+        openSettings("account")
         XCTAssertEqual(element("own-name-shown").label, me, "her name, before she gave one")
         shot("account")
 
@@ -42,7 +42,7 @@ final class AccountTests: AppTest {
         let picture = try await mirte.media(address)
         let (width, height) = size(of: picture)
         XCTAssertEqual(max(width, height), 512, "at most 512 pixels a side (\(width) by \(height))")
-        XCTAssertTrue(element("own-name-shown").waitForExistence(timeout: 30), "the account's screen again")
+        XCTAssertTrue(element("own-name-shown").waitForExistence(timeout: 30), "the account's page again")
         shot("profile")
     }
 
@@ -56,7 +56,7 @@ final class AccountTests: AppTest {
 
         signIn(lab, me, "ann-secret-1")
         let other = try await Peer.signIn(lab, me, "ann-secret-1")
-        openAccount()
+        openSettings("account")
         let status = element("own-status")
         XCTAssertTrue(status.label.contains("No status"), "none at first: \(status.label)")
         status.tap()
@@ -91,7 +91,7 @@ final class AccountTests: AppTest {
         let me = "ann\(Lab.run)"
         try await lab.register(me, "ann-secret-1")
         signIn(lab, me, "ann-secret-1")
-        openAccount()
+        openSettings("account")
         addTeardownBlock { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
         XCUIDevice.shared.orientation = .landscapeLeft
         let window = app.windows.firstMatch
@@ -167,7 +167,7 @@ final class AccountTests: AppTest {
         try await lab.register(me, "olav-secret-1")
 
         signIn(lab, me, "olav-secret-1")
-        openAccount()
+        openSettings("account")
         reach(element("change-password"), "the way to another password")
         element("change-password").tap()
         write("not the password", in: "password-old")
@@ -195,7 +195,7 @@ final class AccountTests: AppTest {
         write("olav-secret-2", in: "delete-password")
         app.buttons["delete-confirm"].tap()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form again")
-        XCTAssertFalse(app.buttons["account-close"].exists, "nothing of the account's screen left over it")
+        XCTAssertFalse(app.buttons["account-close"].exists, "nothing of the settings left over it")
         let gone = await lab.takes(me, "olav-secret-2")
         XCTAssertFalse(gone, "nobody signs in to it again")
     }
@@ -229,7 +229,7 @@ final class AccountTests: AppTest {
         }
 
         signIn(Lab(through: proxy), me, "rhoda-secret-1")
-        openAccount()
+        openSettings("account")
         try await cutOnce("/account/password$")
         reach(element("change-password"), "the way to another password")
         element("change-password").tap()
@@ -282,7 +282,7 @@ final class AccountTests: AppTest {
         let address = "ezra\(run)@example.org"
 
         signIn(lab, me, "ezra-secret-1")
-        openAccount()
+        openSettings("account")
         reach(element("add-email"), "the way to add an address")
         XCTAssertTrue(showing("No email address is on your account yet.").exists, "none at first")
         element("add-email").tap()
@@ -330,8 +330,8 @@ final class AccountTests: AppTest {
         XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
         // Two more sign-ins, which nothing vouches for.
         let more = [try await Peer.signIn(lab, me, "eva-secret-1"), try await Peer.signIn(lab, me, "eva-secret-1")]
-        openAccount()
-        tap(element("devices"), until: element("devices current"), "the devices")
+        openSettings("devices")
+        XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "the devices")
         let firstRow = element("device \(first.client.deviceId())")
         XCTAssertTrue(firstRow.waitForExistence(timeout: 60), "the first device, listed")
         for other in more {
@@ -381,8 +381,8 @@ final class AccountTests: AppTest {
         // The app is the account's first device, and vouches for itself.
         signIn(lab, me, "finn-secret-1")
         let newcomer = try await Peer.signIn(lab, me, "finn-secret-1")
-        openAccount()
-        tap(element("devices"), until: element("devices current"), "the devices")
+        openSettings("devices")
+        XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "the devices")
         let verify = app.buttons["verify \(newcomer.client.deviceId())"]
         XCTAssertTrue(verify.waitForExistence(timeout: 90), "the way to verify the new device")
         verify.tap()
@@ -415,15 +415,13 @@ final class AccountTests: AppTest {
         shot("device-verified")
     }
 
-    /// The account's screen opens at every size of text (`openAccount`), and its ways to the
-    /// settings, the account's safety and its devices read whole in English, Dutch and Spanish:
-    /// on Android those are tabs, and the Dutch "Instellingen" was cut to "Instellinge" there
-    /// (TabsTest). Here each is a row of the list, whose words wrap at the accessibility sizes
-    /// (ListRow). At the usual size and at AX2, in the device's language (`-AppleLanguages`),
+    /// The settings open at every size of text (`openSettings`), and the names of their subjects
+    /// read whole in English, Dutch and Spanish: each is a row of the list, whose words wrap at
+    /// the accessibility sizes (ListRow). At the usual size and at AX2, in the device's language (`-AppleLanguages`),
     /// read from a picture of the screen with Vision's text recognition, and kept as
     /// `account-ways-<language>-<size>`. On an iPhone SE at AX2
     /// (SMALTINO_IOS_DEVICE="iPhone SE (3rd generation)") the screen's foot, "Sign out", is below
-    /// the screen, and not there until the page is drawn up to it: `openAccount` knows the screen
+    /// the screen, and not there until the page is drawn up to it: `openSettings` knows the screen
     /// by its way out, in its bar, and signing out at the end (`signOutHere`) draws the page up
     /// to "Sign out" first.
     func testTheAccountsWaysReadWholeInEveryLanguageAndSize() async throws {
@@ -435,10 +433,15 @@ final class AccountTests: AppTest {
         signIn(lab, name, "wanda-secret-1")
         note("screen \(app.windows.firstMatch.frame.size)")
         let languages: [(code: String, ways: [String])] = [
-            ("en", ["Settings", "Security", "Devices"]),
-            ("nl", ["Instellingen", "Beveiliging", "Apparaten"]),
-            ("es", ["Ajustes", "Seguridad", "Dispositivos"]),
+            ("en", ["Devices", "Security", "Notifications", "Privacy", "Parental control",
+                    "Conversations", "Appearance", "Language", "About and help"]),
+            ("nl", ["Apparaten", "Beveiliging", "Meldingen", "Privacy", "Ouderlijk toezicht",
+                    "Gesprekken", "Weergave", "Taal", "Over en hulp"]),
+            ("es", ["Dispositivos", "Seguridad", "Notificaciones", "Privacidad", "Control parental",
+                    "Conversaciones", "Apariencia", "Idioma", "Información y ayuda"]),
         ]
+        let subjects = ["devices", "security", "notifications", "privacy", "parental",
+                        "conversations", "appearance", "language", "about"]
         let sizes = [("usual", "UICTContentSizeCategoryL"), ("ax2", "UICTContentSizeCategoryAccessibilityL")]
         for (size, category) in sizes {
             for language in languages {
@@ -448,12 +451,12 @@ final class AccountTests: AppTest {
                 app.launch()
                 XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 60), "\(what): the rooms")
                 notNowToSavingThePassword(seconds: 0)
-                openAccount()
-                for (id, way) in zip(["settings", "security", "devices"], language.ways) {
-                    let row = element(id)
+                openSettings()
+                for (id, way) in zip(subjects, language.ways) {
+                    let row = element("settings-\(id)")
                     reach(row, "\(what): the way \(id)")
                     XCTAssertTrue(row.label.hasPrefix(way), "\(what): \(id) says \(row.label.debugDescription), not \(way)")
-                    let read = recognised(in: row.frame)
+                    let read = asWords(recognised(in: row.frame))
                     note("\(what): \(id) read on the screen as \(read.debugDescription)")
                     XCTAssertTrue(read.contains(way) && !read.contains("…") && !read.contains("..."),
                                   "\(what): \(way) whole on the screen, read as \(read.debugDescription)")
@@ -463,7 +466,7 @@ final class AccountTests: AppTest {
             }
         }
         // At the last of them (Spanish at AX2): signed out from the screen's foot.
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 30), "the sign-in form after signing out")
     }
@@ -505,7 +508,7 @@ private func size(of picture: Data) -> (Int, Int) {
     return (properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0)
 }
 
-// What the tests of the account's screen and of the settings share.
+// What the tests of the settings and of the account in them share.
 extension AppTest {
     /// The words that Vision's text recognition reads in `frame` (points) of the screen now,
     /// line after line. (Also for the answers of the rooms left: RoomsLookTests.)
@@ -530,14 +533,51 @@ extension AppTest {
             .compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
 
-    /// Opens the account's screen, from the person over the rooms: known by its way out, which
-    /// is in its bar at every size of text. (Not by its foot, "Sign out": on an iPhone SE at
-    /// the accessibility sizes it is below the screen, and a list has no row there until the
-    /// page is drawn up to it; `signOutHere` does that.)
-    func openAccount() {
-        let account = app.buttons["account"]
-        XCTAssertTrue(account.waitForExistence(timeout: 60), "the person over the rooms")
-        tap(account, until: app.buttons["account-close"], "the account's screen")
+    /// What was recognised as words on one line: a name can stand on two lines between its words,
+    /// the row's picture can be read as a "?" between them, and the Spanish "y" alone is now and
+    /// then read as the Cyrillic letter of that shape.
+    fileprivate func asWords(_ read: String) -> String {
+        read.split(separator: "\n").filter { $0 != "?" }.joined(separator: " ")
+            .replacingOccurrences(of: "\u{443}", with: "y")
+    }
+
+    /// Opens the settings from the person over the rooms: their list, or behind it the page of
+    /// one subject, by its name in `SettingsPage` (SettingsList.swift): "notifications",
+    /// "appearance". Another page of them that is open is left first, by closing them, so that the
+    /// list is at its top. The list is
+    /// known by its way out, which is in its bar at every size of text. (Not by its foot, "Sign
+    /// out": on an iPhone SE at the accessibility sizes it is below the screen, and a list has
+    /// no row there until the page is drawn up to it; `signOutHere` does that.) A page is known
+    /// by `settings-page-` and its name.
+    func openSettings(_ page: String? = nil) {
+        let close = app.buttons["account-close"]
+        let inside = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'settings-page-'")).firstMatch
+        if !close.exists && inside.exists { closeAccount() }
+        if !close.exists {
+            let account = app.buttons["account"]
+            XCTAssertTrue(account.waitForExistence(timeout: 60), "the person over the rooms")
+            tap(account, until: close, "the settings")
+        }
+        guard let page else { return }
+        let row = element("settings-\(page)")
+        // (Who is signed in stands first: a list that was drawn up is drawn down again to it.)
+        let window = app.windows.firstMatch
+        for _ in 0..<12 where page == "account" && !(row.exists && row.isHittable) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68)))
+        }
+        reach(row, "the subject \(page)")
+        tap(row, until: element("settings-page-\(page)"), "the settings' page \(page)")
+        // (Its way in come to rest: a touch while it moves is lost.)
+        settle()
+    }
+
+    /// Back from a page of the settings to their list. (The bar of the settings is the last one:
+    /// the rooms under it have a bar too.)
+    func backToTheSettings() {
+        let bars = app.navigationBars
+        bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["account-close"].waitForExistence(timeout: 10), "the settings' list again")
     }
 
     fileprivate var statusAudience: XCUIElement {
@@ -565,54 +605,26 @@ extension AppTest {
         XCTAssertLessThanOrEqual(frame.maxY, bottom, "the note above the keyboard \(when)")
     }
 
-    /// Touches "Sign out" on the account's screen, which is open, drawn up to it first. Where
-    /// signing out would cost encrypted messages that is asked first, and answered with signing
-    /// out all the same.
+    /// Touches "Sign out" at the foot of the settings' list, drawn up to it first; the list is open,
+    /// or a page behind it. It is always asked first, and answered with signing out, also where
+    /// that costs encrypted messages.
     func signOutHere() {
-        reach(app.buttons["sign-out"], "Sign out, at the foot of the account's screen")
+        if !app.buttons["account-close"].waitForExistence(timeout: 3) { backToTheSettings() }
+        reach(app.buttons["sign-out"], "Sign out, at the foot of the settings' list")
         app.buttons["sign-out"].tap()
         let answer = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["sign-out-anyway", "sign-out-confirm"])).firstMatch
-        // The question comes, or signing out goes ahead without it (the button says so, or the
-        // account's screen is gone already). The button as it was is looked for in one query,
-        // which finds it or not: looked for and then read, it was two, and a sign-out that asks
-        // nothing can end between them, the screen gone with it. Reading what was no longer
-        // there failed the test, which looked as if the app had signed itself out (the lab
-        // Synapse, 2026-12-11: its log has the app's own sign-out, and nothing refused).
-        let untouched = app.buttons
-            .matching(NSPredicate(format: "identifier == 'sign-out' AND label != %@", "Signing out…")).firstMatch
-        let until = Date().addingTimeInterval(30)
-        while Date() < until {
-            if answer.exists {
-                answer.tap()
-                return
-            }
-            if !untouched.exists { return }
-            Thread.sleep(forTimeInterval: 0.3)
-        }
+        XCTAssertTrue(answer.waitForExistence(timeout: 30), "asked before signing out")
+        answer.tap()
     }
 
-    /// Opens the settings, from the rooms.
-    func openSettings() {
-        openAccount()
-        // (Known by what is first on the page, whatever language it is in: the switch for
-        // notifications, or in a build without push the word that there is none.)
-        let first = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
-        tap(element("settings"), until: first, "the settings")
-    }
-
-    /// Closes the account's screen, whatever page of it is open, and waits for the rooms.
+    /// Closes the settings, whatever page of them is open, and waits for the rooms.
     func closeAccount() {
         let close = app.buttons["account-close"]
-        if !close.exists {
-            // On a page behind its first: back from there. (The bar of the account's screen
-            // is the last one: the rooms under it have a bar too.)
-            let bars = app.navigationBars
-            bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
-        }
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the way out of the account's screen")
+        if !close.exists { backToTheSettings() }
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the way out of the settings")
         close.tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "the account's screen, gone")
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "the settings, gone")
     }
 
     /// Draws the page up under a finger until `element` is there to be touched.

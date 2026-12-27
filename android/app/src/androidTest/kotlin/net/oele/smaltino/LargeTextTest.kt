@@ -1,8 +1,11 @@
 package net.oele.smaltino
 
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -20,14 +23,21 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -37,15 +47,20 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
 import net.oele.smaltino.ui.CallDevices
+import net.oele.smaltino.ui.CallOver
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
+import net.oele.smaltino.ui.IdentityWays
 import net.oele.smaltino.ui.IncomingCall
+import net.oele.smaltino.ui.PanelTile
+import net.oele.smaltino.ui.PhotoPromptRow
 import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
@@ -54,6 +69,7 @@ import net.oele.smaltino.ui.SmaltinoTheme
 import net.oele.smaltino.ui.Sound
 import net.oele.smaltino.ui.Space
 import net.oele.smaltino.ui.inChat
+import net.oele.smaltino.ui.ringKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -108,7 +124,7 @@ class LargeTextTest {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     Column(Modifier.widthIn(max = 360.dp).padding(horizontal = Space.m, vertical = Space.s)) {
                         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                            RingCard(picture = { Avatar(nobody, "@bart:example.org", null, "Bartholomew Vermeer", 36.dp) }, words = told) {
+                            RingCard(picture = { Avatar(nobody, "@bart:example.org", null, "Bartholomew Vermeer", 36.dp) }, words = told, kind = ringKind(video = true)) {
                                 RoundDrawnButton(
                                     Drawing.Phone, "Answer", ground = AnswerGreen, ink = Color.White, onClick = {},
                                     modifier = tagged("ring-answer"), size = 48.dp,
@@ -140,7 +156,8 @@ class LargeTextTest {
     /**
      * The window of a ringing call, over the lock screen: the caller's name wraps between its
      * words at twice the size, and the two answers stay side by side under it, in reach on a
-     * narrow screen; at the usual size the same.
+     * narrow screen; at the usual size the same. Each has its word under it, and they stand far
+     * apart, at the window's foot.
      */
     @Test
     fun aCallersNameStaysWholeInTheCallsWindow() {
@@ -150,7 +167,7 @@ class LargeTextTest {
             SmaltinoTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     Column(Modifier.widthIn(max = 360.dp)) {
-                        IncomingCall(nobody, Person("@bart:example.org", name, null), onAnswer = {}, onDecline = {})
+                        IncomingCall(nobody, Person("@bart:example.org", name, null), video = true, onAnswer = {}, onDecline = {})
                     }
                 }
             }
@@ -167,6 +184,13 @@ class LargeTextTest {
             assertTrue("$size: side by side, declining first: $decline, $answer", abs(answer.top.value - decline.top.value) < 1f && answer.left > decline.right)
             assertTrue("$size: within the window: $decline, $answer, $window", decline.left >= window.left && answer.right <= window.right)
             assertTrue("$size: under the name", decline.top >= words(name).bottom)
+            words(ringKind(video = true))
+            assertTrue("$size: far apart: $decline, $answer", answer.left - decline.right >= 64.dp)
+            for ((word, button) in listOf(t("Decline") to decline, t("Answer") to answer)) {
+                val said = words(word)
+                assertTrue("$size: $word under its button: $said, $button", said.top >= button.bottom && abs((said.left + said.right - button.left - button.right).value) < 3f)
+            }
+            if (size == 1f) assertTrue("at the window's foot: $decline, $window", window.bottom - decline.bottom < 96.dp)
         }
     }
 
@@ -204,6 +228,79 @@ class LargeTextTest {
             assertEquals("$name: on one line", 1, layout(name).lineCount)
             assertTrue("$name: within the panel: $button, $panel", button.left >= panel.left - 1.dp && button.right <= panel.right + 1.dp)
             assertTrue("$name: at most half the line: $button", button.width <= panel.width / 2)
+        }
+    }
+
+    /** The website's denied tile and Play's fallback picker share the space beside the camera. */
+    @Test
+    fun thePhotoPromptFitsBesideTheCameraAtTwiceTheTextSize() {
+        val labels = listOf("Show recent photos here", "Choose photos and videos")
+        var label by mutableStateOf(labels.first())
+        var width by mutableStateOf(320.dp)
+        var scale by mutableStateOf(1f)
+        val clicks = mutableListOf<String>()
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Box(Modifier.fillMaxSize().testTag("viewport")) {
+                        Column(Modifier.width(width).testTag("panel")) {
+                            PhotoPromptRow(
+                                camera = { modifier ->
+                                    PanelTile(Drawing.Photo, "Take a photo", modifier.testTag("camera")) { clicks.add("camera") }
+                                },
+                                label = label,
+                                tag = "prompt",
+                            ) { clicks.add("prompt") }
+                        }
+                    }
+                }
+            }
+        }
+        for (size in listOf(1f, 2f)) for (panel in listOf(320.dp, 360.dp)) for (name in labels) {
+            compose.runOnIdle {
+                scale = size
+                width = panel
+                label = name
+                clicks.clear()
+            }
+            val row = bounds("panel")
+            val camera = bounds("camera")
+            val prompt = bounds("prompt")
+            val text = layout(name)
+            val what = "$name at $size in $panel"
+            assertEquals(what, minOf(panel, bounds("viewport").width).value, row.width.value, 1f)
+            assertEquals(what, size, text.layoutInput.density.fontScale, 0f)
+            assertEquals(what, 96f, camera.width.value, 1f)
+            assertEquals(what, 96f, camera.height.value, 1f)
+            assertTrue(what, camera.right < prompt.left && prompt.right <= row.right)
+            if (size == 1f) {
+                assertEquals(what, 96f, prompt.height.value, 1f)
+            } else {
+                assertTrue(what, text.lineCount > 1 && prompt.height > camera.height)
+                assertEquals(what, Int.MAX_VALUE, text.layoutInput.maxLines)
+            }
+            assertTrue(what, !text.didOverflowHeight && (0 until text.lineCount).none { text.isLineEllipsized(it) })
+            assertEquals(what, name.length, text.getLineEnd(text.lineCount - 1, visibleEnd = true))
+            val node = compose.onNode(hasText(name), useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+            val tile = compose.onNodeWithTag("prompt").fetchSemanticsNode()
+            val visible = node.boundsInRoot.intersect(tile.boundsInRoot)
+            // Semantics can rebuild a short centred label at the full available width.
+            // Compare each glyph in pixels at the measured centre, as in FieldsTest.
+            assertEquals(what, TextAlign.Center, text.layoutInput.style.textAlign)
+            val shift = (text.size.width - text.multiParagraph.width) / 2f
+            for ((index, letter) in name.withIndex()) {
+                if (letter.isWhitespace()) continue
+                val glyph = text.getBoundingBox(index).translate(node.positionInRoot).translate(shift, 0f)
+                assertTrue(
+                    "$what letter '$letter' at $index has bounds $glyph outside $visible",
+                    !glyph.isEmpty && glyph.left >= visible.left - 1f && glyph.right <= visible.right + 1f &&
+                        glyph.top >= visible.top - 1f && glyph.bottom <= visible.bottom + 1f,
+                )
+            }
+            for (tag in listOf("camera", "prompt")) {
+                compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+            }
+            compose.runOnIdle { assertEquals(what, listOf("camera", "prompt"), clicks) }
         }
     }
 
@@ -431,6 +528,84 @@ class LargeTextTest {
         compose.runOnIdle { call = call.copy(microphones = emptyList()) }
         compose.onNodeWithTag("call-input-phone").assertDoesNotExist()
         row("output-speaker").assertIsSelected()
+    }
+
+    /**
+     * Hands that are up over a call, at twice the size where little room is left above the
+     * call's bar: none is out of reach, and none is drawn over the edge.
+     */
+    @Test
+    fun everyRaisedHandIsReachedWhereThereIsLittleRoom() {
+        val names = listOf("Annabel van der Berg", "Ben", "Carolien", "Dirk", "Esther", "Femke")
+        val call = CallState("ann", "wheel", "Wheel", connected = true, hands = names)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Box(Modifier.size(320.dp, 200.dp).testTag("call-room")) { CallOver(call, nameOf = { it }) }
+                }
+            }
+        }
+        val room = bounds("call-room")
+        for (name in names + names.first()) {
+            val hand = compose.onNodeWithContentDescription(t("{name} raised a hand", "name" to name), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            val at = hand.getUnclippedBoundsInRoot()
+            assertTrue("$name: $at in $room", at.left >= room.left && at.right <= room.right && at.top >= room.top - 1.dp && at.bottom <= room.bottom + 1.dp)
+        }
+        shot("large-call-hands")
+    }
+
+    /**
+     * Who hears and sees nothing of us, over a call at twice the size: all the words, the first
+     * by name and the others counted, and both ways to settle it in reach and about the one who
+     * is named; while one is on its way neither can be pressed again, and what went wrong is said.
+     */
+    @Test
+    fun whoIsUnheardInACallIsSaidWithTheWaysToSettleIt() {
+        val people = listOf("Annabel van der Berg", null, "Carolien").mapIndexed { at, name -> Person("@person$at:example.org", name, null) }
+        var call by mutableStateOf(CallState("ann", "wheel", "Wheel", connected = true, unheard = people))
+        val asked = mutableListOf<String>()
+        val going = CompletableDeferred<Unit>()
+        val ways = IdentityWays(
+            withdraw = {
+                asked += "withdraw $it"
+                going.await()
+            },
+            verify = {
+                asked += "verify $it"
+                throw ClientException.Failed("no way there")
+            },
+        )
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Box(Modifier.size(320.dp, 480.dp).testTag("call-room")) { CallOver(call, nameOf = { it }, ways = ways) }
+                }
+            }
+        }
+        val room = bounds("call-room")
+        fun says(words: String) = compose.onNodeWithText(words).performScrollTo().assertIsDisplayed()
+        fun way(tag: String) = compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed().also {
+            val at = it.getUnclippedBoundsInRoot()
+            assertTrue("$tag: $at in $room", at.left >= room.left && at.right <= room.right)
+        }
+        says(t("{name} and {n} others can't hear or see you: their identity changed.", "name" to "Annabel van der Berg", "n" to 2))
+        shot("large-call-unheard")
+        way("call-identity-settle").performClick()
+        compose.waitForIdle()
+        way("call-identity-settle").assertIsNotEnabled()
+        way("call-identity-verify").assertIsNotEnabled()
+        // Settled: the next is named, and can be settled in turn.
+        going.complete(Unit)
+        compose.runOnIdle { call = call.copy(unheard = people.drop(1)) }
+        says(t("{name} and 1 other can't hear or see you: their identity changed.", "name" to "person1"))
+        way("call-identity-verify").assertIsEnabled().performClick()
+        says("no way there")
+        assertEquals(listOf("withdraw @person0:example.org", "verify @person1:example.org"), asked)
+        compose.runOnIdle { call = call.copy(unheard = people.drop(2)) }
+        says(t("{name} can't hear or see you: their identity changed.", "name" to "Carolien"))
+        compose.onNodeWithText("no way there").assertDoesNotExist()
+        compose.runOnIdle { call = call.copy(unheard = emptyList()) }
+        compose.onNodeWithTag("call-unheard").assertDoesNotExist()
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)

@@ -5,7 +5,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,6 +15,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -54,7 +54,7 @@ class RoomListExtrasTest : AppTest() {
     /**
      * The invitation to `name` in sight: the list scrolled to its top where the row is not
      * (one that came while the list was scrolled comes above what is shown), and the
-     * invitations' section unfolded where it is folded away (as it comes by default).
+     * invitations' section unfolded where the test folded it away.
      */
     private fun invitationsShown(name: String) {
         val invitation = hasText(name) and hasClickAction()
@@ -83,6 +83,36 @@ class RoomListExtrasTest : AppTest() {
         waitFor("what can be done about $name", hasText(t("Notifications")))
     }
 
+    /**
+     * The invitations stand open by themselves. Folded away by the user they stay so, also once the
+     * app has been away, until one comes that was not there; which opens them again (`invites.rs`).
+     */
+    @Test
+    fun invitationsStandOpenUntilFoldedAwayAndAgainForANewOne() {
+        val me = register("ira$run", "ira-secret-1")
+        register("lev$run", "lev-secret-1")
+        val lev = peer("lev$run", "lev-secret-1")
+        runBlocking { lev.createRoom("Kiln", listOf(me), false, null) }
+        signIn("ira$run", "ira-secret-1")
+        waitFor("the invitation, in sight by itself", hasText("Kiln"))
+        shot("invites-open")
+        fun gone(name: String) = waitUntil("$name out of sight") { app.onAllNodes(hasText(name)).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Kiln")
+        app.activityRule.scenario.recreate()
+        waitFor("the invitations' section", hasTestTag("section-Invites") and hasText("${t("Invites")} (1)"))
+        assertTrue("still folded away", app.onAllNodes(hasText("Kiln")).fetchSemanticsNodes().isEmpty())
+
+        runBlocking { lev.createRoom("Glaze", listOf(me), false, null) }
+        waitFor("the new one, in sight by itself", hasText("Glaze"))
+        waitFor("with the one from before", hasText("Kiln"))
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Glaze")
+        gone("Kiln")
+        app.onNodeWithTag("section-Invites").performClick()
+        waitFor("opened by the user", hasText("Glaze"))
+    }
+
     /** A room may be reported while declining, with or without a reason. The inviter is not ignored. */
     @Test
     fun decliningAndReportingAnInvitation() {
@@ -97,7 +127,7 @@ class RoomListExtrasTest : AppTest() {
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = mine.subscribeRooms(object : RoomListListener {
             override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
-        })
+        }).kept()
         val access = token(mine)
         val report = "/rooms/[^/]+/report(?:[?]|$)"
         val leave = "/rooms/[^/]+/leave(?:[?]|$)"
@@ -123,15 +153,20 @@ class RoomListExtrasTest : AppTest() {
             return id
         }
         val confirm = hasTestTag("report-room-confirm")
+        fun others(name: String) {
+            val more = hasTestTag("row-invitation-more") and hasContentDescription(t("More about {name}", "name" to name))
+            waitFor("the dots under the row of $name", more)
+            app.onNode(more).performClick()
+        }
         fun ask(name: String, opened: Boolean = false) {
             if (opened) {
                 app.onNode(hasText(name) and hasClickAction()).performClick()
                 waitFor("the invitation opened", hasTestTag("decline-report"))
                 app.onNodeWithTag("decline-report").performScrollTo().performClick()
             } else {
-                val row = hasTestTag("row-decline-report") and hasContentDescription(t("Decline and report: {name}", "name" to name))
-                waitFor("the report action naming $name", row)
-                app.onNode(row).performClick()
+                others(name)
+                waitFor("the report action", hasTestTag("row-decline-report") and hasText(t("Decline and report")))
+                app.onNodeWithTag("row-decline-report").performClick()
             }
             waitFor("the target of the report", hasText(t("Decline and report {name}?", "name" to name)))
             waitFor("who gets the report", hasText(t("It is reported to those who run your server. Nobody in it is told.")))
@@ -182,7 +217,11 @@ class RoomListExtrasTest : AppTest() {
                 ask("Rounds")
                 app.onNode(confirm).performClick()
                 waitFor("only declining failed", hasText(t("The room was reported. The invitation may still be open.")))
-                app.onNodeWithTag("row-decline-report").assertIsNotEnabled()
+                others("Rounds")
+                waitFor("ignoring who sent it, still offered", hasTestTag("row-decline-ignore"))
+                app.onNodeWithTag("row-decline-report").assertDoesNotExist()
+                back()
+                waitUntil("the menu closed") { app.onAllNodesWithTag("row-decline-ignore").fetchSemanticsNodes().isEmpty() }
                 assertTrue("still invited", invited(third))
             }
             app.onNodeWithTag("row-decline").performClick()
@@ -216,7 +255,7 @@ class RoomListExtrasTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
             },
-        )
+        ).kept()
         val ulaToken = token(mine)
 
         // Two rooms of her own and one of Vic's she is in, where she is then named.
@@ -269,19 +308,23 @@ class RoomListExtrasTest : AppTest() {
         waitFor("who sent it", hasText(t("Invitation from {name}", "name" to "Vic Kiln")) and hasText(vic))
         waitFor("accepting it there", row and hasTestTag("row-accept") and hasContentDescription(t("Accept: {name}", "name" to "Kiln rota")))
         waitFor("declining it there", row and hasTestTag("row-decline") and hasContentDescription(t("Decline: {name}", "name" to "Kiln rota")))
-        waitFor("declining and ignoring there", row and hasTestTag("row-decline-ignore") and hasContentDescription(t("Decline and ignore: {name}", "name" to "Kiln rota")))
         shot("extras-invitation-row")
-        // Decline and Accept together at the end of one line; Decline and ignore before them on
-        // it where it fits, else under them.
+        // The dots, Decline and Accept on one line, in that order; the other answers in the
+        // dots' menu.
         fun bounds(tag: String) = app.onNode(hasTestTag(tag) and row).fetchSemanticsNode().boundsInRoot
         val decline = bounds("row-decline")
         val accept = bounds("row-accept")
-        val ignore = bounds("row-decline-ignore")
+        val dots = bounds("row-invitation-more")
         assertTrue("Decline and Accept side by side: $decline $accept", abs(decline.center.y - accept.center.y) < 1f && decline.right <= accept.left)
-        assertTrue(
-            "Decline and ignore before them or under them: $ignore $decline",
-            (abs(ignore.center.y - decline.center.y) < 1f && ignore.right <= decline.left) || ignore.top >= accept.bottom,
-        )
+        assertTrue("the dots before them: $dots $decline", abs(dots.center.y - decline.center.y) < 1f && dots.right <= decline.left)
+        app.onNode(hasTestTag("row-invitation-more") and row).performClick()
+        waitFor("declining and ignoring, in the menu", hasTestTag("row-decline-ignore") and hasText(t("Decline and ignore")))
+        waitFor("declining and reporting, in the menu", hasTestTag("row-decline-report") and hasText(t("Decline and report")))
+        shot("extras-invitation-menu")
+        app.onNodeWithTag("row-decline-ignore").performClick()
+        waitFor("the question", hasText(t("Decline and ignore {name}?", "name" to "Vic Kiln")))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodesWithTag("decline-ignore-confirm").fetchSemanticsNodes().isEmpty() }
 
         // Opened: what the room is, and who invited.
         app.onNode(hasText("Kiln rota") and hasClickAction() and row).performClick()

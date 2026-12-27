@@ -48,6 +48,15 @@ export function notifyState(): NotifyState {
   return Notification.permission === "granted" && localStorage.getItem(KEY) === "on" ? "on" : "off";
 }
 
+/** Whether the user turned notifications on here, whatever the browser says of them since. */
+export function notificationsWanted(): boolean {
+  try {
+    return localStorage.getItem(KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
 const changes = new Set<() => void>();
 
 /** Calls `listener` when the user turns notifications on or off; the result stops that. */
@@ -223,8 +232,12 @@ const waits = (room: RoomSummary) =>
  * Follows the room list, as Android does: where something waited and nothing does any more,
  * it was read or answered, here or on another device, and what was announced of it goes, its
  * missed calls too. A room gone from the whole list was declined, withdrawn or left.
+ *
+ * Read in the conversation the user looks at here (`open`), as it came, the calls missed there
+ * stand: they are only then being said, and go when the room is opened again or a call there
+ * answered.
  */
-export function takenElsewhere(): (list: RoomList) => void {
+export function takenElsewhere(open: () => string | undefined): (list: RoomList) => void {
   let waiting = new Set<string>();
   return ({ rooms, has_more }) => {
     const there = new Map(rooms.map((room) => [room.id, room]));
@@ -236,7 +249,7 @@ export function takenElsewhere(): (list: RoomList) => void {
         continue;
       }
       void seen(id);
-      void takeMissed(id);
+      if (id !== open() || !attending()) void takeMissed(id);
     }
     waiting = now;
   };

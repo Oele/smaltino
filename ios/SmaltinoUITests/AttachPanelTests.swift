@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 #if targetEnvironment(simulator)
@@ -13,7 +14,8 @@ import XCTest
 /// The photos and the video of the test's own are put in the simulator's library by the app,
 /// started with `--test-photos` (taken on a day in 2024, older than those scripts/ios.sh puts
 /// there). scripts/ios.sh allows the app the whole library; each test here takes that back
-/// first (`resetAuthorizationStatus`), so that iOS asks as the panel first opens, and answers.
+/// first (`resetAuthorizationStatus`), so that the panel opens with the tile in the photos' place,
+/// touches that, and answers what iOS asks then.
 final class AttachPanelTests: RoomTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
@@ -27,7 +29,7 @@ final class AttachPanelTests: RoomTest {
     }
 
     /// Someone for the app in a room of someone else's, with a message there, signed in and
-    /// in the conversation; the photos asked for again when the panel opens. Gives the other
+    /// in the conversation; the photos not the app's, until asked for in the panel. Gives the other
     /// one, the room and its ID.
     private func conversation(_ me: String, with other: String, _ said: String,
                               arguments: [String] = ["--test-photos"]) async throws -> (other: Someone, room: String, roomId: String) {
@@ -55,22 +57,25 @@ final class AttachPanelTests: RoomTest {
         tap(element("attach"), until: element("attach-panel"), what)
     }
 
-    /// Answers iOS's question whether the app may see the photos: "Allow Full Access"
+    /// Opens the panel, which asks nothing by itself: the tile in the photos' place does, at a
+    /// touch. Answers iOS's question whether the app may see the photos then: "Allow Full Access"
     /// (`allow`), "Select Photos" (`limited`) or "Don't Allow" (`deny`), by the names iOS gives
     /// them; a second question of the same kind the same way, where iOS asks one.
     private func openPanel(answering answer: String, picture name: String) {
-        // SpringBoard presents this question over the sheet. Retrying a tap on the app
-        // while it is covered lets XCTest dismiss that interruption on our behalf.
-        let attach = element("attach")
-        XCTAssertTrue(attach.waitForExistence(timeout: 30))
-        attach.tap()
+        openPanel()
         // (Each holds a button of the same name: the outer one is touched.)
         let button = springboard.buttons.matching(identifier: "kTCCServicePhotos-\(answer)-button").element(boundBy: 0)
+        let tile = element("photos-allow")
         // All of them allowed already, where taking that back did not hold: nothing to answer.
-        if answer == "allow", !button.waitForExistence(timeout: 10), app.buttons.matching(identifier: "recent-photo").firstMatch.exists,
-           !element("photos-allow").exists, !element("photos-more").exists {
+        if answer == "allow", !tile.waitForExistence(timeout: 10), app.buttons.matching(identifier: "recent-photo").firstMatch.exists,
+           !element("photos-more").exists {
             return
         }
+        XCTAssertTrue(tile.waitForExistence(timeout: 10), "the tile in the photos' place")
+        XCTAssertFalse(button.waitForExistence(timeout: 2), "asked before the tile was touched")
+        // SpringBoard presents this question over the sheet. Retrying a tap on the app
+        // while it is covered lets XCTest dismiss that interruption on our behalf.
+        tile.tap()
         if !button.waitForExistence(timeout: 20) {
             keepTree("\(name)-springboard", of: springboard)
             keepTree("\(name)-app", of: app)
@@ -130,7 +135,8 @@ final class AttachPanelTests: RoomTest {
         press(message(question), until: element("action-reply"), "answer with the two photos")
         element("action-reply").tap()
 
-        // From below, iOS asking for the photos as it first opens: all of them allowed.
+        // From below, iOS asking for the photos once the tile in their place is touched: all of
+        // them allowed.
         openPanel(answering: "allow", picture: "attach-asked-full")
         let panel = element("attach-panel")
         XCTAssertTrue(showing("Photos & videos").exists, "its heading")
@@ -632,8 +638,8 @@ final class AttachPanelTests: RoomTest {
         XCTAssertTrue(element("attach-panel").waitForNonExistence(timeout: 10), "the panel gone")
         for (size, category) in sizes {
             try await startAgain(at: category, in: room)
-            reachTheLast("\(size)-denied")
-            reachTheLast("\(size)-denied-drawn-up", drawnUp: true)
+            reachTheLast("\(size)-denied", denied: true)
+            reachTheLast("\(size)-denied-drawn-up", drawnUp: true, denied: true)
         }
         // All of them allowed again, iOS asking at the panel; the panel kept open until ours
         // are in the library. (Started again while the app put them there, it put them there
@@ -683,10 +689,38 @@ final class AttachPanelTests: RoomTest {
         XCTAssertTrue(anyPixel(in: last) { white.near($0) }, "\(name): the final 2 of 0:02 in sight")
     }
 
+    /// The button said the whole label to VoiceOver even when only “Sho…” was drawn.
+    /// The camera tile beside it stays square and scales with the sheet at either height.
+    private func photoPermission(_ name: String, in panel: XCUIElement, drawnUp: Bool) {
+        let button = app.buttons["photos-allow"]
+        guard button.waitForExistence(timeout: 10), button.isHittable else { return XCTFail("\(name): the permission button") }
+        XCTAssertEqual(button.label, "Show recent photos here")
+        let tile = button.frame
+        let camera = element("recent-camera").frame
+        note("\(name): photos-allow \(tile), camera \(camera)")
+        XCTAssertGreaterThan(camera.height, 0)
+        XCTAssertGreaterThanOrEqual(tile.height, camera.height - 1)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        XCTAssertGreaterThan(tile.height, camera.height + 1, "\(name): room to wrap beside the camera")
+        // On a short screen the foot may only be visible once the panel is drawn up.
+        guard panel.frame.insetBy(dx: -1, dy: -1).contains(tile) else {
+            XCTAssertFalse(drawnUp, "\(name): the whole permission tile in the drawn-up panel")
+            return
+        }
+        let dark = pixel(at: CGPoint(x: tile.minX + 6, y: tile.midY))?.dark == true
+        let ink = dark ? 0xE2 : 0x1B
+        guard let words = box(of: Colour(red: ink, green: ink, blue: ink), in: tile.insetBy(dx: 4, dy: 4)) else {
+            return XCTFail("\(name): missing permission label")
+        }
+        note("\(name): photos-allow words \(words)")
+        XCTAssertLessThan(words.minX - tile.minX, camera.width / 2, "\(name): the words use the tile's width")
+        XCTAssertGreaterThan(words.height, camera.height / 2, "\(name): more than one line of ink")
+    }
+
     /// Opens the panel (drawn up, `drawnUp`; a photo chosen first, `choosing`), brings its last
     /// button into sight by dragging over the buttons as a thumb does, and touches it: the
     /// panel goes. Pictures: reach-NAME, reach-NAME-last.
-    private func reachTheLast(_ name: String, drawnUp: Bool = false, choosing: Bool = false) {
+    private func reachTheLast(_ name: String, drawnUp: Bool = false, choosing: Bool = false, denied: Bool = false) {
         let panel = element("attach-panel")
         let last = element("attach-formatting")
         let add = element("attach-add")
@@ -708,6 +742,7 @@ final class AttachPanelTests: RoomTest {
         settle()
         if panel.exists { still(panel) }
         shot("reach-\(name)")
+        if denied { photoPermission(name, in: panel, drawnUp: drawnUp) }
         if drawnUp && !choosing && grid.exists { videoLength(in: grid, name) }
         let ids = ["attach-pictures", "attach-photo", "attach-video", "attach-file", "attach-poll", "attach-location", "attach-formatting"]
         let frames = ids.map { element($0).frame }

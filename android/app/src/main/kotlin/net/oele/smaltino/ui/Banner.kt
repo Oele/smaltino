@@ -99,7 +99,7 @@ fun bannerColours(tone: Tone): BannerColours {
 }
 
 /**
- * A banner: [text] (at most two lines, the whole of it said to a screen reader), under an
+ * A banner: [text] (at most two lines, but in the composer's place; the whole of it said to a screen reader), under an
  * optional [title]; a drawing at its start ([icon], or a small spinner while [busy], when
  * its actions wait: a ring that fills as it goes where [done] says how far it is, from 0 to
  * 1); "Not now" ([onDismiss], with [dismissLabel]) and up to two [actions], the way out
@@ -174,7 +174,9 @@ fun Banner(
                     title?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = ink) }
                     // (The words change in place: the old fade as the new come.)
                     Crossfade(text, animationSpec = tween(Motion.short), label = "banner words") { said ->
-                        Text(said, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = lines(2), overflow = TextOverflow.Ellipsis)
+                        // (In the box's place they say why nothing can be written: all of them.)
+                        val most = if (placement == Placement.Foot) Int.MAX_VALUE else lines(2)
+                        Text(said, style = MaterialTheme.typography.bodyMedium, color = ink, maxLines = most, overflow = TextOverflow.Ellipsis)
                     }
                     problem?.let { ErrorText(it, Modifier.padding(top = Space.xs)) }
                 }

@@ -766,14 +766,15 @@ impl<'a, P: RoomDataProvider> TimelineStateTransaction<'a, P> {
         event_id: &EventId,
         room_data_provider: &P,
     ) -> Option<Box<EmbeddedEvent>> {
-        let event = RoomDataProvider::load_event(room_data_provider, event_id)
+        // (smaltino: with its corrections.)
+        let (event, corrections) = RoomDataProvider::load_event_corrected(room_data_provider, event_id)
             .await
             .inspect_err(|err| {
                 warn!("Failed to load thread latest event: {err}");
             })
             .ok()?;
 
-        EmbeddedEvent::try_from_timeline_event(event, room_data_provider, &self.meta)
+        EmbeddedEvent::try_from_timeline_event(event, corrections, room_data_provider, &self.meta)
             .await
             .inspect_err(|err| {
                 warn!("Failed to extract thread latest event into a timeline item content: {err}");

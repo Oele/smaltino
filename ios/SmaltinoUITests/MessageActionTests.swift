@@ -5,6 +5,63 @@ import XCTest
 /// that was not sent; and links to rooms and messages, followed in the app. Each as the
 /// server has it afterwards. As Android's ChatTest and the web's chat.spec.ts have them.
 final class MessageActionTests: RoomTest {
+    /// The system sheet can be put away without choosing a destination. Copy
+    /// the very same link into the composer and check it without sending it.
+    func testSharingAPersonGivesOnlyTheirMatrixLink() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("sia\(run)", "sia-secret-1", signedIn: true)
+        let rex = try await lab.register("rex\(run)", "rex-secret-1", signedIn: true)
+        let room = "Clay links \(run)"
+        let roomId = try await rex.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        try await rex.send("first firing", to: roomId)
+        // A link in the room can name someone who never joined. The slash is
+        // part of this address and the literal %2F must survive one decoding.
+        let escaped = "kiln%2Bblue%2Fclay%252F\(run):\(rex.server)"
+        // Follow a shared URL as plain text, then copy it without the routing hint.
+        let words = "https://matrix.to/#/@\(escaped)?via=\(rex.server)"
+        try await rex.send(words, to: roomId)
+
+        signIn(lab, "sia\(run)", "sia-secret-1")
+        touch(app.buttons["room \(room)"], until: message(words), "the conversation")
+        touchSender(of: "first firing")
+        let person = element("person-id"), share = element("person-share"), copy = element("person-copy-link")
+        XCTAssertTrue(share.waitForExistence(timeout: 30))
+        XCTAssertEqual(person.label, rex.userId)
+        XCTAssertEqual(share.label, "Share")
+        XCTAssertEqual(copy.label, "Copy link")
+        XCTAssertTrue(share.isHittable && copy.isHittable)
+        shot("person-share")
+        share.tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the system sheet")
+        shot("person-share-sheet")
+        let close = app.buttons.matching(NSPredicate(
+            format: "label == 'Close' AND identifier != 'person-close'")).firstMatch
+        if close.exists && close.isHittable {
+            close.tap()
+        } else {
+            // This popover hangs from the top toolbar. Tap the empty area below
+            // it, away from the link preview and the suggested destinations.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+        }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30), "the profile share sheet closed")
+        XCTAssertEqual(person.label, rex.userId, "still on the same page")
+        func checkCopied(_ link: String) {
+            copy.tap()
+            XCTAssertTrue(element("person-link-copied").waitForExistence(timeout: 10))
+            element("person-close").tap()
+            XCTAssertTrue(person.waitForNonExistence(timeout: 15))
+            XCTAssertEqual(pasted(), link)
+        }
+        checkCopied("https://matrix.to/#/\(rex.userId)")
+
+        follow(message(words), "the address in the link") { person.exists }
+        XCTAssertEqual(person.label, "@kiln+blue/clay%2F\(run):\(rex.server)")
+        checkCopied("https://matrix.to/#/@\(escaped)")
+    }
+
     /// A message sent on to another conversation; then several chosen and sent on together,
     /// in the order they were said.
     func testAMessageIsSentOnAndSeveralTogether() async throws {
@@ -86,8 +143,8 @@ final class MessageActionTests: RoomTest {
     /// Where a message or a picture's caption is shown or named without its formatting, it is
     /// by the words the core gives for it: neither the Markdown it was typed in, nor what a
     /// spoiler hides. Over the box as it is answered, as the mark that chooses it, and as what
-    /// a picture by itself is called. Copying and correcting take the text it was sent with.
-    /// As on Android and the web.
+    /// a picture by itself is called. Copying and correcting take what makes the same message
+    /// again. As on Android and the web.
     func testNeitherMarkdownNorASpoilerStandsForAMessage() async throws {
         continueAfterFailure = true
         let lab = try Lab()
@@ -115,8 +172,8 @@ final class MessageActionTests: RoomTest {
         touch(app.buttons["room \(room)"], until: message("mine:"), "the conversation")
 
         // Over the box, as each is answered.
-        for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "New message"),
-                              ("shelf", "the top shelf"), ("look:", "New message (colour)")] {
+        for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "Message with a spoiler"),
+                              ("shelf", "the top shelf"), ("look:", "Message with a spoiler (colour)")] {
             press(message(some), until: element("action-reply"), "what can be done with \(some)")
             element("action-reply").tap()
             let card = element("drafting")
@@ -132,19 +189,21 @@ final class MessageActionTests: RoomTest {
         element("action-select").tap()
         XCTAssertTrue(element("choosing-bar").waitForExistence(timeout: 15), "the bar of what is chosen")
         let marks = app.buttons.matching(identifier: "choose").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
-        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "New message", "the top shelf", "New message (colour)", "New message"].map { "Choose: \($0)" })
+        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "Message with a spoiler", "the top shelf", "Message with a spoiler (colour)", "Message with a spoiler"].map { "Choose: \($0)" })
         app.buttons["choosing-cancel"].tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
 
-        // One's own is corrected and copied as it was typed.
+        // One's own is corrected and copied with the marks that say what is hidden, also where
+        // the app that sent it had it in the plain text as any other words.
+        let marked = "mine: ||**the lid** cracked||"
         press(message("mine:"), until: element("action-edit"), "correcting offered")
         element("action-edit").tap()
-        composerHolds(typed, "what is corrected, as it was typed")
+        composerHolds(marked, "what is corrected, with its marks")
         element("draft-cancel").tap()
         composerHolds("", "nothing to correct any more")
         press(message("mine:"), until: element("action-copy"), "copying offered")
         element("action-copy").tap()
-        XCTAssertEqual(pasted { $0.hasPrefix("mine") }, typed)
+        XCTAssertEqual(pasted { $0.hasPrefix("mine") }, marked)
 
         // A picture by itself, and the next one. (By the later of the two: with the keyboard still
         // there after pasting, the first is half under the room's name, where no tap reaches it.)
@@ -158,7 +217,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertEqual(whole.label, "the top shelf, full size")
         next.tap()
         try await eventually("the second") { !next.isEnabled }
-        XCTAssertEqual(whole.label, "New message (colour), full size")
+        XCTAssertEqual(whole.label, "Message with a spoiler (colour), full size")
         shot("plain-words-picture")
     }
 
@@ -395,13 +454,142 @@ final class MessageActionTests: RoomTest {
         try await eventually("hidden again") { hidden() }
         app.buttons["pinned-close"].tap()
         XCTAssertTrue(listed.waitForNonExistence(timeout: 15))
-        try await eventually("the room still has one pin") { bar.exists && bar.label == "1 pinned message" }
-        touch(bar, until: listed, "the list again")
+        // Nothing the bar could show: no bar, and the room's info still leads to the list.
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 15), "no bar for what cannot be shown")
+        touch(app.buttons["room-title"], until: element("pinned-row"), "the room's info")
+        touch(element("pinned-row"), until: listed, "the list again")
         try await eventually("only a placeholder after reopening") { hidden() }
         shot("pinned-ignored")
         app.buttons["pinned-unpin"].tap()
         XCTAssertTrue(showing("Nothing is pinned here any more.").waitForExistence(timeout: 30))
         try await eventually("the room keeps nothing pinned") { try await me.pinnedEvents(in: roomId).isEmpty }
+    }
+
+    /// A pinned message that is deleted, with nothing said after it, leaves the count and the open
+    /// list at once, and the bar with the last of them.
+    func testADeletedPinLeavesTheBarAndTheListAtOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("eve\(run)", "eve-secret-1", signedIn: true)
+        let name = "Shelf \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let old = try await me.send("the old firing schedule", to: roomId)
+        let rule = try await me.send("never open it hot", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [old, rule]], in: roomId)
+        try await me.send("the kiln is cooling", to: roomId)
+        signIn(lab, "eve\(run)", "eve-secret-1")
+        touch(app.buttons["room \(name)"], until: message("the kiln is cooling"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        try await eventually("two of them") { pinnedBarCounts(2) }
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(bar, until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("both listed") { listed.count == 2 }
+        try await me.delete(old, in: roomId)
+        try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("one of them") { pinnedBarCounts(1) }
+        try await me.delete(rule, in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+        XCTAssertTrue(message("the kiln is cooling").isHittable, "the conversation as it was")
+    }
+
+    /// Above what the conversation holds nothing shows that a pinned message changed: the bar
+    /// kept counting a deleted one, and the open list its old words, until something was said.
+    func testAPinFarBackThatIsCorrectedOrDeletedChangesAtOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("fay\(run)", "fay-secret-1", signedIn: true)
+        let name = "Kiln diary \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let rule = try await me.send("never open it hot", to: roomId)
+        let old = try await me.send("the old firing schedule", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [rule, old]], in: roomId)
+        for day in 1...60 { try await me.send("day \(day) of the diary", to: roomId) }
+        signIn(lab, "fay\(run)", "fay-secret-1")
+        touch(app.buttons["room \(name)"], until: message("day 60 of the diary"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        try await eventually("two of them") { pinnedBarCounts(2) }
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(bar, until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("both listed") { listed.count == 2 }
+        try await me.correct(old, to: "the new firing schedule", in: roomId)
+        try await eventually("the corrected words") { listed.firstMatch.label.contains("the new firing schedule") }
+        try await me.delete(old, in: roomId)
+        try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("one of them") { pinnedBarCounts(1) }
+        try await me.delete(rule, in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+    }
+
+    /// The bar shows the pinned messages one at a time, the one pinned last first: a touch goes
+    /// to the one it shows, and the one before it is next, also over a part of the room that
+    /// was opened at one far back; around again after the oldest. As Android's PinnedBarTest.
+    func testTheBarGoesThroughWhatIsPinned() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("lia\(run)", "lia-secret-1", signedIn: true)
+        let name = "Firing \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let rule = try await me.send("never open it hot", to: roomId)
+        for day in 1...120 { try await me.send("day \(day) of the diary", to: roomId) }
+        let monday = try await me.send("Monday at noon", to: roomId)
+        let friday = try await me.send("Friday at six", to: roomId)
+        try await me.send("see you on Tuesday", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [rule, monday, friday]], in: roomId)
+        signIn(lab, "lia\(run)", "lia-secret-1")
+        touch(app.buttons["room \(name)"], until: message("see you on Tuesday"), "the conversation")
+        let preview = app.buttons["pinned-preview"]
+        func shows(_ number: Int, _ words: String) async throws {
+            try await eventually("\(words) in the bar, \(number) of 3") {
+                preview.exists && preview.label.hasPrefix("Pinned message \(number) of 3") && preview.label.contains(words)
+            }
+        }
+        func visit(_ words: String) async throws {
+            preview.tap()
+            try await eventually("\(words) marked in the conversation, alone") {
+                let marked = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "identifier == 'message' AND label CONTAINS 'Linked message'"))
+                return marked.count == 1 && marked.firstMatch.label.contains(words) && marked.firstMatch.isHittable
+            }
+        }
+        try await shows(1, "Friday at six")
+        XCTAssertTrue(preview.label.contains("lia\(run)"), "and whose it is: \(preview.label)")
+        shot("pinned-bar-first")
+        try await visit("Friday at six")
+        try await shows(2, "Monday at noon")
+        // What is said in the room does not move it back.
+        try await me.send("both noted", to: roomId)
+        XCTAssertTrue(message("both noted").waitForExistence(timeout: 30), "the new message")
+        try await shows(2, "Monday at noon")
+        try await visit("Monday at noon")
+        try await shows(3, "never open it hot")
+        // Far back: a part of the room opens at it, whose bar goes on with the first again.
+        try await visit("never open it hot")
+        XCTAssertTrue(app.buttons["to-latest"].waitForExistence(timeout: 30), "an older part of the room")
+        try await shows(1, "Friday at six")
+        shot("pinned-bar-far-back")
+        app.buttons["to-latest"].tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation as it goes on")
+        try await shows(1, "Friday at six")
+
+        // All of them, from its end; the first unpinned while the bar stands at another.
+        try await visit("Friday at six")
+        try await shows(2, "Monday at noon")
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(app.buttons["pinned-open"], until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("all three listed") { listed.count == 3 }
+        app.buttons.matching(identifier: "pinned-unpin").firstMatch.tap()
+        try await eventually("two left") { listed.count == 2 }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("from the one pinned last again") {
+            preview.exists && preview.label.hasPrefix("Pinned message 1 of 2") && preview.label.contains("Monday at noon")
+        }
+        try await me.setState("m.room.pinned_events", ["pinned": [String]()], in: roomId)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 30), "the bar gone with the last of them")
     }
 
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however
@@ -433,13 +621,14 @@ final class MessageActionTests: RoomTest {
         // Listed for everyone: a bar over the conversation says how many, a touch lists them.
         let bar = app.buttons["pinned-open"]
         XCTAssertTrue(bar.waitForExistence(timeout: 60), "the bar of what is pinned")
-        XCTAssertEqual(bar.label, "1 pinned message")
+        XCTAssertTrue(pinnedBarCounts(1), "how many")
         shot("pinned-bar")
         bar.tap()
         let listed = app.buttons.matching(identifier: "pinned-message")
         XCTAssertTrue(listed.firstMatch.waitForExistence(timeout: 30), "the pinned message, listed")
         XCTAssertTrue(listed.firstMatch.label.contains("never open it hot"), listed.firstMatch.label)
         XCTAssertTrue(listed.firstMatch.label.contains("fay\(run)"), "with who wrote it: \(listed.firstMatch.label)")
+        XCTAssertNotNil(listed.firstMatch.label.range(of: "[0-9]{1,2}:[0-9]{2}", options: .regularExpression), "and when it was sent: \(listed.firstMatch.label)")
         XCTAssertFalse(app.buttons["pinned-unpin"].exists, "not Eve's to unpin here")
         shot("pinned")
         // Gone to: it is not at hand, so a part of the room is opened at it.
@@ -482,16 +671,23 @@ final class MessageActionTests: RoomTest {
         let place = message("then the green").frame
         press(message("then the green"), until: element("action-pin"), "pinning offered")
         XCTAssertEqual(element("action-pin").label, "Pin")
+        // Over the actions, which message they are for.
+        let about = element("actions-about")
+        XCTAssertTrue(about.label.contains("fay\(run)") && about.label.contains("then the green"), "which message it is about: \(about.label)")
         element("action-pin").tap()
         XCTAssertTrue(bar.waitForExistence(timeout: 30), "the bar, now that something is pinned")
+        try await eventually("its mark on the message") { message("then the green").label.contains("Pinned") }
         // The bar comes over the conversation without moving it.
         try await Task.sleep(for: .milliseconds(600))
-        standsStill(message("then the green"), at: place, "the conversation stands still as the bar comes")
+        // (As wide as it is with the pin beside its time.)
+        let marked = message("then the green").frame
+        standsStill(message("then the green"), at: CGRect(origin: place.origin, size: CGSize(width: marked.width, height: place.height)),
+                    "the conversation stands still as the bar comes")
         try await eventually("the room keeps it pinned") { try await fay.pinnedEvents(in: shelfId) == [green] }
         // Fay pins another: the bar counts both, and the list has the one pinned last first.
         try await fay.setState("m.room.pinned_events", ["pinned": [green, blue]], in: shelfId)
         try await fay.send("two are pinned now", to: shelfId)
-        try await eventually("both counted") { bar.exists && bar.label == "2 pinned messages" }
+        try await eventually("both counted") { pinnedBarCounts(2) }
         XCTAssertFalse(message("glaze the blue ones first").isHittable, "the first message is out of sight")
         bar.tap()
         try await eventually("both listed") { listed.count == 2 }
@@ -511,7 +707,7 @@ final class MessageActionTests: RoomTest {
         press(message("glaze the blue ones first"), until: element("action-pin"), "unpinning offered")
         XCTAssertEqual(element("action-pin").label, "Unpin")
         element("action-pin").tap()
-        try await eventually("one left") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one left") { pinnedBarCounts(1) }
         try await eventually("the room keeps one pinned") { try await fay.pinnedEvents(in: shelfId) == [green] }
         // And the last one from the list: then nothing is, and the bar goes.
         bar.tap()
@@ -922,7 +1118,7 @@ final class MessageActionTests: RoomTest {
         }
         XCTAssertTrue(shot("pin-refresh-ready"))
         close.tap()
-        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one pin in the conversation") { pinnedBarCounts(1) }
         let done = try await write()
         XCTAssertEqual(done, change, "no other pin change")
     }
@@ -1032,7 +1228,7 @@ final class MessageActionTests: RoomTest {
         try await eventually("Pin available in the same menu") { menu.exists && menu.isEnabled && menu.isHittable }
         XCTAssertEqual(menu.label, "Pin")
         putAway(menu)
-        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        try await eventually("one pin in the conversation") { pinnedBarCounts(1) }
         touch(bar, until: buttons.firstMatch, "the remaining pin")
         try await eventually("only blue left, ready to change") {
             rows.count == 1 && rows.firstMatch.label.contains("the blue pots")
@@ -1751,7 +1947,7 @@ final class MessageActionTests: RoomTest {
             back()
             _ = row.waitForExistence(timeout: 5)
         }
-        openSettings()
+        openSettings("appearance")
         let appearance = app.segmentedControls["appearance"]
         reach(appearance, "the choice of light or dark")
         appearance.buttons["Dark"].tap()

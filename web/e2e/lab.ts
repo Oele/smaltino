@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
+import type { SettingsPage } from "../src/settingsPlace";
 // Direct Matrix API calls against the lab homeserver, for arranging test situations that
 // the app itself cannot create yet.
 
@@ -209,6 +210,11 @@ export async function joinRoom(token: string, roomId: string): Promise<void> {
   await call("POST", `/join/${encodeURIComponent(roomId)}`, {}, token);
 }
 
+/** Leaves a room, or declines an invitation to it, over the API. */
+export async function leaveRoom(token: string, roomId: string): Promise<void> {
+  await call("POST", `/rooms/${encodeURIComponent(roomId)}/leave`, {}, token);
+}
+
 /** Invites `user` to a room, over the API, as whoever `token` belongs to. */
 export async function inviteToRoom(token: string, roomId: string, user: User): Promise<void> {
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/invite`, { user_id: user.userId }, token);
@@ -283,9 +289,14 @@ export function knownIssue(issue: string): boolean {
 }
 
 /** Puts an event into a room as it is, the way another client would: not encrypted. */
-export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>): Promise<string> {
-  const path = `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/raw-${runId()}`;
+export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>, type = "m.room.message"): Promise<string> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/send/${type}/raw-${runId()}`;
   return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
+}
+
+/** Deletes a message, as another of the user's devices would. */
+export async function redact(token: string, roomId: string, eventId: string): Promise<void> {
+  await call("PUT", `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}/${runId()}`, {}, token);
 }
 
 /** Puts state of any type in a room, as another client could. */
@@ -315,30 +326,61 @@ export async function startNew(page: Page, what: "Chat with someone" | "New room
   await page.getByRole("menuitem", { name: what }).click();
 }
 
+/** What the settings' pages are called, in English, by the names of their own they have in the app. */
+export const SUBJECTS: Record<SettingsPage, string> = {
+  account: "Account",
+  devices: "Devices",
+  security: "Security",
+  notifications: "Notifications",
+  privacy: "Privacy",
+  conversations: "Conversations",
+  appearance: "Appearance",
+  language: "Language",
+  about: "About and help",
+};
+
+/** The settings, whatever is open in them: the list of subjects, a page, or both beside each other. */
+export function settingsDialog(page: Page): Locator {
+  return page.locator("dialog.settings");
+}
+
+/** The page of the settings that is open, or that of `subject`. */
+export function settingsPage(page: Page, subject?: SettingsPage): Locator {
+  return settingsDialog(page).locator(subject ? `.settings-page[data-page="${subject}"]` : ".settings-page");
+}
+
 /**
- * Signs out at the foot of the account's profile, where Android has it too. Where signing
- * out would cost encrypted messages that is asked first, and answered with signing out all
- * the same.
+ * Opens the settings, at the page of `subject`, and resolves to that page; without one at the
+ * list, and resolves to the whole. From wherever one is, the settings open or not, on a wide
+ * window and on a narrow one, and in any language.
+ */
+export async function openSettings(page: Page, subject?: SettingsPage): Promise<Locator> {
+  const settings = settingsDialog(page);
+  // (Again where they were just opening by themselves, over the button: as after a new start, with
+  // their place in the page's address.)
+  await expect(async () => {
+    if (!(await settings.isVisible())) await page.locator("button.me").click({ timeout: 2000 });
+    await expect(settings).toBeVisible({ timeout: 2000 });
+  }).toPass();
+  const list = settings.locator(".settings-list");
+  await expect(list.or(settings.locator(".settings-page")).first()).toBeVisible();
+  // (On a narrow window the page that is open stands over the list.)
+  if (!(await list.isVisible())) await settings.locator("header .dialog-back").click();
+  if (!subject) return settings;
+  await list.getByTestId(`settings-${subject}`).click();
+  const opened = settingsPage(page, subject);
+  await expect(opened).toBeVisible();
+  return opened;
+}
+
+/**
+ * Signs out at the foot of the settings' list, where Android and iOS have it too. It is always
+ * asked first, and answered with signing out, also where that costs encrypted messages.
  */
 export async function signOut(page: Page): Promise<void> {
-  await page.getByTitle("Account", { exact: true }).click();
-  await page.getByRole("tab", { name: "Profile" }).click();
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
-  const answer = page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ });
-  const account = page.getByRole("dialog", { name: "Account" });
-  // The question comes, or the page goes on without it (and is loaded again, signed out).
-  await expect
-    .poll(
-      async () => {
-        if (await answer.isVisible().catch(() => false)) {
-          await answer.click();
-          return true;
-        }
-        return (await account.count().catch(() => 1)) === 0;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(true);
+  const settings = await openSettings(page);
+  await settings.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: /^Sign out( anyway)?$/ }).click();
 }
 
 /**
@@ -354,6 +396,11 @@ export async function roomInfo(page: Page, part?: "People" | "Files" | "Polls" |
   const called = part === "Settings" ? "Security & privacy" : part === "Roles" ? "Roles & permissions" : part;
   await info.getByRole("button", { name: new RegExp(`^${called}`) }).click();
   return page.getByRole("complementary", { name: called });
+}
+
+/** The files listed in `list`, one of the lists of the room's files: its items but for the months' names. */
+export function filesIn(list: Locator): Locator {
+  return list.getByRole("listitem").filter({ hasNot: list.page().getByRole("heading") });
 }
 
 /**

@@ -7,7 +7,8 @@
 //! each client: the browser's is JavaScript, Android's is native.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -25,11 +26,14 @@ use vermiculatum::{MatrixClient as _, Member, Slot, call::Event, upkeep::Status}
 use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
-    App, Callback, Error, Result, Subscription,
+    App, Callback, Error, Person, Result, Subscription,
     call_away::{CallAway, Waiting},
-    gestures::{self, Gestures, Heard, Wanted},
+    call_unheard::{self, Unheard},
+    gestures::{self, Gestures, Wanted},
+    late_keys::{InCall, OfACall},
+    read_late,
     ring_again::RingAgain,
-    rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
+    rings::{AUDIO, Rung, VIDEO, heard_of, in_two},
     rooms::{call_members_as_read, in_call, membership_since},
     status::is_one_emoji,
 };
@@ -200,6 +204,11 @@ pub enum CallUpdate {
         /// looks twice that the other is gone: `Company`); an iPhone showed "Calling …" then
         /// (4 December 2026).
         left: Option<CallLeaver>,
+        /// Whoever of them hears and sees nothing of this device, longest in it first: they came
+        /// into the call with another identity than the one the user had verified, and get no
+        /// key until the user has verified them again or withdrawn the verification, and then at
+        /// once (`call_unheard.rs`). To be said so, with those two ways to settle it.
+        unheard: Vec<Person>,
     },
     Key {
         key: CallKey,
@@ -256,19 +265,27 @@ enum Asked {
 #[derive(Debug)]
 pub struct CallHandle {
     asked: mpsc::UnboundedSender<Asked>,
+    /// Why the call ended, once it has for a reason worth telling.
+    why: Arc<OnceLock<String>>,
     _running: Subscription,
 }
 
 impl CallHandle {
+    /// What is asked of a call that is over fails with why it ended, where that is known: an
+    /// app may be told of this failure before it gets to the end that its listener was told
+    /// ([`CallUpdate::Ended`]), and shows whichever comes first.
+    fn over(&self) -> Error {
+        let why = self.why.get().cloned();
+        Error::Call(why.unwrap_or_else(|| crate::words::t("the call is over")))
+    }
+
     /// How to get into the SFU that our own media goes to.
     pub async fn own_sfu(&self) -> Result<CallSfu> {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::OwnSfu(answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// How to get into the SFU that a member's media comes from: `None` when it is on
@@ -280,10 +297,8 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::SfuOf(member_id.to_owned(), answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// Tells whom the SFU has besides this device: all of them, by the identities they go by
@@ -315,10 +330,8 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::Gesture(wanted, answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// Leaves the call. What follows is told to the listener: leaving, left, ended.
@@ -362,13 +375,11 @@ impl App {
             config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
         }
         config.notify = notify;
-        // What it says of itself: what the ring it answers said. A call that rings is one to
-        // talk, unless it is begun as a video call ([`App::join_person_call`]).
-        if let Some(video) = answering
-            .as_ref()
-            .and_then(|rung| rung.video)
-            .or((notify == Some(Kind::Ring)).then_some(false))
-        {
+        // What it says of itself: what the ring it answers said. One that said nothing, and a
+        // call that rings, is one to talk, unless it is begun as a video call
+        // ([`App::join_person_call`]).
+        if answering.is_some() || notify == Some(Kind::Ring) {
+            let video = answering.as_ref().and_then(|rung| rung.video) == Some(true);
             config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
         }
         tracing::info!(
@@ -382,7 +393,10 @@ impl App {
 
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
-    /// the keys and the SFU it is told of.
+    /// the keys and the SFU it is told of. Refused where somebody's changed identity holds back
+    /// what is sent ([`Error::CallNotBegun`], `held.rs`); a call that is going on when that
+    /// happens goes on, without its media key for the devices of the new identity, which is told
+    /// ([`CallUpdate::Members`], `unheard`).
     pub async fn join_call(
         &self,
         room_id: &str,
@@ -423,6 +437,10 @@ impl App {
         let room = self.room(room_id)?;
         // Parental control: only in a room it allows, while it holds.
         self.parental.check_room(&room)?;
+        // Nor where somebody's changed identity holds back what is sent (`held.rs`).
+        crate::held::refuse_where_held(&room)
+            .await
+            .map_err(crate::held::not_begun)?;
         let own = (
             self.client.user_id().map(ToString::to_string),
             self.client.device_id().map(ToString::to_string),
@@ -440,11 +458,23 @@ impl App {
         // web/e2e/chat.spec.ts.) Asked here, so that one on plain HTTP elsewhere, where the app
         // takes HTTPS only, is refused before anything is asked of it, or our membership names
         // it (`transport.rs`).
-        let offered = vermiculatum_matrix_sdk::SdkClient::new(room.client())
-            .ok_or(Error::NotSignedIn)?
-            .rtc_transports()
-            .await
-            .map_err(crate::transport::call_error)?;
+        //
+        // Meanwhile the homeserver is asked for the identities of those the user has verified: a
+        // call taken from the lock screen can be the first this device does after a long time.
+        let sfus =
+            vermiculatum_matrix_sdk::SdkClient::new(room.client()).ok_or(Error::NotSignedIn)?;
+        let (offered, ()) = futures_util::try_join!(
+            async {
+                sfus.rtc_transports()
+                    .await
+                    .map_err(crate::transport::call_error)
+            },
+            async {
+                crate::held::ask_and_refuse_where_held(&room)
+                    .await
+                    .map_err(crate::held::not_begun)
+            },
+        )?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
         if let Some((person, video)) = person {
@@ -475,26 +505,46 @@ impl App {
         let hearing = room
             .client()
             .event_handler_drop_guard(room.add_event_handler({
-                let hear = hear.clone();
+                let (hear, room, clock) = (hear.clone(), room.clone(), self.clock().clone());
                 move |raw: Raw<AnySyncTimelineEvent>| {
-                    if let Some(heard) = raw
-                        .deserialize_as_unchecked()
-                        .ok()
-                        .and_then(|event| Heard::read(&event))
-                    {
+                    if let Some(heard) = gestures::heard(&raw, &room, clock.by(&raw)) {
                         let _ = hear.send(heard);
                     }
                     async {}
                 }
             }));
+        // (An emoji is encrypted as a message is, and can be the first its sender writes in the
+        // room: it is read when the key to it has come.)
+        let hearing_late = Subscription::spawn(read_late::each(room.client(), {
+            let (hear, room_id) = (hear.clone(), room.room_id().to_owned());
+            let clock = self.clock().clone();
+            move |raw, room| {
+                if room.room_id() == room_id
+                    && let Some(heard) = gestures::heard(raw, room, clock.by_late(raw))
+                {
+                    let _ = hear.send(heard);
+                }
+            }
+        }));
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
-        let in_full = self.full_rooms.call(room.room_id()).await;
-        let joined_at = now_ms();
+        let in_full = self.full_rooms.hold(room.room_id()).await;
+        // (By the homeserver's clock, as the ring it is compared with.)
+        let clock = self.clock().clone();
+        let joined_at = clock.now();
+        // The keys to the others' media, where there are to be any.
+        let mut keys = config
+            .keys
+            .is_some()
+            .then(|| OfACall::new(&self.nudging.nudges));
+        // And whom the key to ours is kept from.
+        let mut unheard = config.keys.is_some().then(|| Unheard::of(&room));
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
         let (asked, mut asking) = mpsc::unbounded_channel();
+        let why = Arc::new(OnceLock::new());
+        let ended_for = why.clone();
         // Whether the homeserver is out of reach, as syncing tells it (see `Company::reach`).
         let mut syncing = self.sync.state();
         if let Some(company) = company.as_mut() {
@@ -503,7 +553,7 @@ impl App {
         let running = Subscription::spawn(async move {
             // For as long as the call goes on here.
             let _in_full = in_full;
-            let _hearing = hearing;
+            let _hearing = (hearing, hearing_late);
             let mut seen = Seen::default();
             // The list of who is in it as the apps are to be told, while it settles.
             let mut held: Option<Held> = None;
@@ -583,12 +633,21 @@ impl App {
                         }
                     }
                     () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
+                    without = async {
+                        match unheard.as_mut() {
+                            Some(unheard) => unheard.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        seen.without = without;
+                        seen.tell(&room, &own, &mut held).await;
+                    }
                     Some(heard) = to_hear.recv() => {
-                        gestures.hear(heard, Instant::now(), now_ms());
+                        gestures.hear(heard, Instant::now(), clock.here());
                     }
                     Some((answer, heard, said)) = saying.next(), if !saying.is_empty() => {
                         for heard in heard {
-                            gestures.hear(heard, Instant::now(), now_ms());
+                            gestures.hear(heard, Instant::now(), clock.here());
                         }
                         if let Err(e) = &said {
                             tracing::warn!("could not say it in the call: {e}");
@@ -638,6 +697,12 @@ impl App {
                     event = call.events().next() => match event {
                         Some(Event::Members(now)) => {
                             seen.change(now, &room, &own, company.as_mut(), &mut held).await;
+                            if let (Some(keys), Some(unheard)) = (keys.as_mut(), &unheard) {
+                                let others = seen.members.iter().filter(|m| !mine(m));
+                                let others: BTreeSet<InCall> = others.map(|m| (m.user_id.clone(), m.device_id.clone())).collect();
+                                unheard.members(others.clone());
+                                keys.members(others);
+                            }
                             gestures.members(&seen.members, Instant::now());
                             let me = seen.members.iter().find(mine);
                             if let (Some(ringing), Some(me)) = (ringing.as_mut(), me) {
@@ -655,7 +720,12 @@ impl App {
                                 wanting.push_back((Wanted::Renew, None));
                             }
                         }
-                        Some(event) => report(event, &mut held, &on_update),
+                        Some(event) => {
+                            if let (Some(keys), Event::Key(key)) = (&keys, &event) {
+                                keys.came((key.user_id.clone(), key.device_id.clone()));
+                            }
+                            report(event, &mut held, &on_update);
+                        }
                         // The stream ends when the call does.
                         None => break call.ended().await.err().map(|e| problem_of(&e)),
                     },
@@ -689,24 +759,30 @@ impl App {
                 }
             });
             pass_on(&mut held, &on_update);
+            // (Before `asking` goes, as whatever is asked from then on fails with it.)
+            if let Some(problem) = &problem {
+                let _ = ended_for.set(problem.clone());
+            }
             on_update(CallUpdate::Ended { problem });
         });
         Ok(CallHandle {
             asked,
+            why,
             _running: running,
         })
     }
 }
 
 /// A call that ended before it was joined, with `ended`: told so as a call that ends by
-/// itself is, from a task of its own, and what is asked of it after that answered as of a
-/// call that is over. Never before the end is told: an app that asks for its SFU as soon as
-/// it has the handle (all three do) hears first why the call ended, and says that.
+/// itself is, from a task of its own. An app that asks for its SFU as soon as it has the
+/// handle (all three do) may get that answer before it gets to what its listener was told:
+/// it fails with why the call ended too ([`CallHandle::over`]).
 fn ended_at_once(
     ended: &vermiculatum_matrix_sdk::CallError,
     on_update: Callback<CallUpdate>,
 ) -> CallHandle {
     let problem = problem_of(ended);
+    let why = Arc::new(OnceLock::from(problem.clone()));
     let (asked, asking) = mpsc::unbounded_channel::<Asked>();
     let running = Subscription::spawn(async move {
         on_update(CallUpdate::Ended {
@@ -716,6 +792,7 @@ fn ended_at_once(
     });
     CallHandle {
         asked,
+        why,
         _running: running,
     }
 }
@@ -1038,9 +1115,13 @@ async fn beginning(
         had: going,
         gone_for: 0,
         next_look: Instant::now() + LOOK_FOR_COMPANY_EVERY,
-        presumed: answering
-            .filter(|_| !going)
-            .and_then(|rung| Some((rung.caller.clone()?, rung.sent.unwrap_or_else(now_ms)))),
+        presumed: answering.filter(|_| !going).and_then(|rung| {
+            let clock = crate::clock::of(&room.client());
+            Some((
+                rung.caller.clone()?,
+                rung.sent.unwrap_or_else(|| clock.now()),
+            ))
+        }),
         cut_off: false,
         patient_until: None,
     });
@@ -1050,23 +1131,29 @@ async fn beginning(
 /// The ring `rung` with who rang and when, as the ring's event says where they are not
 /// known here yet (one answered from its notification before this device heard it).
 async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
+    let clock = crate::clock::of(&room.client());
     let fetched =
         matrix_sdk::timeout::timeout(room.event(&rung.event_id, None), Duration::from_secs(3))
             .await;
     if let Ok(Ok(event)) = fetched
-        && let Some(heard) = heard_of(event.raw(), room.own_user_id(), in_two(room))
+        && let Some(heard) = heard_of(
+            event.raw(),
+            room.own_user_id(),
+            in_two(room),
+            clock.by(event.raw()),
+        )
         && heard.event_id == rung.event_id
         && rung
             .caller
             .as_ref()
             .is_none_or(|caller| caller == &heard.caller)
     {
-        if now_ms() < heard.until {
+        if clock.here() < heard.until {
             rung.membership = heard.membership;
         }
         rung.caller.get_or_insert(heard.caller);
         rung.sent.get_or_insert(heard.sent);
-        rung.video.get_or_insert(heard.video);
+        rung.video = rung.video.or(heard.video);
     }
     rung
 }
@@ -1081,11 +1168,12 @@ async fn someone_else_in_call(room: &matrix_sdk::Room) -> bool {
 }
 
 /// A list of who is in the call that waits for [`MEMBERS_SETTLE`] before it goes to the
-/// apps, with who left it last, and when it goes.
+/// apps, with who left it last and who hears nothing, and when it goes.
 struct Held {
     members: Vec<CallMember>,
     away: Vec<CallAway>,
     left: Option<CallLeaver>,
+    unheard: Vec<Person>,
     until: Instant,
 }
 
@@ -1096,6 +1184,7 @@ fn pass_on(held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
             members: held.members,
             away: held.away,
             left: held.left,
+            unheard: held.unheard,
         });
     }
 }
@@ -1110,6 +1199,8 @@ struct Seen {
     /// the SFU has them still.
     waiting: Waiting,
     left: Option<CallLeaver>,
+    /// The devices our media key is kept from.
+    without: BTreeSet<InCall>,
 }
 
 impl Seen {
@@ -1195,7 +1286,20 @@ impl Seen {
         {
             company.lost();
         }
-        hold(&now, self.waiting.said(), own, self.left.clone(), held);
+        self.tell(room, own, held).await;
+    }
+
+    /// The list, as it is now, waits to go to the apps ([`hold`]).
+    async fn tell(
+        &self,
+        room: &matrix_sdk::Room,
+        own: &(Option<String>, Option<String>),
+        held: &mut Option<Held>,
+    ) {
+        let now = self.present();
+        let unheard = call_unheard::people(room, &now, &self.without).await;
+        let left = self.left.clone();
+        hold(&now, self.waiting.said(), own, left, unheard, held);
     }
 }
 
@@ -1215,6 +1319,7 @@ fn hold(
     away: Vec<CallAway>,
     own: &(Option<String>, Option<String>),
     left: Option<CallLeaver>,
+    unheard: Vec<Person>,
     held: &mut Option<Held>,
 ) {
     let told = now
@@ -1241,6 +1346,7 @@ fn hold(
         members: told,
         away,
         left,
+        unheard,
         until,
     });
 }

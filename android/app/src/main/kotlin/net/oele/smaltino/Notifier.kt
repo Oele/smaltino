@@ -23,7 +23,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.os.SystemClock
 import net.oele.smaltino.core.Announcement
@@ -33,6 +32,7 @@ import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.ui.localpart
 import net.oele.smaltino.ui.oneLine
+import net.oele.smaltino.ui.unexplained
 import net.oele.smaltino.ui.wording
 
 /**
@@ -92,7 +92,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
      * What was announced lately, shown or not: the event of a message, the room of an
      * invitation. For whoever keeps the app awake until something has arrived (Push.kt).
      */
-    val announced = MutableSharedFlow<String>(replay = 32, extraBufferCapacity = 32)
+    val announced = Announced(SystemClock::elapsedRealtime)
 
     init {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -187,7 +187,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             object : AnnouncementListener {
                 override fun onAnnouncement(announcement: Announcement) = onMain {
                     announce(announcement, client.userId())
-                    announced.tryEmit(announcement.eventId ?: announcement.roomId)
+                    announced.add(announcement.eventId ?: announcement.roomId)
                 }
             },
         )
@@ -198,7 +198,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                 override fun onMissed(ring: Ring) = onMain {
                     missed(ring, client.userId())
                     // (A ring missed before it rang: what a push woke the app for, said.)
-                    announced.tryEmit(ring.eventId)
+                    announced.add(ring.eventId)
                 }
             },
         )
@@ -217,7 +217,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                         // An invitation waits too: for its answer, which may be given on another device.
                         val waiting = room.membership == Membership.INVITED ||
                             room.unreadMessages > 0u || room.unreadNotifications > 0u || room.unreadMentions > 0u
-                        if (waiting) had.add(room.id) else if (had.remove(room.id)) seen(room.id, account)
+                        if (waiting) had.add(room.id) else if (had.remove(room.id)) read(room.id, account)
                     }
                     // Declined, withdrawn or left elsewhere: no longer in the list at all.
                     if (!list.hasMore) {
@@ -262,6 +262,17 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         if (shownOf(roomId, account) != null) take(roomId.hashCode())
         take(missedId(account, roomId))
         take(replyErrorId(account, roomId))
+        recount()
+    }
+
+    /**
+     * What is in the room of this account has been read, here or on another device. Read in the
+     * conversation on screen here, as it came, the calls missed there stand: they are only then
+     * being said, and go when the room is opened again or a call there answered.
+     */
+    private fun read(roomId: String, account: String) {
+        if (inFront == 0 || onScreen != account to roomId) return seen(roomId, account)
+        if (shownOf(roomId, account) != null) take(roomId.hashCode())
         recount()
     }
 
@@ -665,12 +676,14 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             NotSent.NO_CONNECTION -> t("Your answer was not sent: no connection to the server.")
             NotSent.ROOM_GONE -> t("Your answer was not sent: the conversation is gone or was replaced.")
             NotSent.SUSPENDED -> t("Your answer was not sent: your account is suspended.")
-            NotSent.UNREADABLE, NotSent.OTHER -> t("Your answer was not sent.")
+            NotSent.IDENTITY_CHANGED ->
+                t("Your answer was not sent: someone's identity has changed since you verified them. Open the conversation to settle that.")
+            NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> t("Your answer was not sent.")
         }
         // After it, what the server said; where it said nothing, what the core or the app did,
         // for a failure the words above do not name.
         val after = told.serverSaid?.let { t("The server said: {words}", "words" to it) }
-            ?: problem.takeIf { told.why == NotSent.OTHER || told.why == NotSent.UNREADABLE }
+            ?: problem.takeIf { unexplained(told.why) }
         val said = listOfNotNull(why, after).joinToString("\n")
         val shows = shows()
         if (shows != NotificationShows.NOTHING) {

@@ -106,6 +106,9 @@ import net.oele.smaltino.ui.rememberTrust
 import net.oele.smaltino.ui.ListBeside
 import net.oele.smaltino.ui.FoldedListNotices
 import net.oele.smaltino.ui.ListNotices
+import net.oele.smaltino.ui.VERIFYING_PAGE
+import net.oele.smaltino.ui.VerificationNotice
+import net.oele.smaltino.ui.listFoldedAway
 import net.oele.smaltino.ui.NothingOpen
 import net.oele.smaltino.ui.besideChange
 import net.oele.smaltino.ui.wideWindow
@@ -401,13 +404,13 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     val catchingUp by signedIn.catchingUp.collectAsStateWithLifecycle()
     // The conversation that is open. A new start of the app begins where the last one was.
     var open by rememberSaveable(client) { mutableStateOf(signedIn.openRoom) }
-    // The account's own screen, over whatever else is open.
+    // The settings, over whatever else is open.
     var account by rememberSaveable(client) { mutableStateOf(false) }
-    // Where it opens: at the setting of when pictures show, from the offer of that choice by a
-    // picture that waits (MediaOffer.kt), or at the devices, where the account's new identity is
-    // not the user's (Replaced.kt); else where it would.
+    // Where it opens: at a page of the settings (ui/SettingsList.kt), from what asks for something
+    // to be done there, or at when pictures show, from the offer of that choice by a picture that
+    // waits (MediaOffer.kt); else at the list of them.
     var accountAt by rememberSaveable(client) { mutableStateOf<String?>(null) }
-    // Parental control, as it stands: while it holds, the account's screen asks for its code,
+    // Parental control, as it stands: while it holds, the settings ask for its code,
     // and the ways to what it refuses are left out. Left, that screen locks it again.
     var parental by remember(client) { mutableStateOf(client.parental()) }
     var askingCode by remember(client) { mutableStateOf(false) }
@@ -575,7 +578,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     val wide = wideWindow()
     // The conversation on screen: while the app is in front, what comes there is seen as it
     // comes, and not announced; what comes for any other room is (Notifier.kt). (On a wide
-    // window, the one beside the list, unless the account's screen or a new conversation's
+    // window, the one beside the list, unless the settings or a new conversation's
     // lies over it. Not while the app is in the small window of a call, where it stays
     // underneath, out of sight.)
     val onScreen = showing.room?.id?.takeIf { showing.kind == Kind.ROOM && !small }
@@ -611,7 +614,8 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                         found = room to it
                         seeks++
                     }
-                    if (room != open) go(room)
+                    // (Out of the room's or the space's info, where the link was in what it is about.)
+                    if (room != open) go(room) else { spaceInfo = null; details = false }
                 }
                 address != null -> joining = Joining(address, target.eventId)
                 person != null -> linkedPerson = person
@@ -638,9 +642,6 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         spaceInfo = null
         details = false
         followLink(link, fromOutside = true)
-    }
-    linkedPerson?.let { person ->
-        LinkedPerson(client, person, onDismiss = { linkedPerson = null }, onOpenRoom = ::go)
     }
     if (nowhere) {
         AlertDialog(
@@ -690,6 +691,10 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         LocalMediaAsked provides MediaAsked.of(client),
         LocalPictureSetting provides openPictureSetting,
     ) {
+    // (In here: parental control holds for them too.)
+    linkedPerson?.let { person ->
+        LinkedPerson(client, person, onDismiss = { linkedPerson = null }, onOpenRoom = ::go)
+    }
     // The list of conversations: by itself, or beside what is open on a wide window, where the
     // room open beside it is lit.
     val roomsScreen: @Composable () -> Unit = {
@@ -743,6 +748,8 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                     parental = it
                     signedIn.shortcuts.refresh()
                 },
+                // (Counted where the whole list is there: of a part of it, how many is not known.)
+                muted = list?.takeIf { !it.hasMore }?.rooms?.count { it.isMuted && it.membership == Membership.JOINED },
                 at = accountAt,
             )
             Kind.STARTING -> NewChatScreen(
@@ -772,7 +779,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                     found = null
                     go(it)
                 },
-                onVerifying = { openAccount() },
+                onVerifying = { openAccount(VERIFYING_PAGE) },
                 onChanged = { made += 1 },
                 onLeft = { left, departure ->
                     if (open in departure.left) open = null
@@ -794,7 +801,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 onOpenRoom = ::go,
                 onVerifying = {
                     details = false
-                    openAccount()
+                    openAccount(VERIFYING_PAGE)
                 },
                 onJump = { eventId ->
                     found = showing.room!!.id to eventId
@@ -884,9 +891,15 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                         searching = true
                     },
                     onOpenRoom = ::go,
-                    onVerifying = { openAccount() },
+                    onVerifying = { openAccount(VERIFYING_PAGE) },
                     backToRooms = !wide || searching,
-                    listNotices = { ListNotices(trust) { openAccount(it) } },
+                    listNotices = {
+                        if (listFoldedAway()) {
+                            ListNotices(trust) { openAccount(it) }
+                        } else if (!wide) {
+                            VerificationNotice(trust) { openAccount(it) }
+                        }
+                    },
                 )
             }
             Kind.OPENING -> {
@@ -897,7 +910,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             Kind.LIST -> if (wide) NothingOpen(foldedNotices) else roomsScreen()
         }
     }
-    // On a wide window the account's screen, the one that starts something and a space's lie over
+    // On a wide window the settings, the screen that starts something and a space's lie over
     // both panes, the whole window, as their dialogs do on the web.
     val over = showing.takeIf { wide && (it.kind == Kind.ACCOUNT || it.kind == Kind.STARTING || it.kind == Kind.SPACE) }
     ListBeside(wide, list = roomsScreen, covered = over != null) {
@@ -950,7 +963,17 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             go(inCall.roomId)
         }
         BackHandler(onBack = back)
-        CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, known = list != null, onBack = back)
+        CallScreen(
+            client,
+            inCall,
+            list?.rooms?.find { it.id == inCall.roomId },
+            known = list != null,
+            onVerifying = {
+                back()
+                openAccount(VERIFYING_PAGE)
+            },
+            onBack = back,
+        )
     }
     ToastOverAll(spaceTold)
     JoinFailedToast()

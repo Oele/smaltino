@@ -58,8 +58,14 @@ func unsentWords(_ why: NotSent) -> String {
     case .tooMany: t("Too many at once. Try again in a moment.")
     case .noConnection: t("No connection to the server.")
     case .suspended: t("Your account is suspended: you can read, but not send.")
-    case .unreadable, .other: t("Something went wrong while sending.")
+    case .identityChanged: t("Someone's identity has changed since you verified them.")
+    case .unreadable, .notFetched, .tooLargeHere, .other: t("Something went wrong while sending.")
     }
+}
+
+/// Whether `unsentWords` say no more of a failure than that there was one.
+func unexplained(_ why: NotSent) -> Bool {
+    [.other, .unreadable, .notFetched, .tooLargeHere].contains(why)
 }
 
 /// What a message not sent says after `unsentWords`, quieter: what the server said where it
@@ -68,6 +74,6 @@ func unsentWords(_ why: NotSent) -> String {
 /// M_FORBIDDEN] …").
 func unsentDetail(why: NotSent, serverSaid: String?, message: String) -> String? {
     if let serverSaid { return t("The server said: {words}", ["words": serverSaid]) }
-    guard [.other, .unreadable].contains(why), !message.trimmed.isEmpty else { return nil }
+    guard unexplained(why), !message.trimmed.isEmpty else { return nil }
     return message
 }

@@ -105,7 +105,7 @@ final class NotificationFacesTests: AppTest {
 
         // Where the account says invitations show no pictures, the notification of one has
         // none either: the extension hears it from the app.
-        openSettings()
+        openSettings("conversations")
         flip("invite-pictures")
         XCTAssertFalse(isOn(toggle("invite-pictures")), "pictures in invitations, off")
         closeAccount()

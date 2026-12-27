@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
@@ -65,6 +66,11 @@ class RoomsTest : AppTest() {
 
     @After
     fun standInGone() = Intents.release()
+
+    /** What says something of this form, as it is read out. */
+    private fun says(form: Regex) = SemanticsMatcher("says $form") { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { form.containsMatchIn(it.text) }
+    }
 
     /** The last choice of the "+" offers only the public link, even inside a filtered space. */
     @Test
@@ -170,7 +176,7 @@ class RoomsTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = atFay.set(list.rooms)
             },
-        )
+        ).kept()
 
         signIn("eve$run", "eve-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
@@ -209,6 +215,15 @@ class RoomsTest : AppTest() {
         waitFor("what the + starts", hasTestTag("start-join"))
         app.onNodeWithTag("start-join").performClick()
         waitFor("the field for a room to join", hasTestTag("join-sought"))
+        // The buttons of the rooms the server lists all say "Join"; to a screen reader each says
+        // which room. (The lab's Synapse can list none.)
+        val join = hasText(t("Join")) and hasClickAction()
+        waitFor("public rooms or an empty directory", join or hasText(t("This server lists no public rooms.")))
+        for (button in app.onAllNodes(join).fetchSemanticsNodes()) {
+            val label = button.config[SemanticsProperties.ContentDescription].single()
+            val start = t("Join: {name}", "name" to "")
+            assertTrue("the room to join, not “$label”", label.startsWith(start) && label.length > start.length)
+        }
         typeAtOnce("join-sought", "#pottery:example.org")
         waitFor("the offer to join it by its address", hasText(t("Join {address}", "address" to "#pottery:example.org")))
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
@@ -236,6 +251,7 @@ class RoomsTest : AppTest() {
         expandSheet()
         app.onNodeWithText(t("Pin")).performScrollTo().performClick()
         waitFor("the pinned ones, in the bar", hasContentDescription(t("1 pinned message")))
+        waitUntil("the mark of it on the message") { app.onAllNodes(hasTestTag("pin-mark"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
         // The room's info has a row for what is pinned, how many before its chevron, as in
         // Element X: it opens the same list, over the conversation.
         app.onNodeWithTag("room-title").performClick()
@@ -250,6 +266,7 @@ class RoomsTest : AppTest() {
         shot("pinned")
         inASheet("the pinned messages", hasTestTag("pinned-list"))
         // (The words of a pinned message, and the mark, are read with it as one.)
+        waitFor("when it was sent", hasTestTag("pinned-message") and says(Regex("[0-9]{1,2}:[0-9]{2}")))
         val corrected = hasTestTag("pinned-message") and hasText(t("(edited)"))
         assertTrue("not corrected", app.onAllNodes(corrected).fetchSemanticsNodes().isEmpty())
         // Corrected, it is listed as it reads now, marked as corrected as in the
@@ -336,7 +353,7 @@ class RoomsTest : AppTest() {
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = mine.set(list.rooms)
             },
-        )
+        ).kept()
         val picture = File(instrumentation.targetContext.cacheDir, "rota.png")
         picture.outputStream().use {
             Bitmap.createBitmap(300, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(190, 80, 30)) }
@@ -399,6 +416,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         val line = hasText(t("You invited {who}", "who" to "fay$run"))
+        revealRoomChange(line)
         waitFor("the line about fay's invitation", line)
         waitFor("the line about taking it back", hasText(t("You withdrew {who}'s invitation", "who" to "fay$run")))
         app.onNode(line).performClick()
@@ -427,6 +445,8 @@ class RoomsTest : AppTest() {
         waitFor("the room's info behind the people", hasText(t("Room info")))
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the line that says the ban is lifted", hasText(t("You unbanned {who}", "who" to "fay$run")))
+        // (Among the changes put in one line, which are put away again on the way back.)
+        revealRoomChange(line)
         app.onNode(line).performClick()
         waitFor("that she can be banned again", hasText(t("Ban from room")))
         // Reported, with why: they are not told.
@@ -494,7 +514,9 @@ class RoomsTest : AppTest() {
         waitFor("the room", hasText("Glaze shed"))
         app.onNodeWithText("Glaze shed").performClick()
         waitFor("the conversation", hasTestTag("composer"))
+        revealRoomChange(hasText(t("{actor} invited {who}", "actor" to "Ida Kiln", "who" to "hal$run")))
         waitFor("who invited the user, by her name", hasText(t("{actor} invited {who}", "actor" to "Ida Kiln", "who" to "hal$run")))
+        revealRoomChange(hasText(t("{who} joined", "who" to "jon$run")))
         waitFor("what jon did himself", hasText(t("{who} joined", "who" to "jon$run")))
         runBlocking { idas.banMember(shed, jon, "glaze in\nthe sink") }
         waitFor("jon banned by Ida, and why", hasText("${t("{actor} removed and banned {who}", "actor" to "Ida Kiln", "who" to "jon$run")}: glaze in the sink"))
@@ -549,8 +571,11 @@ class RoomsTest : AppTest() {
         waitFor("the same sheet back", hasTestTag("room-menu-head") and hasText("Glaze shelf"))
         expandSheet()
         app.onNodeWithTag("report-room-list").performScrollTo().assertIsDisplayed()
+        fun sheetGone() = app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty()
         back()
-        waitUntil("the sheet gone") { app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty() }
+        // (Drawn all the way up, as here, Material's sheet comes down to halfway first.)
+        if (runCatching { app.waitUntil(5_000) { sheetGone() } }.isFailure) back()
+        waitUntil("the sheet gone") { sheetGone() }
         app.onNodeWithText(t("Reported.")).assertDoesNotExist()
 
         ask("Kiln rota", "nothing but noise")
@@ -656,7 +681,7 @@ class RoomsTest : AppTest() {
                 }
             }
         } finally {
-            fontScale(1f)
+            usualFontScale()
         }
     }
 
@@ -870,8 +895,10 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("create-room").performScrollTo().performClick()
         waitFor("the new room", hasTestTag("composer"))
 
-        // Its settings: anyone may join, by that address.
+        // Its settings: anyone may join, by that address. (Read once, as the page opens: the room
+        // is all there first, which its address in the info tells.)
         app.onNodeWithTag("room-title").performClick()
+        waitFor("its address in the info", hasTestTag("info-address") and hasText("#kiln-room-$run:$server"))
         waitFor("the room's info", hasTestTag("room-settings"))
         app.onNodeWithTag("room-settings").performScrollTo().performClick()
         waitFor("anyone may join", hasTestTag("joining-anyone") and isSelected())

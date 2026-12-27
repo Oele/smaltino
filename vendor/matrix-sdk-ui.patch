@@ -1,3 +1,17 @@
+diff -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -113,6 +113,10 @@
+ version = "2.1.1"
+ default-features = false
+ 
++# smaltino: the version that ruma-html has. See vendor/README.md (messages whose HTML is without end).
++[dependencies.html5ever]
++version = "0.39.0"
++
+ [dependencies.imbl]
+ version = "7.0.2"
+ features = ["serde"]
 diff -ruN a/src/encryption_sync_service.rs b/src/encryption_sync_service.rs
 --- a/src/encryption_sync_service.rs
 +++ b/src/encryption_sync_service.rs
@@ -101,10 +115,259 @@ diff -ruN a/src/encryption_sync_service.rs b/src/encryption_sync_service.rs
          Ok(sync.next().await)
      }
  
+diff -ruN a/src/html_bounds.rs b/src/html_bounds.rs
+--- a/src/html_bounds.rs
++++ b/src/html_bounds.rs
+@@ -0,0 +1,240 @@
++// Made for smaltino on 2026-12-26, under the licence of the rest of this crate (Apache-2.0). See
++// vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
++
++//! Whether the HTML of a message can be read without harm.
++//!
++//! An event of 64 KB has room for twenty thousand elements inside each other.
++//! ruma-html takes such a tree apart with a function that calls itself for
++//! every level, which runs out of stack. And it has room for formatting that
++//! HTML's rules repeat in every paragraph after it, which makes millions of
++//! elements of it. So the tree is measured first, with the same parser and
++//! without making it: all that is kept of it is what is inside what.
++
++use std::{cell::RefCell, rc::Rc};
++
++use html5ever::{
++    Attribute, ExpandedName, LocalName, ParseOpts, QualName, ns, parse_fragment,
++    tendril::{StrTendril, TendrilSink},
++    tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink},
++};
++use ruma::events::room::message::MessageType;
++
++/// How many elements may be inside each other. (The specification has clients
++/// show a hundred; the sanitizer takes away what is deeper.)
++const DEEPEST: usize = 500;
++
++/// How many elements, attributes and pieces of text the tree may have. More
++/// than an event has room for, where nothing is repeated.
++const MOST: usize = 50_000;
++
++/// How many bytes are read before the tree is measured again.
++const STEP: usize = 256;
++
++/// Takes the formatting off a message whose HTML is not [`bounded`]: its plain
++/// text remains. To be called before the message is sanitized.
++pub fn drop_unbounded(message: &mut MessageType) {
++    let formatted = match message {
++        MessageType::Emote(content) => &mut content.formatted,
++        MessageType::Notice(content) => &mut content.formatted,
++        MessageType::Text(content) => &mut content.formatted,
++        _ => return,
++    };
++    if formatted.as_ref().is_some_and(|formatted| !bounded(&formatted.body)) {
++        *formatted = None;
++    }
++}
++
++/// Whether `html` makes a tree that is not too deep to be taken apart, nor too
++/// large to be held. (Tested in crates/smaltino-core/src/timeline.rs.)
++pub fn bounded(html: &str) -> bool {
++    // Each tag puts at most one element in the tree, and has at most all of the
++    // formatting before it repeated.
++    let tags = html.bytes().filter(|byte| *byte == b'<').count();
++    if tags * 2 < DEEPEST && (tags + 1).saturating_mul(html.len()) < MOST {
++        return true;
++    }
++    let measured = Rc::new(RefCell::new(Measured::default()));
++    let mut parser = parse_fragment(
++        Measure(measured.clone()),
++        ParseOpts::default(),
++        QualName::new(None, ns!(html), LocalName::from("div")),
++        Vec::new(),
++        true,
++    );
++    let mut rest = html;
++    while !rest.is_empty() {
++        let (step, after) = rest.split_at(rest.ceil_char_boundary(STEP));
++        parser.process(step.into());
++        if !measured.borrow().is_bounded() {
++            return false;
++        }
++        rest = after;
++    }
++    parser.finish();
++    let bounded = measured.borrow().is_bounded();
++    bounded
++}
++
++/// What is known of the tree so far.
++#[derive(Default)]
++struct Measured {
++    /// Of each element, in the order in which they were made, the one it is in.
++    parents: Vec<Option<usize>>,
++    /// Of each element, whether the last thing in it is text.
++    ends_in_text: Vec<bool>,
++    /// How many elements, attributes and pieces of text were made.
++    made: usize,
++}
++
++impl Measured {
++    fn is_bounded(&self) -> bool {
++        self.made <= MOST && self.depth() <= DEEPEST
++    }
++
++    fn depth(&self) -> usize {
++        let mut depths = vec![0; self.parents.len()];
++        let mut way_up = Vec::new();
++        for element in 0..self.parents.len() {
++            let mut at = Some(element);
++            let mut depth = 0;
++            while let Some(this) = at {
++                if depths[this] > 0 {
++                    depth = depths[this];
++                    break;
++                }
++                way_up.push(this);
++                at = self.parents[this];
++            }
++            while let Some(this) = way_up.pop() {
++                depth += 1;
++                depths[this] = depth;
++            }
++        }
++        depths.into_iter().max().unwrap_or(0)
++    }
++
++    fn make(&mut self, attributes: usize) -> usize {
++        self.made += 1 + attributes;
++        self.parents.push(None);
++        self.ends_in_text.push(false);
++        self.parents.len() - 1
++    }
++}
++
++/// An element: its place in what is [`Measured`], and its name.
++#[derive(Clone)]
++struct Element(Rc<(usize, QualName)>);
++
++impl Element {
++    fn place(&self) -> usize {
++        self.0.0
++    }
++}
++
++/// Measures the tree that the parser would have made.
++struct Measure(Rc<RefCell<Measured>>);
++
++impl Measure {
++    fn make(&self, name: QualName, attributes: usize) -> Element {
++        Element(Rc::new((self.0.borrow_mut().make(attributes), name)))
++    }
++
++    fn nameless(&self) -> Element {
++        self.make(QualName::new(None, ns!(), LocalName::from("")), 0)
++    }
++}
++
++impl TreeSink for Measure {
++    type Handle = Element;
++    type Output = ();
++    type ElemName<'a> = ExpandedName<'a>;
++
++    fn finish(self) {}
++
++    fn parse_error(&self, _: std::borrow::Cow<'static, str>) {}
++
++    fn get_document(&self) -> Element {
++        self.nameless()
++    }
++
++    fn elem_name<'a>(&'a self, target: &'a Element) -> ExpandedName<'a> {
++        target.0.1.expanded()
++    }
++
++    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _: ElementFlags) -> Element {
++        self.make(name, attrs.len())
++    }
++
++    fn create_comment(&self, _: StrTendril) -> Element {
++        self.nameless()
++    }
++
++    fn create_pi(&self, _: StrTendril, _: StrTendril) -> Element {
++        self.nameless()
++    }
++
++    fn append(&self, parent: &Element, child: NodeOrText<Element>) {
++        let mut measured = self.0.borrow_mut();
++        let is_text = matches!(child, NodeOrText::AppendText(_));
++        let goes_on = std::mem::replace(&mut measured.ends_in_text[parent.place()], is_text);
++        match child {
++            NodeOrText::AppendNode(node) => {
++                measured.parents[node.place()] = Some(parent.place());
++            }
++            NodeOrText::AppendText(_) if goes_on => {}
++            NodeOrText::AppendText(_) => measured.made += 1,
++        }
++    }
++
++    fn append_based_on_parent_node(
++        &self,
++        element: &Element,
++        prev_element: &Element,
++        child: NodeOrText<Element>,
++    ) {
++        let in_something = self.0.borrow().parents[element.place()].is_some();
++        if in_something {
++            self.append_before_sibling(element, child);
++        } else {
++            self.append(prev_element, child);
++        }
++    }
++
++    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
++
++    fn get_template_contents(&self, target: &Element) -> Element {
++        target.clone()
++    }
++
++    fn same_node(&self, x: &Element, y: &Element) -> bool {
++        x.place() == y.place()
++    }
++
++    fn set_quirks_mode(&self, _: QuirksMode) {}
++
++    fn append_before_sibling(&self, sibling: &Element, new_node: NodeOrText<Element>) {
++        let mut measured = self.0.borrow_mut();
++        match new_node {
++            NodeOrText::AppendNode(node) => {
++                measured.parents[node.place()] = measured.parents[sibling.place()];
++            }
++            NodeOrText::AppendText(_) => measured.made += 1,
++        }
++    }
++
++    fn add_attrs_if_missing(&self, _: &Element, attrs: Vec<Attribute>) {
++        self.0.borrow_mut().made += attrs.len();
++    }
++
++    fn remove_from_parent(&self, target: &Element) {
++        self.0.borrow_mut().parents[target.place()] = None;
++    }
++
++    fn reparent_children(&self, node: &Element, new_parent: &Element) {
++        for parent in &mut self.0.borrow_mut().parents {
++            if *parent == Some(node.place()) {
++                *parent = Some(new_parent.place());
++            }
++        }
++    }
++}
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -23,6 +23,8 @@
+@@ -20,9 +20,13 @@
+ use ruma::html::HtmlSanitizerMode;
+ 
+ pub mod encryption_sync_service;
++// smaltino: see vendor/README.md (messages whose HTML is without end).
++pub mod html_bounds;
  pub mod image_packs;
  pub mod notification_client;
  pub mod room_list_service;
@@ -167,7 +430,7 @@ diff -ruN a/src/notification_client.rs b/src/notification_client.rs
  
          if is_event_redacted(&event_for_redaction_check) {
              return Ok(NotificationStatus::EventRedacted);
-@@ -1185,7 +1195,8 @@
+@@ -1185,11 +1195,14 @@
      ) -> Result<Self, Error> {
          let event = match &raw_event {
              RawNotificationEvent::Timeline(raw_event) => {
@@ -177,6 +440,12 @@ diff -ruN a/src/notification_client.rs b/src/notification_client.rs
                  if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
                      SyncRoomMessageEvent::Original(ev),
                  )) = &mut event
+                 {
++                    // (smaltino: see vendor/README.md.)
++                    crate::html_bounds::drop_unbounded(&mut ev.content.msgtype);
+                     ev.content.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::Yes);
+                 }
+                 NotificationEvent::Timeline(Box::new(event))
 diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
 --- a/src/room_list_service/mod.rs
 +++ b/src/room_list_service/mod.rs
@@ -840,14 +1109,15 @@ diff -ruN a/src/timeline/controller/aggregations.rs b/src/timeline/controller/ag
 diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
 --- a/src/timeline/controller/mod.rs
 +++ b/src/timeline/controller/mod.rs
-@@ -11,9 +11,13 @@
+@@ -11,9 +11,14 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: `force_update_all_sender_profiles`, for
-+// `members_reload_task`. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
-+// repository.
++// `members_reload_task`; and on 2026-12-25: `should_send_receipt` points no threaded read
++// receipt at the root of its thread. See vendor/README.md and vendor/matrix-sdk-ui.patch in
++// the smaltino repository.
  
  use std::{
 -    collections::BTreeSet,
@@ -855,7 +1125,7 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
      fmt,
      ops::Deref,
      sync::{Arc, OnceLock},
-@@ -1221,6 +1225,58 @@
+@@ -1221,6 +1226,58 @@
          trace!("Done updating missing sender profiles");
      }
  
@@ -914,6 +1184,69 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
      /// Update the profiles of the given senders, even if they are ready.
      pub(super) async fn force_update_sender_profiles(&self, sender_ids: &BTreeSet<&UserId>) {
          trace!("Forcing update of sender profiles: {sender_ids:?}");
+@@ -1515,7 +1572,13 @@
+         event: TimelineEvent,
+     ) -> Result<Option<EmbeddedEvent>, Error> {
+         let state = self.state.read().await;
+-        EmbeddedEvent::try_from_timeline_event(event, &self.room_data_provider, &state.meta).await
++        EmbeddedEvent::try_from_timeline_event(
++            event,
++            Vec::new(),
++            &self.room_data_provider,
++            &state.meta,
++        )
++        .await
+     }
+ }
+ 
+@@ -1822,6 +1885,16 @@
+         // the user's own events for read receipts.
+         let target_event_id = match receipt_type {
+             SendReceiptType::Read | SendReceiptType::ReadPrivate => {
++                // The root stands at the head of its thread, but is in the main timeline: a
++                // homeserver may refuse a receipt of the thread for it (Synapse, with 400).
++                let thread_root: Option<&EventId> = match receipt_thread {
++                    ReceiptThread::Thread(root) => Some(root),
++                    _ => None,
++                };
++                if thread_root == Some(event_id) {
++                    return SendReceiptDecision::DoNotSend;
++                }
++
+                 let is_own_event = all_remote_events
+                     .get_by_event_id(event_id)
+                     .and_then(|event_meta| event_meta.sender.as_deref())
+@@ -1844,6 +1917,7 @@
+                         .skip(1)
+                         // Never point a read receipt at one of the user's own events.
+                         .filter(|event_meta| event_meta.sender.as_deref() != Some(own_user_id))
++                        .filter(|event_meta| thread_root != Some(&*event_meta.event_id))
+                         .find_map(|event_meta| {
+                             if !filter_out_thread_events {
+                                 Some(event_meta.event_id.clone())
+@@ -2088,12 +2162,19 @@
+     drop(state_guard);
+ 
+     trace!("Fetching replied-to event");
+-    let res = match room.load_or_fetch_event(in_reply_to, None).await {
+-        Ok(timeline_event) => {
++    // (smaltino: as it is now.)
++    let res = match Box::pin(room.load_or_fetch_event_as_it_is(in_reply_to, true)).await {
++        Ok((timeline_event, corrections)) => {
+             let state = state_lock.read().await;
+ 
+             let replied_to_item =
+-                EmbeddedEvent::try_from_timeline_event(timeline_event, room, &state.meta).await?;
++                EmbeddedEvent::try_from_timeline_event(
++                    timeline_event,
++                    corrections,
++                    room,
++                    &state.meta,
++                )
++                .await?;
+ 
+             if let Some(item) = replied_to_item {
+                 TimelineDetails::Ready(Box::new(item))
 diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
 --- a/src/timeline/controller/state_transaction.rs
 +++ b/src/timeline/controller/state_transaction.rs
@@ -933,7 +1266,25 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
  
  use std::collections::{HashMap, HashSet};
  
-@@ -809,20 +818,35 @@
+@@ -757,14 +766,15 @@
+         event_id: &EventId,
+         room_data_provider: &P,
+     ) -> Option<Box<EmbeddedEvent>> {
+-        let event = RoomDataProvider::load_event(room_data_provider, event_id)
++        // (smaltino: with its corrections.)
++        let (event, corrections) = RoomDataProvider::load_event_corrected(room_data_provider, event_id)
+             .await
+             .inspect_err(|err| {
+                 warn!("Failed to load thread latest event: {err}");
+             })
+             .ok()?;
+ 
+-        EmbeddedEvent::try_from_timeline_event(event, room_data_provider, &self.meta)
++        EmbeddedEvent::try_from_timeline_event(event, corrections, room_data_provider, &self.meta)
+             .await
+             .inspect_err(|err| {
+                 warn!("Failed to extract thread latest event into a timeline item content: {err}");
+@@ -809,20 +819,35 @@
              // Read the thread summary data from the `ThreadInfo` if it exists
              // in the Event Cache, because they are the most
              // up-to-date.
@@ -978,7 +1329,7 @@ diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controll
              }
          } else {
              None
-@@ -866,8 +890,9 @@
+@@ -866,8 +891,9 @@
              thread_root,
              should_add,
              can_show_read_receipts,
@@ -1041,7 +1392,7 @@ diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
 diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
 --- a/src/timeline/event_handler.rs
 +++ b/src/timeline/event_handler.rs
-@@ -11,6 +11,12 @@
+@@ -11,6 +11,13 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -1049,12 +1400,13 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
 +// Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
 +// does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
 +// invitation back is none (`rtc_invitation`). On 2026-12-25: whether who ends a poll may redact
-+// the events of others is looked at. See vendor/README.md and vendor/matrix-sdk-ui.patch in the
-+// smaltino repository.
++// the events of others is looked at. On 2026-12-26: a correction of a message that is not in the
++// timeline is taken over by the answers that quote it. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
  
  use std::{borrow::Cow, sync::Arc};
  
-@@ -159,7 +165,11 @@
+@@ -159,7 +166,11 @@
      PollEdit { replacement: Replacement<NewUnstablePollStartEventContentWithoutRelation> },
  
      /// Ending a related poll.
@@ -1067,7 +1419,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
  
      /// A location update for a live location sharing session (MSC3489).
      BeaconUpdate { location: BeaconInfo },
-@@ -184,7 +194,7 @@
+@@ -184,7 +195,7 @@
              HandleAggregationKind::Edit { .. } => "an edit",
              HandleAggregationKind::PollResponse { .. } => "a poll response",
              HandleAggregationKind::PollEdit { .. } => "a poll edit",
@@ -1076,7 +1428,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              HandleAggregationKind::BeaconUpdate { .. } => "a beacon location update",
              HandleAggregationKind::BeaconStop { .. } => "a beacon stop",
              HandleAggregationKind::CallDeclined => "a call decline",
-@@ -219,6 +229,19 @@
+@@ -219,6 +230,19 @@
      },
  }
  
@@ -1096,7 +1448,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
  impl TimelineAction {
      /// Create a new [`TimelineEventKind::AddItem`].
      fn add_item(content: TimelineItemContent) -> Self {
-@@ -265,6 +288,23 @@
+@@ -265,6 +289,23 @@
                  }
              }
  
@@ -1120,7 +1472,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              AnySyncTimelineEvent::MessageLike(ev) => match ev.original_content() {
                  Some(AnyMessageLikeEventContent::RoomEncrypted(content)) => {
                      // An event which is still encrypted.
-@@ -310,6 +350,18 @@
+@@ -310,6 +351,18 @@
                      }
                  }
  
@@ -1139,7 +1491,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
                  Some(content) => {
                      vec![Self::from_content(content, in_reply_to, thread_root, thread_summary)]
                  }
-@@ -454,7 +506,7 @@
+@@ -454,7 +507,7 @@
  
              AnyMessageLikeEventContent::UnstablePollEnd(c) => Self::HandleAggregation {
                  related_event: c.relates_to.event_id,
@@ -1148,7 +1500,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              },
  
              AnyMessageLikeEventContent::CallInvite(_) => {
-@@ -706,8 +758,8 @@
+@@ -706,8 +759,8 @@
              HandleAggregationKind::PollEdit { replacement } => {
                  self.handle_edit(replacement.event_id.clone(), PendingEditKind::Poll(replacement));
              }
@@ -1159,7 +1511,52 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              }
              HandleAggregationKind::BeaconUpdate { mut location } => {
                  // Propagate the encryption info from the event context into the
-@@ -815,10 +867,13 @@
+@@ -747,6 +800,15 @@
+ 
+         let encryption_info =
+             as_variant!(&self.ctx.flow, Flow::Remote { encryption_info, .. } => encryption_info.clone()).flatten();
++        // smaltino: whether this is news for answers that quote the message without its being in
++        // the timeline: the latest that came, encrypted where the room is, and by its sender
++        // (looked at below).
++        let news = matches!(
++            &self.ctx.flow,
++            Flow::Remote { position: TimelineItemPosition::End { .. }, .. }
++        ) && self.items.get_remote_event_by_event_id(&edited_event_id).is_none()
++            && (encryption_info.is_some() || !self.meta.is_room_encrypted);
++        let news = news.then(|| edit_kind.clone());
+         let aggregation = self.new_aggregation(AggregationKind::Edit(PendingEdit {
+             kind: edit_kind,
+             edit_json: self.ctx.flow.raw_event().cloned(),
+@@ -771,9 +833,28 @@
+                 &edited_event_id,
+                 EmbeddedEvent::from_timeline_item(&new_item),
+             );
++        } else if let Some(corrected) = news.and_then(|correction| {
++            self.quoted(&edited_event_id)
++                .filter(|quoted| quoted.sender == self.ctx.sender)?
++                .corrected(correction)
++        }) {
++            Self::maybe_update_responses(self.meta, self.items, &edited_event_id, corrected);
+         }
+     }
+ 
++    /// smaltino: an event as an answer in the timeline quotes it, where that is
++    /// loaded.
++    fn quoted(&self, event_id: &EventId) -> Option<&EmbeddedEvent> {
++        self.meta.replies.get(event_id)?.iter().find_map(|reply_id| {
++            let index = self.items.get_remote_event_by_event_id(reply_id)?.timeline_item_index?;
++            let item = self.items.get(index)?.as_event()?;
++            match &item.content.as_msglike()?.in_reply_to.as_ref()?.event {
++                TimelineDetails::Ready(embedded) => Some(&**embedded),
++                _ => None,
++            }
++        })
++    }
++
+     /// Apply a reaction to a _remote_ event.
+     ///
+     /// Reactions to local events are applied in
+@@ -815,10 +896,13 @@
          );
      }
  
@@ -1176,6 +1573,44 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
          self.meta.aggregations.add(target.clone(), aggregation.clone());
          find_item_and_apply_aggregation(
              &self.meta.aggregations,
+diff -ruN a/src/timeline/event_item/content/message.rs b/src/timeline/event_item/content/message.rs
+--- a/src/timeline/event_item/content/message.rs
++++ b/src/timeline/event_item/content/message.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-26: a message whose HTML is too deep or too large to be read is
++// taken without it. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! Timeline item content bits for `m.room.message` events.
+ 
+@@ -33,7 +36,7 @@
+ };
+ use tracing::{error, trace};
+ 
+-use crate::DEFAULT_SANITIZER_MODE;
++use crate::{DEFAULT_SANITIZER_MODE, html_bounds::drop_unbounded};
+ 
+ /// An `m.room.message` event or extensible event, including edits.
+ #[derive(Clone)]
+@@ -51,6 +54,7 @@
+         edit: Option<RoomMessageEventContentWithoutRelation>,
+         remove_reply_fallback: RemoveReplyFallback,
+     ) -> Self {
++        drop_unbounded(&mut msgtype);
+         msgtype.sanitize(DEFAULT_SANITIZER_MODE, remove_reply_fallback);
+ 
+         let mut ret = Self { msgtype, edited: false, mentions };
+@@ -66,6 +70,7 @@
+     pub(crate) fn apply_edit(&mut self, mut new_content: RoomMessageEventContentWithoutRelation) {
+         trace!("applying edit to a Message");
+         // Edit's content is never supposed to contain the reply fallback.
++        drop_unbounded(&mut new_content.msgtype);
+         new_content.msgtype.sanitize(DEFAULT_SANITIZER_MODE, RemoveReplyFallback::No);
+         self.msgtype = new_content.msgtype;
+         self.mentions = new_content.mentions;
 diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/content/mod.rs
 --- a/src/timeline/event_item/content/mod.rs
 +++ b/src/timeline/event_item/content/mod.rs
@@ -1200,22 +1635,171 @@ diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/con
  
          let actions = TimelineAction::from_event(
              deserialized_event,
+diff -ruN a/src/timeline/event_item/content/reply.rs b/src/timeline/event_item/content/reply.rs
+--- a/src/timeline/event_item/content/reply.rs
++++ b/src/timeline/event_item/content/reply.rs
+@@ -12,18 +12,30 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
++// Changed for smaltino on 2026-12-26: an embedded event has the words of its latest correction.
++// See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
++
+ use std::sync::Arc;
+ 
+ use imbl::Vector;
+-use matrix_sdk::deserialized_responses::TimelineEvent;
+-use ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId};
++use matrix_sdk::deserialized_responses::{EncryptionInfo, TimelineEvent, UnsignedEventLocation};
++use matrix_sdk_base::check_validity_of_replacement_events;
++use ruma::{
++    MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId,
++    events::{
++        AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
++        poll::unstable_start::UnstablePollStartEventContent,
++        room::message::Relation,
++    },
++    serde::Raw,
++};
+ use tracing::{debug, instrument, warn};
+ 
+-use super::TimelineItemContent;
++use super::{TimelineItemContent, message::extract_bundled_edit_event_json};
+ use crate::timeline::{
+     Error as TimelineError, MsgLikeContent, MsgLikeKind, PollState, TimelineEventItemId,
+     TimelineItem,
+-    controller::TimelineMetadata,
++    controller::{TimelineMetadata, aggregations::PendingEditKind},
+     event_handler::{HandleAggregationKind, TimelineAction},
+     event_item::{EventTimelineItem, Profile, TimelineDetails},
+     traits::RoomDataProvider,
+@@ -93,9 +105,13 @@
+     #[instrument(skip_all)]
+     pub(in crate::timeline) async fn try_from_timeline_event<P: RoomDataProvider>(
+         timeline_event: TimelineEvent,
++        corrections: Vec<TimelineEvent>,
+         room_data_provider: &P,
+         meta: &TimelineMetadata,
+     ) -> Result<Option<Self>, TimelineError> {
++        // smaltino: a correction is no item of its own here.
++        let correction = latest_correction(&timeline_event, &corrections);
++
+         let (raw_event, unable_to_decrypt_info) = match timeline_event.kind {
+             matrix_sdk::deserialized_responses::TimelineEventKind::UnableToDecrypt {
+                 utd_info,
+@@ -139,7 +155,11 @@
+                 let sender_profile = TimelineDetails::from_initial_value(
+                     room_data_provider.profile_from_user_id(&sender).await,
+                 );
+-                Ok(Some(Self { content, sender, sender_profile, timestamp, identifier }))
++                let event = Self { content, sender, sender_profile, timestamp, identifier };
++                Ok(Some(match correction.and_then(|correction| event.corrected(correction)) {
++                    Some(corrected) => corrected,
++                    None => event,
++                }))
+             }
+             [TimelineAction::HandleAggregation { kind, .. }] => {
+                 // As an exception, edits are allowed to be embedded events.
+@@ -206,3 +226,73 @@
+         }
+     }
+ }
++
++impl EmbeddedEvent {
++    /// smaltino: with the words of a correction of it, where that is one of what
++    /// it is.
++    pub(in crate::timeline) fn corrected(&self, correction: PendingEditKind) -> Option<Self> {
++        let TimelineItemContent::MsgLike(content) = &self.content else { return None };
++        let kind = match (correction, &content.kind) {
++            (PendingEditKind::RoomMessage(replacement), MsgLikeKind::Message(message)) => {
++                let mut message = message.clone();
++                message.apply_edit(replacement.new_content);
++                MsgLikeKind::Message(message)
++            }
++            (PendingEditKind::Poll(replacement), MsgLikeKind::Poll(poll)) => {
++                MsgLikeKind::Poll(poll.edit(replacement.new_content)?)
++            }
++            _ => return None,
++        };
++        let content = TimelineItemContent::MsgLike(content.with_kind(kind));
++        Some(Self { content, ..self.clone() })
++    }
++}
++
++/// smaltino: the latest valid correction of an event, among `corrections` and the one its server
++/// bundled in it: by when each was made, as the specification has it.
++fn latest_correction(
++    event: &TimelineEvent,
++    corrections: &[TimelineEvent],
++) -> Option<PendingEditKind> {
++    let bundled = extract_bundled_edit_event_json(event.raw());
++    let bundled_encryption_info = event.kind.unsigned_encryption_map().and_then(|map| {
++        map.get(&UnsignedEventLocation::RelationsReplace)?.encryption_info().map(|info| &**info)
++    });
++    let bundled = bundled.as_ref().map(|raw| (raw, bundled_encryption_info));
++    let held = corrections
++        .iter()
++        .map(|correction| (correction.raw(), correction.encryption_info().map(|info| &**info)));
++
++    held.chain(bundled)
++        .filter_map(|(raw, encryption_info): (&Raw<_>, Option<&EncryptionInfo>)| {
++            check_validity_of_replacement_events(
++                event.raw(),
++                event.encryption_info().map(|info| &**info),
++                raw,
++                encryption_info,
++            )
++            .ok()?;
++            let AnySyncTimelineEvent::MessageLike(correction) = raw.deserialize().ok()? else {
++                return None;
++            };
++            let made = (correction.origin_server_ts(), correction.event_id().to_owned());
++            let kind = match correction {
++                AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(ev)) => {
++                    let Some(Relation::Replacement(replacement)) = ev.content.relates_to else {
++                        return None;
++                    };
++                    PendingEditKind::RoomMessage(replacement)
++                }
++                AnySyncMessageLikeEvent::UnstablePollStart(SyncMessageLikeEvent::Original(ev)) => {
++                    let UnstablePollStartEventContent::Replacement(content) = ev.content else {
++                        return None;
++                    };
++                    PendingEditKind::Poll(content.relates_to)
++                }
++                _ => return None,
++            };
++            Some((made, kind))
++        })
++        .max_by(|(one, _), (other, _)| one.cmp(other))
++        .map(|(_, kind)| kind)
++}
 diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
 --- a/src/timeline/mod.rs
 +++ b/src/timeline/mod.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-26: `TimelineEventFocusThreadMode::Automatic` passes its
 +// `hide_threaded_events` on to the event cache; and on 2026-12-18: the timeline keeps the task
-+// that takes its senders' profiles anew once the room's whole member list has been loaded.
++// that takes its senders' profiles anew once the room's whole member list has been loaded; and
++// on 2026-12-26: `send_fully_read`.
 +// See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
  
  //! A high-level view into a room's contents.
  //!
-@@ -203,7 +208,10 @@
+@@ -42,7 +48,7 @@
+ use mime::Mime;
+ use ruma::{
+     EventId, OwnedEventId, OwnedTransactionId, UserId,
+-    api::client::receipt::create_receipt::v3::ReceiptType,
++    api::client::receipt::create_receipt::v3::{ReceiptType, Request as ReceiptRequest},
+     events::{
+         AnyMessageLikeEventContent, AnySyncTimelineEvent, Mentions,
+         location::{AssetType, LocationContent, ZoomLevel},
+@@ -203,7 +209,10 @@
      fn from(val: TimelineEventFocusThreadMode) -> Self {
          match val {
              TimelineEventFocusThreadMode::ForceThread => EventFocusThreadMode::ForceThread,
@@ -1227,7 +1811,39 @@ diff -ruN a/src/timeline/mod.rs b/src/timeline/mod.rs
          }
      }
  }
-@@ -1157,6 +1165,8 @@
+@@ -972,6 +981,31 @@
+         self.send_single_receipt_inner(receipt_type, event_id, false).await
+     }
+ 
++    /// (smaltino) Moves the user's `m.fully_read` marker to this event, if that is more recent
++    /// than where it is, and leaves the room's unread flag as it is.
++    ///
++    /// Returns a boolean indicating if it was sent or not.
++    #[instrument(skip(self), fields(room_id = ?self.room().room_id()))]
++    pub async fn send_fully_read(&self, event_id: OwnedEventId) -> Result<bool> {
++        let decision = self
++            .controller
++            .should_send_receipt(
++                &ReceiptType::FullyRead,
++                &ReceiptThread::Unthreaded,
++                &event_id,
++                false,
++            )
++            .await;
++        let SendReceiptDecision::SendTo(event_id) = decision else {
++            return Ok(false);
++        };
++        let room = self.room();
++        let request =
++            ReceiptRequest::new(room.room_id().to_owned(), ReceiptType::FullyRead, event_id);
++        room.client().send(request).await?;
++        Ok(true)
++    }
++
+     /// Same as [`Self::send_single_receipt`], but lets the caller state whether
+     /// this is part of marking the whole room as read.
+     ///
+@@ -1157,6 +1191,8 @@
      _global_profile_updates_handle: BackgroundTaskHandle,
      _local_echo_listener_handle: BackgroundTaskHandle,
      _rtc_membership_listener_handle: BackgroundTaskHandle,
@@ -1318,7 +1934,25 @@ diff -ruN a/src/timeline/traits.rs b/src/timeline/traits.rs
      /// Loads a user receipt from the storage backend.
      fn load_user_receipt<'a>(
          &'a self,
-@@ -182,6 +194,10 @@
+@@ -153,6 +165,17 @@
+         event_id: &'a EventId,
+     ) -> impl Future<Output = Result<TimelineEvent>> + SendOutsideWasm + 'a;
+ 
++    /// smaltino: load an event, with the corrections of it that count besides one that is
++    /// bundled in it, from cache or network. The timeline waits for it: the network is asked
++    /// for no more than an event that the cache has not.
++    fn load_event_corrected<'a>(
++        &'a self,
++        event_id: &'a EventId,
++    ) -> impl Future<Output = Result<(TimelineEvent, Vec<TimelineEvent>)>> + SendOutsideWasm + 'a
++    {
++        async move { Ok((RoomDataProvider::load_event(self, event_id).await?, Vec::new())) }
++    }
++
+     /// Load an event and its relations from cache or network.
+     fn load_or_fetch_event_with_relations<'a>(
+         &'a self,
+@@ -182,6 +205,10 @@
          Profile::load(self, user_id).await
      }
  
@@ -1329,3 +1963,17 @@ diff -ruN a/src/timeline/traits.rs b/src/timeline/traits.rs
      async fn load_user_receipt<'a>(
          &'a self,
          receipt_type: ReceiptType,
+@@ -270,6 +297,13 @@
+         self.load_or_fetch_event(event_id, None).await
+     }
+ 
++    async fn load_event_corrected<'a>(
++        &'a self,
++        event_id: &'a EventId,
++    ) -> Result<(TimelineEvent, Vec<TimelineEvent>)> {
++        Box::pin(self.load_or_fetch_event_as_it_is(event_id, false)).await
++    }
++
+     async fn load_or_fetch_event_with_relations<'a>(
+         &'a self,
+         event_id: &'a EventId,

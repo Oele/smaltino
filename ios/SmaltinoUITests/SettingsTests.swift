@@ -1,7 +1,7 @@
 import UIKit
 import XCTest
 
-/// The settings, from the account's screen: the language, light, dark and black, the size
+/// The settings, from the person over the rooms: the language, light, dark and black, the size
 /// of the text, read receipts kept to oneself, what is heard of across the account, hiding
 /// pictures from strangers, photos sent as they are, and whether push works. What is kept
 /// with the account is looked for on another device of it, signed in from the test with the
@@ -18,14 +18,15 @@ final class SettingsTests: AppTest {
 
         signIn(lab, me, "nel-secret-1")
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "an empty room list")
-        openSettings()
+        openSettings("notifications")
         // (A build for the simulator has no push, and the settings say so.)
         XCTAssertTrue(element("push").label.contains("has no push"), "no push in this build: \(element("push").label)")
         shot("settings")
+        openSettings("language")
         reach(element("language-nl"), "the languages")
         XCTAssertTrue(element("language-device").isSelected, "the device's language, until one is chosen")
         element("language-nl").tap()
-        XCTAssertTrue(app.navigationBars["Instellingen"].waitForExistence(timeout: 10), "the settings, in Dutch at once")
+        XCTAssertTrue(app.navigationBars["Taal"].waitForExistence(timeout: 10), "the settings, in Dutch at once")
         XCTAssertTrue(element("language-nl").isSelected, "Dutch is the one chosen")
         XCTAssertTrue(showing("Zoals het apparaat is ingesteld").exists, "the other choice, in Dutch")
         shot("settings-dutch")
@@ -40,10 +41,10 @@ final class SettingsTests: AppTest {
         XCTAssertTrue(showing("Nog geen gesprekken.").waitForExistence(timeout: 60), "Dutch, after a new start")
 
         // And back to the device's language.
-        openSettings()
+        openSettings("language")
         reach(element("language-device"), "the languages")
         element("language-device").tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "the settings, in English again")
+        XCTAssertTrue(app.navigationBars["Language"].waitForExistence(timeout: 10), "the settings, in English again")
         closeAccount()
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 10), "the rooms, in English again")
     }
@@ -56,7 +57,7 @@ final class SettingsTests: AppTest {
         try await lab.register(me, "ola-secret-1")
 
         signIn(lab, me, "ola-secret-1")
-        openSettings()
+        openSettings("appearance")
         let appearance = app.segmentedControls["appearance"]
         let sizes = app.segmentedControls["text-size"]
         reach(sizes, "the choices of how the app looks")
@@ -98,7 +99,7 @@ final class SettingsTests: AppTest {
         app.launch()
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "the rooms, after a new start")
         shot("rooms-black-largest")
-        openSettings()
+        openSettings("appearance")
         reach(sizes, "the choices, after a new start")
         XCTAssertTrue(appearance.buttons["Black"].isSelected, "black, still")
         XCTAssertTrue(sizes.buttons["Largest"].isSelected, "the largest text, still")
@@ -129,7 +130,7 @@ final class SettingsTests: AppTest {
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
         // Off, before anything is read.
-        openSettings()
+        openSettings("privacy")
         XCTAssertTrue(isOn(toggle("read-receipts")), "others are told, as an account comes")
         flip("read-receipts")
         XCTAssertTrue(showing("Off: others do not see how far you have read.").exists, "what that means")
@@ -145,7 +146,7 @@ final class SettingsTests: AppTest {
 
         // On again: what she reads next is told to all.
         app.navigationBars.buttons.firstMatch.tap()
-        openSettings()
+        openSettings("privacy")
         flip("read-receipts")
         XCTAssertTrue(isOn(toggle("read-receipts")), "on again")
         closeAccount()
@@ -165,7 +166,7 @@ final class SettingsTests: AppTest {
 
         signIn(lab, me, "pim-secret-1")
         let other = try await Peer.signIn(lab, me, "pim-secret-1")
-        openSettings()
+        openSettings("privacy")
         XCTAssertTrue(isOn(toggle("online-status")), "seen online, as an account comes")
         flip("online-status")
         XCTAssertTrue(showing("Off: you appear offline to others.").exists, "what that means")
@@ -186,7 +187,7 @@ final class SettingsTests: AppTest {
 
         signIn(lab, me, "tess-secret-1")
         let other = try await Peer.signIn(lab, me, "tess-secret-1")
-        openSettings()
+        openSettings("notifications")
         let mentions = element("hearing-groups-mentions")
         reach(mentions, "what is heard of in groups")
         XCTAssertTrue(element("hearing-groups-all").isSelected, "every message, as an account comes")
@@ -239,11 +240,13 @@ final class SettingsTests: AppTest {
         let studioRow = app.buttons["room \(studio)"]
         XCTAssertTrue(studioRow.waitForExistence(timeout: 60), "the room, in the list")
         tap(studioRow, until: element("media"), "Vera's picture, shown by itself")
+        // (It has no caption: who cannot see it hears its file's name.)
+        XCTAssertEqual(element("media").label, "picture: bowl.png")
         XCTAssertFalse(element("media-hidden").exists, "nothing waits")
         app.navigationBars.buttons.firstMatch.tap()
 
         // Never by themselves: it waits to be asked for, and is shown when asked.
-        openSettings()
+        openSettings("conversations")
         // (One of three segments, as on Android.)
         let shown = app.segmentedControls["show-media"]
         let never = shown.buttons["Never"]
@@ -263,7 +266,7 @@ final class SettingsTests: AppTest {
 
         // In private rooms only: a new one in the room not anyone may join shows by itself,
         // the one in the room anyone may join waits.
-        openSettings()
+        openSettings("conversations")
         let inPrivate = shown.buttons["In private rooms"]
         reach(shown, "when pictures show")
         inPrivate.tap()
@@ -329,7 +332,7 @@ final class SettingsTests: AppTest {
         try await eventually("the room's picture on its invitation") { picture() }
         shot("invitation-with-picture")
 
-        openSettings()
+        openSettings("conversations")
         XCTAssertTrue(isOn(toggle("invite-pictures")), "pictures, as an account comes")
         flip("invite-pictures")
         XCTAssertTrue(showing("Off: an invitation shows initials").exists, "what that means")
@@ -355,7 +358,7 @@ final class SettingsTests: AppTest {
         try await ivo.send("show me the kiln, all of it", to: roomId)
 
         signIn(lab, me, "jet-secret-1")
-        openSettings()
+        openSettings("conversations")
         XCTAssertTrue(isOn(toggle("send-smaller")), "smaller, unless switched off")
         // Videos too, and the switch says so (as on Android and the web).
         XCTAssertTrue(showing("Videos larger than 720p go as 720p.").exists, "what that means for videos")
@@ -407,7 +410,7 @@ final class SettingsTests: AppTest {
         app.launchArguments += ["--push-gateway", gateway, "--push-token", token]
         signIn(lab, me, "wes-secret-1")
         XCTAssertTrue(app.buttons["notice Turn on"].waitForExistence(timeout: 60), "the notice that offers notifications")
-        openSettings()
+        openSettings("notifications")
         let notify = toggle("notify")
         XCTAssertFalse(isOn(notify), "off until asked for")
         XCTAssertFalse(element("push").exists, "nothing of push while notifications are off")
@@ -437,7 +440,7 @@ final class SettingsTests: AppTest {
         // The homeserver forgets the device: the settings say so when they are opened again.
         try await wes.forgetPusher(token, app: "net.oele.smaltino.ios.dev")
         closeAccount()
-        openSettings()
+        openSettings("notifications")
         try await eventually("word that the homeserver does not know this device") {
             push.exists && push.label.contains("The homeserver does not know this device")
         }

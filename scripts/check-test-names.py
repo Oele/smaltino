@@ -10,8 +10,11 @@ refused (`M_USER_IN_USE`), as happened when two branches each added such a test.
 For each test program (crates/smaltino-core/tests/*.rs, with the modules it declares) this
 finds every `format!` whose string has the run's letters in it, as `{run}` or as a `{}`
 filled with `run` or `common::run()`, and nothing else that changes: the name is then the
-same wherever it is made. It works out which tests make each name, themselves or through
-the functions they call, and exits 1 for a name that two tests make. A name that is made
+same wherever it is made; or that has, besides, something the function is given
+(`format!("{who}{run}")`), and is then looked for with the text that each call gives; or
+that is made for each of a few (`for name in ["abe", "bea"]`). It works out which tests make
+each name, themselves or through the functions they call, and exits 1 for a name that two
+tests make. A name that is made
 by more than one test and is free all the same (registered once per program, or by a test
 that runs in a process of its own) has a comment before the statement that makes it, which
 starts with "check-test-names:" and says why.
@@ -20,6 +23,7 @@ starts with "check-test-names:" and says why.
 import re
 import sys
 from collections import defaultdict
+from itertools import product
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent.parent / "crates" / "smaltino-core" / "tests"
@@ -41,6 +45,11 @@ TEST_ATTRIBUTE = re.compile(r"#\[(?:tokio::)?test\b")
 FORMAT = re.compile(r'\bformat!\(\s*"((?:[^"\\]|\\.)*)"')
 PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 RUN_ARGUMENT = re.compile(r"^(?:common::)?run(?:\(\))?$")
+LITERAL = re.compile(r'^&?"((?:[^"\\{}]|\\.)*)"$')
+
+
+# A loop over texts, and those.
+EACH_OF = re.compile(r'\bfor\s+(\w+)\s+in\s+\[((?:\s*"(?:[^"\\]|\\.)*"\s*,?)+)\s*\]')
 
 
 def blanked(source: str) -> str:
@@ -49,7 +58,8 @@ def blanked(source: str) -> str:
 
 
 def functions(source: str):
-    """Each function with a body, outermost ones only: (name, is_test, body)."""
+    """Each function with a body, outermost ones only: its name, whether it is a test, the names
+    of what it is given, its body and that body blanked out."""
     plain = blanked(source)
     found = []
     at = 0
@@ -77,14 +87,19 @@ def functions(source: str):
                 break
             if TEST_ATTRIBUTE.match(stripped):
                 is_test = True
-        found.append((m.group(1), is_test, source[brace : end + 1], plain[brace : end + 1]))
+        opens = plain.find("(", m.end())
+        given = [re.match(r"(?:mut\s+)?(\w+)\s*:", part) for part in arguments(plain, plain, opens + 1)]
+        given = [one.group(1) if one else "" for one in given]
+        found.append((m.group(1), is_test, given, source[brace : end + 1], plain[brace : end + 1]))
         at = end + 1
 
 
-def arguments(text: str, start: int):
-    """The arguments of a macro call after its first one, from `start` on."""
-    depth, current, args = 0, "", []
-    for ch in text[start:]:
+def arguments(source: str, plain: str, start: int):
+    """What stands between the brackets of a call or a declaration from `start` on, by the commas."""
+    depth, begins, args = 0, start, []
+    end = start
+    for end in range(start, len(plain)):
+        ch = plain[end]
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -92,17 +107,17 @@ def arguments(text: str, start: int):
                 break
             depth -= 1
         if ch == "," and depth == 0:
-            args.append(current.strip())
-            current = ""
-        else:
-            current += ch
-    args.append(current.strip())
+            args.append(source[begins:end].strip())
+            begins = end + 1
+    args.append(source[begins:end].strip())
     return [a for a in args if a]
 
 
-def names(body: str):
-    """The names made with the run's letters in `body` that are the same wherever made."""
+def names(given: list[str], body: str, plain: str):
+    """The names made with the run's letters in `body` that are the same wherever made, but for
+    what the function is `given`: that stands in them as `{@}` with its place."""
     made = set()
+    each_of = {m.group(1): re.findall(r'"((?:[^"\\{}]|\\.)*)"', m.group(2)) for m in EACH_OF.finditer(body)}
     # From each such comment to the end of the statement after it.
     exempt = []
     for m in re.finditer(re.escape(EXEMPT), body):
@@ -112,19 +127,43 @@ def names(body: str):
         if any(start <= m.start() <= end for start, end in exempt):
             continue
         text = m.group(1)
-        given = iter(arguments(body, m.end()))
-        uses_run, fixed = False, True
+        # (Its first argument, the text, has been read; a comma stands before the next.)
+        rest = iter(arguments(body, plain, m.end() + 1) if plain[m.end() : m.end() + 1] == "," else [])
+        parts, uses_run = [], False
         for placeholder in PLACEHOLDER.findall(text.replace("{{", "").replace("}}", "")):
             name = placeholder.split(":")[0]
             if name == "":
-                name = next(given, "")
+                name = next(rest, "")
             if RUN_ARGUMENT.match(name):
                 uses_run = True
+                parts.append(["{run}"])
+            elif name in given:
+                parts.append(["{@%d}" % given.index(name)])
+            elif name in each_of:
+                parts.append(each_of[name])
             else:
-                fixed = False
-        if uses_run and fixed:
-            made.add(PLACEHOLDER.sub("{run}", text))
+                parts.append([])
+        if uses_run:
+            for chosen in product(*parts):
+                each = iter(chosen)
+                made.add(PLACEHOLDER.sub(lambda _: next(each), text))
     return made
+
+
+def as_called(name: str, given: list[str], args: list[str]):
+    """A name that a function makes as a call with `args` has it made, in a function that is
+    itself `given` something; none where the call does not say in so many words."""
+    for place in {int(n) for n in re.findall(r"\{@(\d+)\}", name)}:
+        said = args[place] if place < len(args) else ""
+        literal = LITERAL.match(said)
+        if literal:
+            text = literal.group(1)
+        elif said.lstrip("&") in given:
+            text = "{@@%d}" % given.index(said.lstrip("&"))
+        else:
+            return None
+        name = name.replace("{@%d}" % place, text)
+    return name.replace("{@@", "{@")
 
 
 def program(path: Path):
@@ -140,27 +179,35 @@ def program(path: Path):
 
 def collisions(path: Path):
     found = program(path)
-    by_name = {}
-    for name, is_test, body, plain in found:
-        by_name.setdefault(name, []).append((is_test, body, plain))
-    calls = {
-        name: {c for _, _, plain in bodies for c in CALL.findall(plain) if c in by_name and c != name}
-        for name, bodies in by_name.items()
-    }
-    own = {name: set().union(*(names(body) for _, body, _ in bodies)) for name, bodies in by_name.items()}
+    by_name = defaultdict(list)
+    for name, *rest in found:
+        by_name[name].append(rest)
 
     def made_by(name, seen):
-        seen.add(name)
-        made = set(own[name])
-        for callee in calls[name] - seen:
-            made |= made_by(callee, seen)
-        return made
+        made = set()
+        for _, given, body, plain in by_name[name]:
+            made |= names(given, body, plain)
+            for call in CALL.finditer(plain):
+                callee = call.group(1)
+                if callee in seen or callee not in by_name:
+                    continue
+                args = arguments(body, plain, call.end())
+                made |= {as_called(one, given, args) for one in cached(callee, seen | {callee})}
+        return made - {None}
+
+    kept = {}
+
+    def cached(name, seen):
+        if name not in kept:
+            kept[name] = made_by(name, seen)
+        return kept[name]
 
     makers = defaultdict(set)
-    for name, bodies in by_name.items():
-        if any(is_test for is_test, _, _ in bodies):
-            for made in made_by(name, set()):
-                makers[made].add(name)
+    for name, bodies in list(by_name.items()):
+        if any(is_test for is_test, *_ in bodies):
+            for made in made_by(name, {name}):
+                if "{@" not in made:
+                    makers[made].add(name)
     return {made: tests for made, tests in makers.items() if len(tests) > 1}
 
 
