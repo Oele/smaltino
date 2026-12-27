@@ -29,6 +29,7 @@ mod calls;
 mod clock;
 mod commands;
 mod dates;
+mod deleted_files;
 mod deleted_whole;
 mod details;
 mod devices;
