@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{App, Error, Person, Result, rings::now_ms, stickers::hidden};
+use crate::{App, Error, Person, Result, clock::now_ms, stickers::hidden};
 
 /// Where it is kept, in the account's store.
 const STORE_KEY: &[u8] = b"smaltino.parental";

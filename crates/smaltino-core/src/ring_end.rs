@@ -51,8 +51,9 @@ use vermiculatum::{
 
 use crate::{
     Session,
+    clock::{self, Ahead, now_ms},
     redactions::Named,
-    rings::{self, DECLINE_TYPES, INVITE_TYPE, now_ms},
+    rings::{self, DECLINE_TYPES, INVITE_TYPE},
     rooms::{SLOT_EVENT_TYPES, slot_keys},
 };
 
@@ -150,6 +151,7 @@ async fn look_until_over(
     let sent = ring["origin_server_ts"]
         .as_u64()
         .ok_or("the ring has no time")?;
+    let ahead = clock::ahead_by(&ring);
     // Redacted already: taken back (MSC4075).
     if ring["unsigned"]["redacted_because"].is_object() {
         return Ok(RingEnd::GivenUp);
@@ -170,6 +172,7 @@ async fn look_until_over(
         sent,
         slot: slot.as_deref().map(|slot| (slot, kind == INVITE_TYPE)),
         newer,
+        ahead,
     };
     loop {
         match look(&server, room_id, own, &ring).await {
@@ -205,6 +208,8 @@ struct Looked<'a> {
     slot: Option<(&'a str, bool)>,
     /// Whether it has the shape MSC4075 has now, which a closed slot ends (`rings.rs`).
     newer: bool,
+    /// How far the homeserver's clock is ahead of this device's, by what the ring says.
+    ahead: Ahead,
 }
 
 /// One look at the room: what ended the ring, for the user `own`; `None` while it is on.
@@ -220,6 +225,7 @@ async fn look(
         sent,
         slot,
         newer,
+        ahead,
     } = *ring;
     let (state_path, latest_path) = (["rooms", room_id, "state"], ["rooms", room_id, "messages"]);
     let backwards = [("dir", "b"), ("limit", LATEST)];
@@ -227,8 +233,7 @@ async fn look(
         server.get(&state_path, &[]),
         server.get(&latest_path, &backwards),
     );
-    let (state, latest) = (state?, latest?);
-    let now = now_ms();
+    let (state, latest, now) = (state?, latest?, ahead.theirs(now_ms()));
 
     // Who is in the call by the room's state.
     let members: Vec<MemberEvent> = state

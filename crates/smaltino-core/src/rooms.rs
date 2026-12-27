@@ -347,7 +347,7 @@ pub(crate) async fn in_call_as_read(room: &Room) -> Option<Vec<Person>> {
 /// Keep the event identity of each device for distinguishing an answer from replayed history.
 pub(crate) async fn call_members_as_read(room: &Room) -> Option<Vec<vermiculatum::Member>> {
     let events = vermiculatum_matrix_sdk::member_events(room).await.ok()?;
-    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get());
+    let now = crate::clock::of(&room.client()).now();
     let slot = vermiculatum::Slot::room_call();
     let mut members: Vec<vermiculatum::Member> =
         vermiculatum::room_state::memberships(&events, &slot, now)
@@ -360,9 +360,10 @@ pub(crate) async fn call_members_as_read(room: &Room) -> Option<Vec<vermiculatum
 }
 
 /// The devices in the room's call by their memberships in sticky events, longest in it
-/// first. Of the memberships the SDK keeps those that count (MSC4354: of each sender's
-/// under one key, the one that runs out last), from what sync brings in the timeline and
-/// beside it, decrypted once their key is there, until they run out; vermiculatum says
+/// first, `now` by the homeserver's clock. Of the memberships the SDK keeps those that count
+/// (MSC4354: of each sender's under one key, the one that runs out last), from what sync brings
+/// in the timeline and beside it, decrypted once their key is there, until they run out;
+/// vermiculatum says
 /// which of them put a device in the call. None do in a slot that the room's state closes
 /// (MSC4143), as vermiculatum has it in a call; a room without the slot's event goes by
 /// the memberships alone.
@@ -388,7 +389,9 @@ async fn sticky_members(
 
 /// The memberships of calls in sticky events that the SDK keeps of the room, as vermiculatum
 /// reads them: of each sender's under one key the one that counts (MSC4354), decrypted once
-/// its key is there, until it runs out; whatever each says, a leave as well.
+/// its key is there, until it runs out; whatever each says, a leave as well. All by the
+/// homeserver's clock, `now` too. (The SDK reckons by this device's when one runs out, from
+/// the time the homeserver says is left of it.)
 pub(crate) fn sticky_memberships(
     room: &Room,
     now: u64,
@@ -400,6 +403,7 @@ pub(crate) fn typed_sticky_memberships(
     room: &Room,
     now: u64,
 ) -> impl Iterator<Item = (TimelineEventType, vermiculatum::sticky::StickyEvent)> {
+    let ahead = crate::clock::of(&room.client()).ahead();
     room.sticky_events()
         .live()
         .into_iter()
@@ -408,7 +412,7 @@ pub(crate) fn typed_sticky_memberships(
             let event_type =
                 vermiculatum::sticky::EventType::of(&event.key.event_type.to_string())?;
             let read: StickyMembership = event.raw().deserialize_as_unchecked().ok()?;
-            let sticky_until = u64::from(event.expires_at.get());
+            let sticky_until = ahead.theirs(event.expires_at.get().into());
             let started = read.origin_server_ts.min(now);
             let membership = vermiculatum::sticky::StickyEvent {
                 event_id: event.event_id.to_string(),

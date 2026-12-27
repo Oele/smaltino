@@ -84,6 +84,9 @@ matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls
 tokio = { version = "1", default-features = false, features = ["net"] }
 # The HTTP client the SDK is given, with what it does about dead connections: src/http.rs.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
+# The time that passes while the device sleeps too, which the standard library does not tell:
+# src/clock.rs. (The SDK's store brings it along.)
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
 
 [dev-dependencies]
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "form"] }

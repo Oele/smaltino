@@ -62,9 +62,9 @@ use vermiculatum::{
 };
 
 use crate::{
-    Subscription,
+    Subscription, clock,
     ring_again::goes_on_from,
-    rings::{self, now_ms},
+    rings,
     rooms::{in_call_as_read, sticky_memberships},
 };
 
@@ -250,6 +250,7 @@ impl CallChanges {
 /// Looks again at how the room's calls stand whenever a membership of its call comes, goes
 /// or runs out, or the timeline got something new; tells the timeline when that changed.
 async fn watch(room: Room, shared: Arc<Shared>) {
+    let clock = clock::of(&room.client());
     let mut info = room.subscribe_info();
     let mut sticky = room.sticky_events().subscribe();
     let mut hearing_sticky = true;
@@ -258,7 +259,7 @@ async fn watch(room: Room, shared: Arc<Shared>) {
     let mut first = true;
     loop {
         let wait =
-            next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())).min(LONGEST_WAIT));
+            next.map(|at| Duration::from_millis(at.saturating_sub(clock.now())).min(LONGEST_WAIT));
         if !std::mem::take(&mut first) {
             tokio::select! {
                 Some(_) = info.next() => {}
@@ -307,10 +308,11 @@ async fn watch(room: Room, shared: Arc<Shared>) {
 }
 
 /// How the calls of the room stand that its events in memory tell of, and when to look
-/// again (milliseconds since 1970) where something will change by itself. `None` where the
-/// room cannot be read (the stores are closed for a pause).
+/// again (milliseconds since 1970, by the homeserver's clock, which all of this goes by)
+/// where something will change by itself. `None` where the room cannot be read (the stores are
+/// closed for a pause).
 async fn look(room: &Room) -> Option<(Standings, Option<u64>)> {
-    let now = now_ms();
+    let now = clock::of(&room.client()).now();
     let on_now = !in_call_as_read(room).await?.is_empty();
     // (The SDK keeps what the server said it offers. Where that cannot be told, sticky events
     // are taken to be kept, as they were before this was asked.)

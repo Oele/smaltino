@@ -21,9 +21,8 @@ use serde_json::Value;
 use vermiculatum::sticky::{self, StickyEvent};
 
 use crate::{
-    Error, Result,
+    Error, Result, clock,
     ring_end::sticky_event,
-    rings::now_ms,
     rooms::{ROOM_CALL_SLOT_IDS, slot_state_of, typed_sticky_memberships},
 };
 
@@ -35,8 +34,8 @@ pub(crate) async fn can_answer_stably(
     caller: &UserId,
     reference: &EventId,
 ) -> Result<bool> {
-    let now = now_ms();
-    let mut live = active_joins(room, caller, now).peekable();
+    let clock = clock::of(&room.client());
+    let mut live = active_joins(room, caller, clock.now()).peekable();
     if live.peek().is_none() {
         return Ok(false);
     }
@@ -65,7 +64,7 @@ pub(crate) async fn can_answer_stably(
         };
         join
     };
-    let active = || active_joins(room, caller, now_ms()).any(|join| join.continues(&origin));
+    let active = || active_joins(room, caller, clock.now()).any(|join| join.continues(&origin));
     if !active() {
         return Ok(false);
     }
