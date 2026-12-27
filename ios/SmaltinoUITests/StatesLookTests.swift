@@ -960,7 +960,7 @@ final class StatesLookTests: RoomTest {
             if let shown = try? offline.snapshot().frame, !shown.isEmpty {
                 amber = ground(at: shown.midY, card: true, of: "offline").near(Colour(red: 0xFF, green: 0xDD, blue: 0xB1))
             }
-            if !amber { Thread.sleep(forTimeInterval: 0.5) }
+            if !amber { try await Task.sleep(for: .milliseconds(500)) }
         }
         holds(amber, "offline, on amber")
         inEachLook("step7-rooms-offline")
