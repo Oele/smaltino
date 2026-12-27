@@ -414,6 +414,16 @@ impl Packs<'_> {
         serde_json::from_str(raw.json().get()).ok()
     }
 
+    /// Every pack that this device has from sync, as it is written: those of all the rooms the
+    /// user is in, and the one kept with the account.
+    pub(crate) async fn all_here(&self) -> Vec<Value> {
+        let mut all = Vec::from_iter(self.kept(OWN_BEFORE).await);
+        for room in self.0.joined_rooms() {
+            all.extend(from_sync(&room).await.into_values());
+        }
+        all
+    }
+
     /// The packs that the user has switched on for everywhere, as room and key.
     pub(crate) async fn everywhere(&self) -> Vec<(String, String)> {
         let mut all = Vec::new();
@@ -1117,7 +1127,7 @@ impl TimelineHandle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use matrix_sdk::ruma::{events::AnyStateEvent, serde::Raw, user_id};
     use serde_json::{Map, Value, json};
 
@@ -1128,7 +1138,7 @@ mod tests {
         matchers::{method, path_regex},
     };
 
-    pub(super) async fn signed_in() -> (MockServer, matrix_sdk::Client) {
+    pub(crate) async fn signed_in() -> (MockServer, matrix_sdk::Client) {
         use matrix_sdk::{
             Client, SessionMeta, SessionTokens,
             authentication::matrix::MatrixSession,
@@ -1203,7 +1213,7 @@ mod tests {
 
     /// Has the client know these joined rooms, by their state, and this list of packs that are
     /// for every room.
-    async fn synced(
+    pub(crate) async fn synced(
         server: &MockServer,
         client: &matrix_sdk::Client,
         rooms: &[(&str, Value)],
