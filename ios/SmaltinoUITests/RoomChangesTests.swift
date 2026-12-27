@@ -35,8 +35,11 @@ final class RoomChangesTests: FurnitureTest {
         func topic(_ words: String) async throws { try await bea.setState("m.room.topic", ["topic": words], in: roomId) }
 
         signIn(lab, me, "may-secret-1")
-        let before = message("the kiln is free on Friday")
         accept(room, saying: "the kiln is free on Friday")
+        // (Something said since may joined: her joining is a change of the room too.)
+        try await bea.send("the glazes are in", to: roomId)
+        let before = message("the glazes are in")
+        XCTAssertTrue(before.waitForExistence(timeout: 30), "what was said since")
         // The line under the message: the room's own beginning may stand in one above it.
         let closed = app.buttons.matching(identifier: "room-changes"), opened = app.buttons.matching(identifier: "room-changes-open")
         func under(_ lines: XCUIElementQuery) -> XCUIElement? {
@@ -74,10 +77,8 @@ final class RoomChangesTests: FurnitureTest {
             app.launchArguments = ["--mute", "-brightness", look]
             app.launch()
             XCTAssertTrue(before.waitForExistence(timeout: 60), "the conversation, in \(look)")
-            // (Four now that all was read: the line of what is new no longer stands between them
-            // and may's joining.)
             try await eventually("the line, closed again in an app started anew") {
-                ["3 room changes", "4 room changes"].contains(under(closed)?.label)
+                under(closed)?.label == "3 room changes"
             }
             settle()
             shot("room-changes-\(look)")
@@ -155,8 +156,11 @@ final class RoomChangesTests: FurnitureTest {
         // At the end: what opens is in sight, over the box, and so is its line.
         app.buttons["jump-latest"].coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
         try await eventually("at the latest") { inSight(message(line(100))) }
+        // (Below a message sent since ada joined: her joining is a change of the room too.)
+        try await rob.send(line(101), to: roomId)
+        let last = message(line(101))
+        try await eventually("the latest message") { inSight(last) }
         try await change(5)
-        let last = message(line(100))
         try await eventually("five changes in a line at the end") {
             closed.allElementsBoundByIndex.last?.label == "5 room changes" && inSight(last)
         }
