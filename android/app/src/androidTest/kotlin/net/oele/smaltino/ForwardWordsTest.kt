@@ -11,7 +11,6 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -61,11 +60,10 @@ class ForwardWordsTest : AppTest() {
             token,
         )
         signIn("ana$run", "ana-secret-1")
-        listed("Kiln")
+        waitFor("the kiln in the list", hasText("Kiln"))
         // One that is encrypted among them.
         runBlocking { account.everyone().single().createRoom("Shed", emptyList(), true, null) }
-        listed("Shed")
-        listed("Kiln")
+        waitFor("the shed in the list", hasText("Shed"))
         app.onNodeWithText("Kiln").performClick()
         waitFor("the message", hasText(glaze))
 
@@ -138,7 +136,7 @@ class ForwardWordsTest : AppTest() {
 
         // Only blanks: the message goes alone.
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
-        listed("Kiln")
+        waitFor("the kiln in the list again", hasText("Kiln"))
         app.onNodeWithText("Kiln").performClick()
         waitFor("the message again", hasText(glaze))
         choose()
@@ -148,19 +146,6 @@ class ForwardWordsTest : AppTest() {
         app.onNodeWithTag("send-to").performClick()
         waitFor("said so", hasText(t("Forwarded to {room}.", "room" to "Notes")))
         assertEquals(listOf("for **Bo**\nand me", glaze, glaze), there().map { it.getString("body") })
-    }
-
-    /**
-     * Waits for a conversation among the newest ones, at the top of the list: of more than fill
-     * the screen some can come in above those that were there first, out of sight, as the list
-     * keeps the row that was at its top in view.
-     */
-    private fun listed(name: String) {
-        waitFor("the list of rooms", hasTestTag("conversation-list"))
-        waitUntil("$name in the list") {
-            app.onNodeWithTag("conversation-list").performScrollToIndex(0)
-            app.onAllNodes(hasText(name)).fetchSemanticsNodes().isNotEmpty()
-        }
     }
 
     /** An access token for `name`, from a sign-in over the API: another device of theirs. */

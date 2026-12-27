@@ -14,9 +14,12 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +86,28 @@ fun filled(holds: Boolean): Boolean {
         }
     }
     return once
+}
+
+/**
+ * The state of a list that stays at its top where it stands there, whatever comes in above
+ * the row that was first; [first] is the key of the first row it has now. By itself a list
+ * holds on to the row that was first in sight: a conversation that moved to the top as
+ * something was said in it stood above the edge, out of sight.
+ */
+@Composable
+fun keepingItsTop(first: Any?): LazyListState {
+    val state = rememberLazyListState()
+    val was = remember { arrayOf(first) }
+    // Before the list is measured with its new rows. Not while the reader moves it.
+    SideEffect {
+        if (was[0] != first) {
+            was[0] = first
+            if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 && !state.isScrollInProgress) {
+                state.requestScrollToItem(0)
+            }
+        }
+    }
+    return state
 }
 
 /**

@@ -576,6 +576,7 @@ fun RoomsScreen(
                         val railed = sections.flatMap { (_, holds) -> listed.filter(holds) }
                         LazyColumn(
                             Modifier.fillMaxSize().clipToBounds().testTag("conversation-rail"),
+                            state = keepingItsTop(railed.firstOrNull()?.id),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             contentPadding = PaddingValues(bottom = Space.l),
                         ) {
@@ -637,9 +638,16 @@ fun RoomsScreen(
                     // A room that moves up the list, comes or goes, does so in sight, and so do
                     // the headings as sections come, go and fold; not as the list first shows.
                     val settled = filled(true)
-                    LazyColumn(Modifier.fillMaxSize().clipToBounds().testTag("conversation-list"), contentPadding = PaddingValues(bottom = UNDER_FAB)) {
-                        val sections = if (filters.isEmpty()) conversationSections
-                            else listOf(CONVERSATIONS to { _: RoomSummary -> true })
+                    val sections = if (filters.isEmpty()) conversationSections
+                        else listOf(CONVERSATIONS to { _: RoomSummary -> true })
+                    val first = sections.firstNotNullOfOrNull { (title, holds) ->
+                        listed.firstOrNull(holds)?.let { if (title == CONVERSATIONS) it.id else "section $title" }
+                    }
+                    LazyColumn(
+                        Modifier.fillMaxSize().clipToBounds().testTag("conversation-list"),
+                        state = keepingItsTop(first),
+                        contentPadding = PaddingValues(bottom = UNDER_FAB),
+                    ) {
                         for ((title, holds) in sections) {
                             val section = listed.filter(holds)
                             if (section.isEmpty()) continue
