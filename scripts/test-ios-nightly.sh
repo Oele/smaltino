@@ -8,7 +8,7 @@ trap 'echo "iOS nightly fixture failed on line $LINENO" >&2' ERR
 fixture_home=$sandbox/home
 bin=$fixture_home/.local/bin
 mkdir -p "$bin" "$fixture_home/.cargo/git/db/vermiculatum-fixture" "$sandbox/scripts"
-cp "$scripts"/{ios,ios-nightly}.sh "$sandbox/scripts/"
+cp "$scripts"/{ios,ios-nightly}.sh "$scripts"/ios-rounds.py "$sandbox/scripts/"
 cd "$sandbox"
 cat > "$bin/git" <<'GIT'
 #!/bin/sh
@@ -50,6 +50,10 @@ case "$command" in
             "$(date +%s)" "$((passed + failed))" "$passed" "$failed" > "plan/$server.result"
         exit "$failed" ;;
     *'xcresulttool get test-results summary '*)
+        # A numbered round is read before the report. Save the simulated errors for that report.
+        case "$command" in
+            *"results-$server."*".xcresult"*) cat "plan/$server.result"; exit ;;
+        esac
         # A previous attempt's bundle may still be on the Mac.
         touch "$step/$server.queried"
         if [ -f "$step/$server.summary-error-once" ]; then
@@ -90,8 +94,8 @@ package=ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.
 mkdir -p "$(dirname "$package")"
 touch "$package"
 mkdir -p ios/SmaltinoUITests
-printf 'final class AbcTests: AppTest {\n}\n\nclass RoomTest: AppTest {\n}\n' > ios/SmaltinoUITests/Abc.swift
-printf 'final class KilnTests: RoomTest {\n}\n\nfinal class WheelTests: RoomTest {\n}\n' > ios/SmaltinoUITests/Kiln.swift
+printf 'final class AbcTests: AppTest {\n    func testOne() {}\n}\n\nclass RoomTest: AppTest {\n}\n' > ios/SmaltinoUITests/Abc.swift
+printf 'final class KilnTests: RoomTest {\n    func testOne() {}\n}\n\nfinal class WheelTests: RoomTest {\n    func testOne() {}\n}\n' > ios/SmaltinoUITests/Kiln.swift
 out=.lab/ios-nightly
 day=$out/2026-12-05
 mkdir -p .lab/ios "$out" plan/{first,retry}

@@ -8,6 +8,8 @@ to=$tmp/home/src/smaltino
 mkdir -p "$tmp"/{bin,from/{scripts,crates,ios}} "$to"/{crates,ios/{build,generated,xcuserdata}}
 cp "$(dirname "$0")/ios.sh" "$tmp/from/scripts/"
 cd "$tmp/from"
+# The sync reads the pinned revision before looking for a local Cargo mirror.
+touch Cargo.lock
 cat > "$tmp/bin/git" <<'GIT'
 #!/bin/sh
 [ "$1" = ls-files ] && find scripts crates ios -type f
