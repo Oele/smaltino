@@ -287,6 +287,7 @@ case "$command" in
         wanted=("$@")
         [ $# -gt 0 ] || IFS=, read -ra wanted <<< "${SMALTINO_IOS_TEST:-}"
 
+        test_on_phone() {
         # The lab server, and the way to it from the phone: this desktop's address on the
         # network the Mac (and the phone, on the same Wi-Fi) is on.
         url=$(LAB_SERVER=$server scripts/lab.sh url)
@@ -435,6 +436,17 @@ for f in s.get("testFailures", []):
     print("FAILED %s: %s" % (f.get("testIdentifierString"), f.get("failureText", "").splitlines()[0] if f.get("failureText") else ""))' "$summary" 2> /dev/null || true
         [ "$status" -eq 0 ] || echo "ios-$server on $phone failed: $log" >&2
         exit "$status"
+        }
+        if [ "$server" = restarts ]; then
+            # Share the restart fixture through EXIT cleanup. Only this shell
+            # keeps the descriptor, even when the lab starts a lasting process.
+            exec {restart_fd}>"$lab/test-android-restarts.lock"
+            trap 'finish {restart_fd}>&-' EXIT
+            flock "$restart_fd"
+            test_on_phone {restart_fd}>&-
+        else
+            test_on_phone
+        fi
         ;;
     forget) scripts/ios.sh forget ;;
     *) sed -n '2,20p' "$0" >&2; exit 2 ;;

@@ -198,6 +198,31 @@ tunnel() {
         || { echo "no tunnel to the Mac for port $port" >&2; return 1; }
 }
 
+# Hold the Android restart lock from startup through this simulator's cleanup.
+# Only the supervising shell keeps it. The lab and persistent tunnels must not.
+lock_restarts() {
+    if [ "$1" = restarts ] && [ -z "${restarts_locked:-}" ]; then
+        exec 8> .lab/test-android-restarts.lock
+        flock 8
+        restarts_locked=1
+    fi
+}
+
+launch_tests() {
+    if [ "$1" = restarts ]; then
+        # The child inherits the startup lock. A second such run takes its own turn.
+        (
+            lock_restarts "$1"
+            (exec 8>&-; run_tests "$@")
+            exec 8>&-
+        ) &
+        exec 8>&-
+        restarts_locked=
+    else
+        (exec 8>&-; run_tests "$@") &
+    fi
+}
+
 # Runs the tests against one lab server in one simulator, and fetches their pictures. Several
 # of these go at the same time, so what xcodebuild says goes to a file of the run's own.
 # Needs $xctestrun, $mac_home and $only, as `test` below sets them.
@@ -265,13 +290,6 @@ run_tests() {
         local gateway=${SMALTINO_IOS_APPLE#*://}
         gateway=${gateway%%/*}
         tunnel "${gateway##*:}" "${gateway%:*}"
-    fi
-    # The lab server that a test restarts in the middle of a call: one such run at a time
-    # on the whole machine, whichever app's (the lock is scripts/test-android.sh's too). It
-    # is held until this run is over.
-    if [ "$server" = restarts ]; then
-        exec 8> .lab/test-android-restarts.lock
-        flock 8
     fi
     # The lab proxy, on a port of its own choosing, for what a test cannot get at from the
     # Mac: the mail the lab server sent (the code for an email address), as the Android
@@ -387,7 +405,7 @@ case "$command" in
         if [ -z "${SMALTINO_IOS_TEST:-}" ] && [ -z "${SMALTINO_IOS_LOCKED:-}" ]; then
             lock=$(readlink -f .lab)/ios-whole-suite.lock
             flock -n "$lock" true || echo "waiting for another whole iOS suite to end ($lock)" >&2
-            SMALTINO_IOS_LOCKED=1 exec flock "$lock" "$PWD/scripts/ios.sh" test "$@"
+            SMALTINO_IOS_LOCKED=1 exec flock -o "$lock" "$PWD/scripts/ios.sh" test "$@"
         fi
         # How long this run took goes into .lab/rounds.log.
         . scripts/timing.sh
@@ -443,8 +461,10 @@ case "$command" in
         mkdir -p "$kept"
         # The lab servers first, one after the other: one that does not start stops this
         # here, before any run is under way.
+        restarts_locked=
         for server in "${servers[@]}"; do
-            LAB_SERVER=$server scripts/lab.sh start > /dev/null
+            lock_restarts "$server"
+            LAB_SERVER=$server scripts/lab.sh start 8>&- > /dev/null
         done
         # A whole suite runs its servers one after the other. Side by side (two simulators,
         # each with its copies for the workers) took 52 to 59 minutes and failed four whole
@@ -464,14 +484,14 @@ case "$command" in
                 fi
                 # (In the background and waited for at once: as part of `||` the function
                 # would run without `set -e`, and go on past a step that failed.)
-                run_tests "${servers[$i]}" "${simulators[$i]}" &
+                launch_tests "${servers[$i]}" "${simulators[$i]}"
                 wait $! || status=1
             done
             exit "$status"
         fi
         runs=()
         for i in "${!servers[@]}"; do
-            run_tests "${servers[$i]}" "${simulators[$i]}" &
+            launch_tests "${servers[$i]}" "${simulators[$i]}"
             runs+=($!)
         done
         for run in "${runs[@]}"; do

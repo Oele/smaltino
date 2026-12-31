@@ -23,6 +23,8 @@
 # say more, for scripts/condense-log.py to read, at the price of a slower loop.
 # Exit status 1 if anything failed.
 set -euo pipefail
+# A browser loop must never restart a server, even when called from a restart run.
+unset SMALTINO_LAB_RESTARTS
 cd "$(dirname "$0")/.."
 root=$PWD
 what=${1:-all}

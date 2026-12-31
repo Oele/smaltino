@@ -21,6 +21,8 @@
 # half an hour) or dies is not run again, and fails the check; so do more than ten failed
 # tests in one program or one browser run: that is no flake.
 set -euo pipefail
+# Only restart_tests may enable the browser test that restarts a server.
+unset SMALTINO_LAB_RESTARTS
 cd "$(dirname "$0")/.."
 root=$PWD
 # How long this run took goes into .lab/rounds.log.
@@ -36,12 +38,19 @@ servers=(asaroton)
 [ -n "${SMALTINO_SKIP_SYNAPSE:-}" ] || servers+=(synapse)
 # Or the servers named, for one after the other on a machine that both at once make too hot.
 [ -z "${SMALTINO_CHECK_SERVERS:-}" ] || read -r -a servers <<< "$SMALTINO_CHECK_SERVERS"
+start_lab() {
+    if [ "$1" = restarts ]; then
+        mkdir -p .lab
+        LAB_SERVER=restarts flock -o .lab/test-android-restarts.lock scripts/lab.sh start > /dev/null
+    else
+        LAB_SERVER=$1 scripts/lab.sh start > /dev/null
+    fi
+}
 for server in "${servers[@]}"; do
-    LAB_SERVER=$server scripts/lab.sh start > /dev/null
+    start_lab "$server"
 done
-# And an asaroton of their own for the tests that take the homeserver down in the middle of
-# a call: there they cut nobody else's calls, and run beside the rest.
-LAB_SERVER=restarts scripts/lab.sh start > /dev/null
+# This server has its own calls, separate from the primary labs.
+start_lab restarts
 # And the third one, where sign-ins are an authentication service's (scripts/lab-mas.sh):
 # for the tests of signing in at a server's own page. It is the same for every run of
 # the core's tests; among the browser's runs the first one has it.
@@ -57,14 +66,31 @@ SMALTINO_OAUTH_LAB_URL=$(scripts/lab-oauth.sh url)
 export SMALTINO_OAUTH_LAB_URL
 
 # Runs "$@" with the environment of one lab server.
+# Hold the same lock as the mobile runners until the command and its
+# retries finish. A restarted server must never inherit the lock.
 against() {
+    if [ "$1" != restarts ]; then
+        on_lab "$@"
+        return
+    fi
+    (
+        exec 8> .lab/test-android-restarts.lock || exit 1
+        flock 8 || exit 1
+        on_lab "$@" 8>&-
+    )
+}
+on_lab() {
     local server=$1
     shift
-    LAB_SERVER=$server \
-    SMALTINO_LAB_URL=$(LAB_SERVER=$server scripts/lab.sh url) \
-    SMALTINO_KNOWN_ISSUES=$(LAB_SERVER=$server scripts/lab.sh issues) \
-    SMALTINO_LAB_MAIL=$(LAB_SERVER=$server scripts/lab.sh mail) \
-        "$@"
+    local -x LAB_SERVER="$server" SMALTINO_LAB_URL SMALTINO_KNOWN_ISSUES SMALTINO_LAB_MAIL
+    # Another caller may have restarted this fixture since the early check.
+    if [ "$server" = restarts ]; then
+        scripts/lab.sh start > /dev/null || return $?
+    fi
+    SMALTINO_LAB_URL=$(scripts/lab.sh url) || return $?
+    SMALTINO_KNOWN_ISSUES=$(scripts/lab.sh issues) || return $?
+    SMALTINO_LAB_MAIL=$(scripts/lab.sh mail) || return $?
+    "$@"
 }
 
 # Every text the clients show has its Dutch and its Spanish (and so has every entry of what

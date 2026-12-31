@@ -88,6 +88,20 @@ else
     [ -n "${SMALTINO_SKIP_SYNAPSE:-}" ] || servers+=(synapse)
 fi
 
+# Check the whole selection before splitting it between devices. The separate
+# restart_test for an unfiltered asaroton run always uses its own server.
+case "${SMALTINO_ANDROID_RESTARTS:-}" in
+    ""|0) ;;
+    1)
+        for server in "${servers[@]}"; do
+            if [ "$server" != restarts ]; then
+                echo "SMALTINO_ANDROID_RESTARTS=1 requires the restarts server (got $server)" >&2
+                exit 2
+            fi
+        done ;;
+    *) echo "SMALTINO_ANDROID_RESTARTS must be 0 or 1" >&2; exit 2 ;;
+esac
+
 # One run at a time on a device: a second run for the same device waits for the first,
 # and runs on different devices do not wait for each other. flock itself holds the lock
 # (-o), not what this script starts: a lab server started here lives on after it.
@@ -166,8 +180,11 @@ status=0
 installed=
 logcat=
 watching=
+restart_lock_open=
 finish() {
     local ended=$?
+    # A failed setup leaves the lock open when errexit runs this trap.
+    [ -z "$restart_lock_open" ] || exec 7>&-
     # (Stopped in the middle of a run, its reader of the device's log would live on.)
     [ -z "$logcat" ] || kill "$logcat" 2> /dev/null || true
     [ -z "$watching" ] || kill "$watching" 2> /dev/null || true
@@ -438,7 +455,19 @@ restart_test() {
     wait "$PROXY_PID" 2> /dev/null || true
 }
 
-for server in "${servers[@]}"; do
+# Hold the shared restart lock in this shell across setup, both test runs
+# and cleanup. Close its descriptor in everything the test starts.
+with_restart_lock() {
+    exec 7> .lab/test-android-restarts.lock
+    restart_lock_open=1
+    flock 7
+    "$@" 7>&-
+    exec 7>&-
+    restart_lock_open=
+}
+
+run_server() {
+    local server=$1
     LAB_SERVER=$server scripts/lab.sh start > /dev/null
     url=$(LAB_SERVER=$server scripts/lab.sh url)
     port=${url##*:}
@@ -456,7 +485,9 @@ for server in "${servers[@]}"; do
     [ "${SMALTINO_ANDROID_A11Y:-}" != off ] || arguments+=(-e smaltinoA11y off)
     # The test that restarts the lab's SFU and homeserver in the middle of a call runs only
     # when asked for: by itself, at the end (below), or with this when one class is asked for.
-    [ -z "${SMALTINO_ANDROID_RESTARTS:-}" ] || arguments+=(-e smaltinoRestarts 1)
+    if [ "$server" = restarts ] && [ "${SMALTINO_ANDROID_RESTARTS:-}" = 1 ]; then
+        arguments+=(-e smaltinoRestarts 1)
+    fi
     # One class of tests only, by its full name, for looking into one of them.
     [ -z "${SMALTINO_ANDROID_CLASS:-}" ] || arguments+=(-e class "$SMALTINO_ANDROID_CLASS")
     # The app started in another language (nl, es), as LanguageWalkTest's run below has it:
@@ -510,12 +541,7 @@ for server in "${servers[@]}"; do
         arguments+=(-e smaltinoNtfy "http://localhost:$ntfy_port")
         [ "$server" != asaroton ] || arguments+=(-e smaltinoNtfyGateway "http://127.0.0.2:$ntfy_port/_matrix/push/v1/notify")
     fi
-    # The lab server that a test restarts in the middle of a call: one run against it at a
-    # time on the whole machine, whichever app's (as `restart_test`, and scripts/ios.sh). Not
-    # handed on to what the run starts.
-    [ "$server" != restarts ] || { exec 7> .lab/test-android-restarts.lock; flock 7; }
-    instrument "$server" "${arguments[@]}" 7>&-
-    [ "$server" != restarts ] || exec 7>&-
+    instrument "$server" "${arguments[@]}"
     # And once more, the app started in another language, for the one test that walks
     # through everything that switches (LanguageWalkTest): unless one class was asked for.
     # (Where two devices share the servers, on the first of them.)
@@ -529,13 +555,18 @@ for server in "${servers[@]}"; do
     for p in "${sfu[@]}"; do unreverse "$p"; done
     kill "$PROXY_PID" 2> /dev/null || true
     wait "$PROXY_PID" 2> /dev/null || true
+}
+
+for server in "${servers[@]}"; do
+    if [ "$server" = restarts ]; then
+        with_restart_lock run_server "$server"
+    else
+        run_server "$server"
+    fi
     # Last: the test that restarts a server (see `restart_test`). One at a time on the
     # whole machine, whatever the device: there is one such server.
     if [ -z "${SMALTINO_ANDROID_CLASS:-}" ] && [ "$server" = asaroton ]; then
-        exec 9> .lab/test-android-restarts.lock
-        flock 9
-        restart_test "$server" 9>&-
-        exec 9>&-
+        with_restart_lock restart_test "$server"
     fi
 done
 exit "$status"
