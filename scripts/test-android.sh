@@ -181,8 +181,21 @@ installed=
 logcat=
 watching=
 restart_lock_open=
+reversed=()
+declare -A own_reverse=()
+PROXY_PID=
+stop_proxy() {
+    local pid=${PROXY_PID:-}
+    [ -n "$pid" ] || return 0
+    kill "$pid" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
+    PROXY_PID=
+}
 finish() {
     local ended=$?
+    # A setup or instrument failure may have skipped the usual cleanup.
+    stop_proxy 7>&-
+    clear_reverses 7>&- || echo "android: could not clean up every reverse on $ANDROID_SERIAL" >&2
     # A failed setup leaves the lock open when errexit runs this trap.
     [ -z "$restart_lock_open" ] || exec 7>&-
     # (Stopped in the middle of a run, its reader of the device's log would live on.)
@@ -203,17 +216,43 @@ trap finish EXIT
 # is gone is started again, once in a run (`revive`), and what the run had not finished runs
 # once more, said as such (`instrument`).
 revived=
-# The ports reversed to this machine, to be reversed again on an emulator started anew.
-reversed=()
+# Remember all ports for an emulator started anew, but only remove mappings
+# this test added. A peer can already have set up the same port (e.g. ntfy).
+reverse_target() {
+    "$adb" reverse --list | awk -v port="tcp:$1" 'NF >= 2 && $(NF-1) == port { print $NF }'
+}
 reverse() {
-    "$adb" reverse "tcp:$1" "tcp:$1" > /dev/null
+    local target
+    [[ "$1" =~ ^[0-9]+$ ]] || return 1
+    target=$(reverse_target "$1") || return 1
+    if [ -z "$target" ]; then
+        "$adb" reverse --no-rebind "tcp:$1" "tcp:$1" > /dev/null || return 1
+        # A previously borrowed mapping stays borrowed across a reboot.
+        [[ " ${reversed[*]} " == *" $1 "* ]] || own_reverse[$1]=1
+    elif [ "$target" != "tcp:$1" ]; then
+        echo "android: tcp:$1 on $ANDROID_SERIAL already leads elsewhere" >&2
+        return 1
+    fi
     [[ " ${reversed[*]} " == *" $1 "* ]] || reversed+=("$1")
 }
-unreverse() {
-    local kept_ports=() p
-    "$adb" reverse --remove "tcp:$1" > /dev/null 2>&1 || true
-    for p in "${reversed[@]}"; do [ "$p" = "$1" ] || kept_ports+=("$p"); done
-    reversed=("${kept_ports[@]}")
+clear_reverses() {
+    local p target failed=() changed=
+    for p in "${reversed[@]}"; do
+        [ -n "${own_reverse[$p]:-}" ] || continue
+        if ! target=$(reverse_target "$p") ||
+           { [ "$target" = "tcp:$p" ] && ! "$adb" reverse --remove "tcp:$p" > /dev/null; }; then
+            echo "android: could not release tcp:$p on $ANDROID_SERIAL" >&2
+            failed+=("$p")
+        else
+            unset 'own_reverse[$p]'
+            if [ -n "$target" ] && [ "$target" != "tcp:$p" ]; then
+                echo "android: tcp:$p on $ANDROID_SERIAL was remapped, leaving it alone" >&2
+                changed=1
+            fi
+        fi
+    done
+    reversed=("${failed[@]}")
+    [ "${#failed[@]}" -eq 0 ] && [ -z "$changed" ]
 }
 alive() {
     [ "$("$adb" get-state 2> /dev/null)" = device ] \
@@ -234,7 +273,17 @@ revive() {
     [ -z "$revived" ] || { echo "android: $ANDROID_SERIAL ($name) died a second time in this run: not started again" >&2; return 1; }
     revived=1
     echo "android: $ANDROID_SERIAL ($name) is gone; starting it again (its log goes to .lab/emulator-deaths/)" >&2
+    # Ownership ends with the old emulator. Restore borrowed ports first,
+    # even if a different port now leads somewhere else.
+    local p failed= borrowed=() ours=()
+    for p in "${reversed[@]}"; do
+        if [ -n "${own_reverse[$p]:-}" ]; then ours+=("$p"); else borrowed+=("$p"); fi
+    done
+    own_reverse=()
+    reversed=("${borrowed[@]}")
     scripts/android-emulators.sh restart "$name" >&2 || return 1
+    for p in "${borrowed[@]}"; do reverse "$p" || failed=1; done
+    [ -z "$failed" ] || return 1
     if [ -n "$installed" ]; then
         # (Under the build folder's lock: another run may be building the APKs just now.)
         exec 9> android/app/build/test-android.lock
@@ -244,8 +293,7 @@ revive() {
             || { exec 9>&-; return 1; }
         exec 9>&-
     fi
-    local p
-    for p in "${reversed[@]}"; do "$adb" reverse "tcp:$p" "tcp:$p" > /dev/null || return 1; done
+    for p in "${ours[@]}"; do reverse "$p" || return 1; done
 }
 alive || revive || { echo "$ANDROID_SERIAL is not there, or has not booted" >&2; exit 1; }
 
@@ -450,9 +498,8 @@ restart_test() {
     instrument "$1-restarts" -e smaltinoLab "$restarts" -e smaltinoSfu "$((rport + 880))" \
         -e smaltinoProxy "http://localhost:${rproxy##*:}" -e smaltinoRestarts 1 \
         -e class "net.oele.smaltino.CallsTest#aCallComesBackAfterTheServerOrTheSfuRestarts"
-    for p in "${reached[@]}"; do unreverse "$p"; done
-    kill "$PROXY_PID" 2> /dev/null || true
-    wait "$PROXY_PID" 2> /dev/null || true
+    stop_proxy
+    clear_reverses
 }
 
 # Hold the shared restart lock in this shell across setup, both test runs
@@ -531,13 +578,9 @@ run_server() {
     # reaches it at the same address. The lab asaroton reaches it at 127.0.0.2, the one
     # address of this machine that it calls (lab.sh); the lab Synapse reaches nothing here,
     # and the test plays its part. A reversal that was there before (ex-peer.py's) stays.
-    ntfy_reversed=
     if [ -n "$("$adb" shell pm path io.heckel.ntfy 2> /dev/null)" ] \
         && curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$ntfy_port/v1/health" 2> /dev/null; then
-        if ! "$adb" reverse --list | grep -q "tcp:$ntfy_port tcp:$ntfy_port"; then
-            reverse "$ntfy_port"
-            ntfy_reversed=1
-        fi
+        reverse "$ntfy_port"
         arguments+=(-e smaltinoNtfy "http://localhost:$ntfy_port")
         [ "$server" != asaroton ] || arguments+=(-e smaltinoNtfyGateway "http://127.0.0.2:$ntfy_port/_matrix/push/v1/notify")
     fi
@@ -549,12 +592,8 @@ run_server() {
         instrument "$server-nl" -e smaltinoLab "$url" -e smaltinoLanguage nl \
             -e class net.oele.smaltino.LanguageWalkTest
     fi
-    unreverse "$port"
-    unreverse "$proxy_port"
-    [ -z "$ntfy_reversed" ] || unreverse "$ntfy_port"
-    for p in "${sfu[@]}"; do unreverse "$p"; done
-    kill "$PROXY_PID" 2> /dev/null || true
-    wait "$PROXY_PID" 2> /dev/null || true
+    stop_proxy
+    clear_reverses
 }
 
 for server in "${servers[@]}"; do
