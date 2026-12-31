@@ -68,9 +68,10 @@ stamp=$(date +%Y%m%d-%H%M%S)
 out=$root/.lab/loops/$stamp
 mkdir -p "$out"
 against() {
-    local server=$1
+    local server=$1 url
     shift
-    SMALTINO_LAB_URL=$(LAB_SERVER=$server scripts/lab.sh url) \
+    url=$(LAB_SERVER=$server scripts/lab.sh url) || return 1
+    SMALTINO_LAB_URL=$url \
     SMALTINO_KNOWN_ISSUES=$(LAB_SERVER=$server scripts/lab.sh issues) \
     SMALTINO_LAB_MAIL=$(LAB_SERVER=$server scripts/lab.sh mail) \
         "$@"
@@ -137,11 +138,14 @@ if [ "$what" != browser ]; then
             pids+=($!)
         done
         for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-        : > "$out/core-$server.done"
         return "$failed"
     }
     for server in "${servers[@]}"; do
-        against "$server" core_loop "$server" > "$out/core-$server.txt" 2>&1 &
+        (
+            # Release the browser loop even when the lab URL lookup fails.
+            trap ': > "$out/core-$server.done"' EXIT
+            against "$server" core_loop "$server"
+        ) > "$out/core-$server.txt" 2>&1 &
         running[core-$server]=$!
     done
     echo "core: $core_passes passes in each of $strands strands, per server${core_until:+, none begun after $(date -d "@$core_until" +%H:%M)}"

@@ -116,6 +116,35 @@ ASAROTON_BIN="${ASAROTON_BIN:-/usr/local/bin/asaroton}"
 
 asaroton_pid() { [ -f "$LAB/$SERVER.pid" ] && kill -0 "$(cat "$LAB/$SERVER.pid")" 2>/dev/null && cat "$LAB/$SERVER.pid"; }
 
+# A lab started before its default port changed can still have a live PID.
+# Check the generated client listener and advertised URL without making a
+# request. A restart test may deliberately have frozen the process.
+asaroton_check_endpoint() {
+    case "$SERVER" in restarts | next | trial) ;; *) return 0 ;; esac
+    local config="$LAB/$SERVER.toml" configured
+    if [ ! -f "$config" ] || ! configured=$(awk -F '[:"]' '
+        /^public_base_url[[:space:]]*=/ { base = $0; bases++ }
+        /^\[/ { client = ($0 == "[listeners.client]"); sections += client }
+        client && /^bind[[:space:]]*=/ {
+            binds++
+            if ($0 ~ /^bind = "127\.0\.0\.1:[0-9]+"$/) port = $3
+        }
+        END {
+            if (sections != 1 || binds != 1 || port < 1 || port > 65535) exit 1
+            if (bases > 1 || (bases && base != "public_base_url = \"http://localhost:" port "\"")) exit 1
+            print port
+        }
+    ' "$config"); then
+        echo "Cannot verify the running $SERVER lab (pid $1). Check the client listener in $config." >&2
+        return 1
+    fi
+    if [ "$configured" != "$PORT" ]; then
+        echo "The running $SERVER lab (pid $1) is configured for port $configured, requested $PORT." >&2
+        echo "Use LAB_PORT=$configured for this lab or wait until it is idle before switching ports." >&2
+        return 1
+    fi
+}
+
 # The guard that keeps a lab asaroton's connections on this machine (scripts/lab-noegress.c
 # says why it is this and not asaroton's configuration or systemd's IPAddressDeny=):
 # NOEGRESS, noegress_build and noegress_loaded, shared with scripts/lab-oauth.sh.
@@ -146,6 +175,7 @@ asaroton_stop() {
 asaroton_restart_server() {
     local how="${1:-stop}" down="${2:-0}" p
     p=$(asaroton_pid) || { echo "the lab server $SERVER is not running" >&2; exit 1; }
+    asaroton_check_endpoint "$p" || return 1
     case "$how" in
         # (One that was frozen takes the signal once it runs again.)
         stop) kill -TERM "$p"; kill -CONT "$p" ;;
@@ -165,7 +195,11 @@ asaroton_restart_server() {
 }
 
 asaroton_start() {
-    if p=$(asaroton_pid); then echo "already running (pid $p) on $URL"; return; fi
+    if p=$(asaroton_pid); then
+        asaroton_check_endpoint "$p" || return 1
+        echo "already running (pid $p) on $URL"
+        return
+    fi
     # A server that another checkout started answers on the port, though this checkout keeps
     # no pid for it (LAB_ASAROTON_DIR unset in a worktree): a second one on the same database
     # would only stop on its address in use, after writing its config and log here, and the
@@ -257,7 +291,14 @@ asaroton_reset() {
     asaroton_start
 }
 
-asaroton_status() { if p=$(asaroton_pid); then echo "asaroton running (pid $p) on $URL"; else echo "asaroton stopped"; fi; }
+asaroton_status() {
+    if p=$(asaroton_pid); then
+        asaroton_check_endpoint "$p" || return 1
+        echo "asaroton running (pid $p) on $URL"
+    else
+        echo "asaroton stopped"
+    fi
+}
 
 # --- Synapse: the official image, state under .lab/synapse ------------------------------------
 
@@ -493,7 +534,13 @@ case "${1:-}" in
         [ "$SERVER" = synapse ] || exec env LAB_SERVER=synapse "$0" update-synapse
         synapse_update
         ;;
-    url) echo "$URL" ;;
+    url)
+        # A caller may ask for the URL before starting the server.
+        if [ "$KIND" = asaroton ] && p=$(asaroton_pid); then
+            asaroton_check_endpoint "$p" || exit 1
+        fi
+        echo "$URL"
+        ;;
     issues) echo "$ISSUES" ;;
     mail) [ "$KIND" = asaroton ] && echo "$MAIL" || true ;;
     restart-server)
@@ -511,6 +558,7 @@ case "${1:-}" in
             exec python3 scripts/lab-egress-check.py "$URL" --docker "$CONTAINER"
         fi
         p=$(asaroton_pid) || { echo "the lab server $SERVER is not running" >&2; exit 1; }
+        asaroton_check_endpoint "$p" || exit 1
         noegress_loaded "$p" || { echo "the lab server $SERVER runs without its guard (started before it was there): restart it" >&2; exit 1; }
         exec python3 scripts/lab-egress-check.py "$URL" "$LAB/$SERVER.log" "$p"
         ;;
