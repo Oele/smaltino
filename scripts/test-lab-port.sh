@@ -28,9 +28,10 @@ kill() {
 STUB
 
 check() {
-    local rc=0
+    local rc=0 prefix=()
+    if [[ $# == 4 ]]; then prefix=(--proxy-url "$4"); fi
     env -i PATH="$PWD/bin" BASH_ENV="$PWD/stub" LAB_SERVER="$server" LAB_PORT="$override" \
-        ASAROTON_BIN="$PWD/unused" /bin/bash scripts/lab.sh "$1" >out 2>err || rc=$?
+        ASAROTON_BIN="$PWD/unused" /bin/bash scripts/lab.sh "${prefix[@]}" "$1" >out 2>err || rc=$?
     if [[ $rc != "$2" ]]; then
         echo "$server $1 returned $rc, expected $2" >&2
         cat err >&2
@@ -51,6 +52,8 @@ echo 99999999 > .lab/asaroton.pid
 check url 0 http://localhost:38008
 server=synapse
 check url 0 http://localhost:38009
+check mail 0 '' http://localhost:38009
+check mail 1 '' http://localhost:38008
 for server in restarts next trial; do
     case "$server" in
         restarts) default=38308 ;;
@@ -63,6 +66,7 @@ for server in restarts next trial; do
         url=http://localhost:$port
         rm -f ".lab/$server.pid" "$config"
         check url 0 "$url"
+        check mail 1 '' http://localhost:19001
         echo 99999998 > ".lab/$server.pid"
         check url 0 "$url"
         echo 99999999 > ".lab/$server.pid"
@@ -70,7 +74,7 @@ for server in restarts next trial; do
             if [[ $bind != missing ]]; then
                 printf '[listeners.client]\n%s\n[listeners.federation]\nbind = "127.0.0.1:%s"\n' "$bind" "$port" > "$config"
             fi
-            for action in url status start restart-server egress-check; do check "$action" 1; done
+            for action in url mail status start restart-server egress-check; do check "$action" 1; done
         done
         # A second client section, duplicate bind or stale advertised URL is ambiguous.
         printf '[listeners.client]\nbind = "127.0.0.1:%s"\n' "$port" > "$config"
@@ -93,6 +97,14 @@ EOF
         check start 0 "already running (pid 99999999) on $url"
         check restart-server 97
         check egress-check 96
+        # A proxy can outlive a change of port. Even a consistent PID
+        # and listener here do not make that proxy's old URL current.
+        check restart-server 1 '' http://localhost:19001
+        check mail 1 '' http://localhost:19001
+        check restart-server 97 '' "$url"
+        mail="$PWD/.lab/mail"
+        if [[ $server == restarts ]]; then mail+=-restarts; fi
+        check mail 0 "$mail" "$url"
     done
 done
 

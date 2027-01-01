@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A reverse proxy for the lab homeservers that makes requests go wrong on purpose.
 
-usage: lab-proxy.py UPSTREAM_URL [PORT] [--follow-stdin]
+usage: lab-proxy.py UPSTREAM_URL [PORT] [--follow-stdin] [--lab=SERVER]
 
 Listens on 127.0.0.1 (on PORT, or on a free port when that is 0 or left out), prints its own
 URL as the first line of stdout and passes every request on to UPSTREAM_URL. A test signs
@@ -268,6 +268,15 @@ def story():
     return "\n".join(lines) + "\n"
 
 
+def run_lab(*words):
+    """Keep the request bound to the URL this proxy forwards to."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab.sh")
+    return subprocess.run(
+        [script, "--proxy-url", UPSTREAM.geturl().rstrip("/"), *words],
+        env={**os.environ, "LAB_SERVER": LAB}, capture_output=True, text=True,
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # clients keep their connections open
     # An answer is written in two pieces; without this the second can wait 40 ms.
@@ -531,10 +540,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("only restart-server")
         except (ValueError, KeyError, TypeError) as e:
             return self.answer_json(400, {"error": f"lab proxy: {e}"})
-        done = subprocess.run(
-            [os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab.sh"), *words],
-            env={**os.environ, "LAB_SERVER": LAB}, capture_output=True, text=True,
-        )
+        done = run_lab(*words)
         self.answer_json(200 if done.returncode == 0 else 500, {"status": done.returncode, "output": done.stdout + done.stderr})
 
 
@@ -562,10 +568,10 @@ class Handler(BaseHTTPRequestHandler):
         if not LAB:
             return self.answer_json(403, {"error": "lab proxy: started without --lab"})
         to = parse_qs(urlsplit(self.path).query).get("to", [""])[0]
-        folder = subprocess.run(
-            [os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab.sh"), "mail"],
-            env={**os.environ, "LAB_SERVER": LAB}, capture_output=True, text=True,
-        ).stdout.strip()
+        done = run_lab("mail")
+        if done.returncode:
+            return self.answer_json(500, {"error": f"lab proxy: cannot locate mail for {LAB}"})
+        folder = done.stdout.strip()
         if not folder:
             return self.answer_json(501, {"error": f"lab proxy: the lab {LAB} sends no mail"})
         found = None

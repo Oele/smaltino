@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check lab selection before any account, network or database operation."""
+"""Check lab selection before account, restart or mail operations."""
 import os
 import runpy
 import subprocess
@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 
 scripts = Path(__file__).resolve().parent
 which_server = runpy.run_path(str(scripts / "lab-admin.py"))["which_server"]
-admin = runpy.run_path(str(scripts / "lab-proxy.py"))["Handler"].admin
+Handler = runpy.run_path(str(scripts / "lab-proxy.py"))["Handler"]
+admin = Handler.admin
 
 
 class Selection(unittest.TestCase):
@@ -69,6 +70,31 @@ class Selection(unittest.TestCase):
             admin(Mock(), b'{"do":"lock","user":"@test:invalid"}')
             env = call.call_args.kwargs["env"]
             self.assertEqual((env["LAB_SERVER"], env["SMALTINO_LAB_URL"]), ("trial", url))
+
+
+class ProxyTarget(unittest.TestCase):
+    def test_restart_and_mail_use_the_proxy_address(self):
+        url = "http://localhost:17001"
+        with patch.dict(Handler.lab.__globals__, LAB="trial", UPSTREAM=urlsplit(url + "/")), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as call:
+            handler = Mock(path="/_proxy/mail?to=test")
+            prefix = [str(scripts / "lab.sh"), "--proxy-url", url]
+            Handler.lab(handler, b'{"restart":["restart-server","freeze","5"]}')
+            self.assertEqual(call.call_args.args[0], [*prefix, "restart-server", "freeze", "5"])
+            self.assertEqual(call.call_args.kwargs["env"]["LAB_SERVER"], "trial")
+            Handler.mail(handler)
+            self.assertEqual(call.call_args.args[0], [*prefix, "mail"])
+            self.assertEqual(call.call_args.kwargs["env"]["LAB_SERVER"], "trial")
+            self.assertEqual(handler.answer_json.call_args.args[0], 501)
+
+    def test_failed_mail_lookup_never_reads_its_output(self):
+        handler = Mock(path="/_proxy/mail?to=test")
+        with patch.dict(Handler.mail.__globals__, LAB="next", UPSTREAM=urlsplit("http://localhost:17001")), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1, "/unused", "")), \
+                patch("os.path.isdir", return_value=False) as directory:
+            Handler.mail(handler)
+            directory.assert_not_called()
+            self.assertEqual(handler.answer_json.call_args.args[0], 500)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@
 #                                            asaroton only: the homeserver, and the SFU inside
 #                                            it, go down in the middle of what uses them and
 #                                            come up again, or stop answering (see below)
+#   scripts/lab.sh --proxy-url URL mail | restart-server ...
+#                                            require the proxy's upstream to match this lab
 #   scripts/lab.sh egress-check              shows that the running server pushes to nothing
 #                                            off this machine (see below)
 #
@@ -55,14 +57,7 @@ fi
 # the one check that such a bug breaks, if it does so by name (`known_issue` in the tests)
 # and says so in its output. Take an entry out when its issue is closed: the check then
 # counts again.
-# Using the lab is being at work, which comes before the nightly soak (scripts/at-work.sh).
-# Asking what it is (status, url, issues, mail) is not: a look at the lab at night stopped
-# the soak of 25 November.
-case "${1:-}" in
-    status | url | issues | mail) ;;
-    *) "$(dirname "$0")/at-work.sh" ;;
-esac
-
+#
 # KIND is what runs (asaroton or synapse); an asaroton keeps its files and its database
 # under names of its own, so that two of them stand beside each other.
 case "$SERVER" in
@@ -86,6 +81,29 @@ URL="http://localhost:$PORT"
 # Where a lab asaroton puts the mail it sends (codes for adding an address), one file each.
 MAIL="$LAB/mail"
 [ "$SERVER" != restarts ] || MAIL="$LAB/mail-restarts"
+
+# A device's proxy may still be forwarding to a previous port. Compare
+# here, in the invocation that handles its request. An older lab.sh
+# rejects the leading option before it can dispatch the command.
+if [[ ${1:-} == --proxy-url ]]; then
+    case "${3:-}" in
+        mail | restart-server) ;;
+        *) echo "--proxy-url requires a URL and mail or restart-server" >&2; exit 2 ;;
+    esac
+    if [[ $2 != "$URL" ]]; then
+        echo "The proxy URL does not match the $SERVER lab on port $PORT." >&2
+        exit 1
+    fi
+    shift 2
+fi
+
+# Using the lab is being at work, which comes before the nightly soak (scripts/at-work.sh).
+# Asking what it is (status, url, issues, mail) is not: a look at the lab at night stopped
+# the soak of 25 November.
+case "${1:-}" in
+    status | url | issues | mail) ;;
+    *) "$(dirname "$0")/at-work.sh" ;;
+esac
 
 # Who Synapse runs as inside its container, so that what it writes into the lab's folders
 # stays the user's own: the user's own ids under Docker run by root; root under rootless
@@ -534,15 +552,18 @@ case "${1:-}" in
         [ "$SERVER" = synapse ] || exec env LAB_SERVER=synapse "$0" update-synapse
         synapse_update
         ;;
-    url)
+    url | mail)
         # A caller may ask for the URL before starting the server.
         if [ "$KIND" = asaroton ] && p=$(asaroton_pid); then
             asaroton_check_endpoint "$p" || exit 1
         fi
-        echo "$URL"
+        if [ "$1" = url ]; then
+            echo "$URL"
+        elif [ "$KIND" = asaroton ]; then
+            echo "$MAIL"
+        fi
         ;;
     issues) echo "$ISSUES" ;;
-    mail) [ "$KIND" = asaroton ] && echo "$MAIL" || true ;;
     restart-server)
         [ "$KIND" = asaroton ] || { echo "only a lab asaroton has an SFU of its own" >&2; exit 2; }
         asaroton_restart_server "${2:-stop}" "${3:-0}"
