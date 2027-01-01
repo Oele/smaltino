@@ -551,7 +551,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_json(400, {"error": f"lab proxy: {e}"})
         done = subprocess.run(
             [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab-admin.py"), what, user],
-            env={**os.environ, "LAB_SERVER": LAB}, capture_output=True, text=True,
+            env={**os.environ, "LAB_SERVER": LAB, "SMALTINO_LAB_URL": UPSTREAM.geturl()},
+            capture_output=True, text=True,
         )
         self.answer_json(200 if done.returncode == 0 else 500, {"status": done.returncode, "output": done.stdout + done.stderr})
 

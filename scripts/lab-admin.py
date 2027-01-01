@@ -3,8 +3,8 @@
 
 usage: scripts/lab-admin.py suspend|unsuspend|lock|unlock USER_ID
 
-Which lab server: the one named in LAB_SERVER (scripts/lab.sh), or else the one whose address
-is SMALTINO_LAB_URL. A test on a device, which cannot run this, asks the lab proxy
+Use the server named in LAB_SERVER (required with LAB_PORT) or look it up by SMALTINO_LAB_URL.
+If both are set, they must agree. A test on a device, which cannot run this, asks the lab proxy
 (POST /_proxy/admin), which runs it for the server it was started for.
 
 The admin is an account of the lab's own, `smaltino-lab-admin`, made once and kept: on a lab
@@ -29,7 +29,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAB = os.path.join(ROOT, ".lab")
-SERVERS = ("asaroton", "synapse", "restarts", "next")
+SERVERS = ("asaroton", "synapse", "restarts", "next", "trial")
 NAME = "smaltino-lab-admin"
 PASSWORD = "smaltino-lab-admin-secret"
 # scripts/lab.sh: the Synapse container and the server names.
@@ -45,12 +45,23 @@ def lab_url(server: str) -> str:
 
 def which_server() -> tuple[str, str]:
     named = os.environ.get("LAB_SERVER")
+    wanted = os.environ.get("SMALTINO_LAB_URL")
     if named:
-        return named, lab_url(named)
-    wanted = os.environ.get("SMALTINO_LAB_URL", "").rstrip("/")
+        url = lab_url(named)
+        if wanted is not None and wanted.rstrip("/") != url.rstrip("/"):
+            sys.exit(f"lab-admin: SMALTINO_LAB_URL does not match the {named} lab")
+        return named, url
+    # An override gives every candidate the same address. Taking the first
+    # match would use the primary lab's admin and database for another lab.
+    if os.environ.get("LAB_PORT"):
+        sys.exit("lab-admin: set LAB_SERVER when using LAB_PORT")
     for server in SERVERS:
-        url = lab_url(server)
-        if url.rstrip("/") == wanted:
+        try:
+            url = lab_url(server)
+        except subprocess.CalledProcessError:
+            # A stale listener on a different lab need not prevent this lookup.
+            continue
+        if wanted and url.rstrip("/") == wanted.rstrip("/"):
             return server, url
     sys.exit(f"lab-admin: no lab server at {wanted!r}; set LAB_SERVER or SMALTINO_LAB_URL")
 
