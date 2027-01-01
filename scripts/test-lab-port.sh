@@ -6,7 +6,7 @@ tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'echo "Port check failed on line $LINENO" >&2' ERR
 mkdir "$tmp"/{.lab,bin,scripts}
-cp "$(dirname "$0")/lab.sh" "$tmp/scripts/"
+cp "$(dirname "$0")"/{lab,fuzz}.sh "$tmp/scripts/"
 cd "$tmp"
 for tool in dirname cat awk; do ln -s "$(command -v "$tool")" "bin/$tool"; done
 printf '#!/bin/sh\nexit 0\n' > scripts/at-work.sh
@@ -95,3 +95,38 @@ EOF
         check egress-check 96
     done
 done
+
+# Fuzzing keeps going after individual rounds fail. A refused lab, however,
+# must stop it before it starts a client or tries to use another endpoint.
+mkdir web
+for tool in mkdir seq date grep head rm; do ln -s "$(command -v "$tool")" "bin/$tool"; done
+cat > scripts/lab.sh <<'STUB'
+#!/bin/sh
+echo "$1" >> calls
+case "$1" in
+    url) echo http://localhost:19001; exit "$URL_STATUS" ;;
+    start) exit "$START_STATUS" ;;
+    *) exit 99 ;;
+esac
+STUB
+cat > bin/pnpm <<'STUB'
+#!/bin/sh
+echo "$SMALTINO_LAB_URL" >> ../calls
+echo "seed 1"
+STUB
+chmod +x scripts/lab.sh bin/pnpm
+
+check_fuzz() {
+    local rc=0
+    : > calls
+    env -i PATH="$PWD/bin" SMALTINO_SOAK=1 URL_STATUS="$1" START_STATUS="$2" \
+        /bin/bash scripts/fuzz.sh web 1 >out 2>err || rc=$?
+    if [[ $rc != "$3" || $(cat calls) != "$4" ]]; then
+        echo "fuzz returned $rc, expected $3. Calls:" >&2
+        cat calls err >&2
+        exit 1
+    fi
+}
+check_fuzz 16 0 16 url
+check_fuzz 0 17 17 $'url\nstart'
+check_fuzz 0 0 0 $'url\nstart\nhttp://localhost:19001'

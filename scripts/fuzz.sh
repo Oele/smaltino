@@ -19,8 +19,8 @@ cd "$(dirname "$0")/.."
 [ -n "${SMALTINO_SOAK:-}" ] || scripts/at-work.sh 2> /dev/null || true
 logs=.lab/fuzz
 mkdir -p "$logs"
-url=$(scripts/lab.sh url)
-scripts/lab.sh start > /dev/null
+url=$(scripts/lab.sh url) || exit $?
+scripts/lab.sh start > /dev/null || exit $?
 failed=0
 
 web() {
