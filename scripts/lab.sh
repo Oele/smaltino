@@ -189,7 +189,8 @@ asaroton_stop() {
 #   freeze    it stops answering, as a process that hangs (SIGSTOP): whatever is connected
 #             to it stays connected, and what is asked of it meanwhile (a microphone to be
 #             published) is not answered. Not restarted: `restart-server kill` (or stop) does
-#             that next. It runs on by itself after SECONDS (30 if none are given), so that a
+#             that next. This needs Python with Linux pidfd support. The delay is a
+#             positive number of seconds (default 30). It resumes automatically so that a
 #             test that stopped half way leaves no server that hangs. (Not on `start`: the
 #             runs that start the lab servers do so before they wait for the test that has
 #             frozen it.)
@@ -203,10 +204,60 @@ asaroton_restart_server() {
         stop) kill -TERM "$p"; kill -CONT "$p" ;;
         kill) kill -KILL "$p" ;;
         freeze)
-            kill -STOP "$p"
-            # (Nothing of the caller's is held meanwhile: the lab proxy waits for its output.)
             [ "$down" != 0 ] || down=30
-            (sleep "$down"; kill -CONT "$p") < /dev/null > /dev/null 2>&1 &
+            # Keep one handle from STOP to CONT. A crash and replacement
+            # during the pause can give the same number to a different process.
+            python3 -IB - "$p" "$down" "$LAB/$SERVER.pid" <<'PY'
+import math, os, select, signal, sys
+from pathlib import Path
+
+pid, seconds, record = int(sys.argv[1]), float(sys.argv[2]), Path(sys.argv[3])
+if pid <= 1 or not 0 < seconds <= 2147483:
+    sys.exit("freeze needs a live server and a positive delay in seconds")
+if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+    sys.exit("freeze requires Linux pidfd support")
+
+target = os.pidfd_open(pid)
+proc = Path("/proc") / str(pid)
+if (record.read_text() != f"{pid}\n" or proc.stat().st_uid != os.getuid() or
+        proc.joinpath("cmdline").read_bytes().split(b"\0")[-3:] !=
+        [b"--config", os.fsencode(record.with_suffix(".toml")), b""]):
+    sys.exit("the process does not match the lab server")
+exited = select.poll()
+exited.register(target, select.POLLIN)
+ready, notify = os.pipe()
+if os.fork():
+    os.close(notify)
+    if os.read(ready, 1) != b"1":
+        sys.exit("could not freeze the lab server")
+    sys.exit(0)
+
+# The proxy must be able to finish reading as soon as STOP was sent.
+os.close(ready)
+with open(os.devnull, "r+b") as quiet:
+    for stream in (0, 1, 2):
+        os.dup2(quiet.fileno(), stream)
+
+def cancel(*_):
+    sys.exit(1)
+
+interrupts = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+for sig in interrupts:
+    signal.signal(sig, cancel)
+signal.pidfd_send_signal(target, signal.SIGSTOP)
+try:
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, interrupts)
+    os.write(notify, b"1")
+    os.close(notify)
+    exited.poll(math.ceil(seconds * 1000))
+finally:
+    signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+    try:
+        signal.pidfd_send_signal(target, signal.SIGCONT)
+    except ProcessLookupError:
+        pass  # The test already took down this server.
+PY
             return ;;
         *) echo "restart-server [stop|kill|freeze] [SECONDS]" >&2; exit 2 ;;
     esac
