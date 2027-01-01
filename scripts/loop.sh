@@ -105,6 +105,13 @@ against() {
         "$@"
 }
 declare -A running
+# Building the browser can fail while core jobs are already using the lab.
+# Keep the caller waiting for those jobs, even on an early exit.
+wait_for_loop_tests() {
+    local pid
+    for pid in "${running[@]}"; do wait "$pid" || true; done
+}
+trap wait_for_loop_tests EXIT
 
 if [ "$what" != browser ]; then
     # Freeze: copies of the test programs, which no later build can replace.
@@ -196,7 +203,15 @@ if [ "$what" != core ]; then
     port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
     (cd web && exec pnpm exec vite preview --outDir "$frozen/dist" --port "$port" --strictPort) > "$out/vite.log" 2>&1 &
     vite=$!
-    trap 'kill "$vite" 2> /dev/null || true; rm -rf "$frozen"' EXIT
+    finish_loop() {
+        wait_for_loop_tests
+        # Vite may have exited while the tests were running.
+        if grep -Fxq "$vite" <<< "$(jobs -pr; jobs -ps)"; then
+            kill "$vite" 2> /dev/null || true
+        fi
+        rm -rf "$frozen"
+    }
+    trap finish_loop EXIT
     for _ in $(seq 150); do
         curl -fsS "http://localhost:$port/" > /dev/null 2>&1 && break
         python3 -c 'import time; time.sleep(0.2)'
@@ -245,6 +260,7 @@ for name in $(printf '%s\n' "${!running[@]}" | sort); do
         failed=1
         printf '%-18s FAILED: %s\n' "$name" "$(grep -E 'failed:|✘' "$out/$name.txt" | head -3 | tr '\n' ' ' | cut -c1-300)"
     fi
+    unset 'running[$name]'
 done
 # The copies of the test programs are large; what is worth keeping is the logs of a failure.
 rm -rf "$out/bin"

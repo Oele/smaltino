@@ -51,6 +51,12 @@ case ${0##*/} in
         elif [[ " $* " != *' --no-run '* ]]; then echo "$SMALTINO_LAB_URL" >> "$ROOT/calls"; fi ;;
     pnpm)
         case "$RUNNER $*" in
+            'loop exec vite build '*)
+                if [[ ${FAULT:-} == vite ]]; then
+                    : > "$ROOT/waits"
+                    echo 'Vite build failed'
+                    exit 1
+                fi ;;
             'loop exec vite '*) ;;
             'loop exec playwright '*) echo "browser $SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
             *) echo 'seed 1'; echo "$SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
@@ -91,7 +97,23 @@ run_loop() {
     : > calls
     timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED=0 RUNNER=loop FAULT="$3" \
         LAB_SERVER=trial SMALTINO_LOOP_SERVERS="$2" SMALTINO_LOOP_STRANDS=1 \
-        /bin/bash -c 'kill() { wait "$1"; }; source scripts/loop.sh' scripts/loop.sh "$1" 1 1 >out 2>err || rc=$?
+        /bin/bash -c '
+            kill() { wait "$1"; }
+            if [[ $FAULT == vite ]]; then
+                # Reap the children even if the loop installs no EXIT trap.
+                trap "builtin wait" EXIT
+                wait() {
+                    builtin wait "$@" || return $?
+                    if [[ $BASHPID == $$ ]]; then
+                        local job
+                        for job in "${!running[@]}"; do
+                            if [[ ${running[$job]} == "$1" ]]; then echo "$job" >> "$ROOT/waits"; fi
+                        done
+                    fi
+                }
+            fi
+            source scripts/loop.sh
+        ' scripts/loop.sh "$1" 1 1 >out 2>err || rc=$?
     if [[ $rc != "$4" ]]; then cat out err >&2; exit 1; fi
 }
 
@@ -109,6 +131,18 @@ for fault in test log; do
     fi
     mv .lab/loops "logs-$fault"
 done
+# The build failed after both core jobs started. The parent must wait for both.
+run_loop all "next trial" vite 1
+grep -Fxq 'Vite build failed' err
+grep -Fxq 'http://next.invalid' calls
+grep -Fxq 'http://trial.invalid' calls
+if grep -q '^browser ' calls; then exit 1; fi
+if [[ $(sort waits) != $'core-next\ncore-trial' ]]; then
+    echo 'loop did not wait for both core jobs after the Vite build failed' >&2
+    exit 1
+fi
+mv .lab/loops logs-vite
+
 run_loop browser trial none 0
 grep -Fxq 'browser http://trial.invalid' calls
 for servers in 'trial trial' '   '; do

@@ -27,7 +27,19 @@ cd "$(dirname "$0")/.."
 root=$PWD
 # How long this run took goes into .lab/rounds.log.
 . scripts/timing.sh
-trap 'timing_note $?' EXIT
+declare -A running=()
+vite=
+finish_check() {
+    local status=$? pid
+    # The browser build can fail while core tests are still using the lab.
+    for pid in "${running[@]}"; do wait "$pid" || true; done
+    # Vite may have exited while the tests were running.
+    if [[ -n $vite ]] && grep -Fxq "$vite" <<< "$(jobs -pr; jobs -ps)"; then
+        kill "$vite" 2> /dev/null || true
+    fi
+    timing_note "$status"
+}
+trap finish_check EXIT
 logs=target/check
 rm -rf "$logs"
 mkdir -p "$logs"
@@ -192,7 +204,6 @@ core_tests() {
     for test in "${failed[@]}"; do echo "check.sh: FAILED: $test"; done
     [ "${#failed[@]}" -eq 0 ]
 }
-declare -A running
 for server in "${servers[@]}"; do
     # The mark at the end says that this server is done with the core's tests, passed or not.
     # (By its full path: the tests run from another folder.)
@@ -224,10 +235,9 @@ port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0));
 (cd web && VITE_SMALTINO_VERSION=test-built VITE_SMALTINO_DRAFT_RESTS_AFTER=4000 \
     VITE_SMALTINO_MAP_TILES='/apple-touch-icon.png?z={z}&x={x}&y={y}' exec pnpm exec vite --port "$port" --strictPort) > "$logs/vite.log" 2>&1 &
 vite=$!
-trap 'status=$?; kill "$vite" 2> /dev/null || true; timing_note "$status"' EXIT
 for _ in $(seq 150); do
     curl -fsS "http://localhost:$port/" > /dev/null 2>&1 && break
-    kill -0 "$vite" 2> /dev/null || { cat "$logs/vite.log" >&2; exit 1; }
+    kill -0 "$vite" 2> /dev/null || { vite=; cat "$logs/vite.log" >&2; exit 1; }
     python3 -c 'import time; time.sleep(0.2)'
 done
 # Playwright with "$@", traces and screenshots in test-results/$1. Then the tests that failed
@@ -314,6 +324,7 @@ failed=()
 for name in $(printf '%s\n' "${!running[@]}" | sort); do
     status=0
     job_result "$name" || status=$?
+    unset 'running[$name]'
     # A failed redirection may leave no log. Still collect every other job.
     details=
     if [[ -f $logs/$name.log ]]; then
