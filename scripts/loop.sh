@@ -43,9 +43,25 @@ core_until=${SMALTINO_LOOP_CORE_MINUTES:+$(($(date +%s) + SMALTINO_LOOP_CORE_MIN
 # Synapse, which is one process and spends a loop mostly making it wait. Synapse gets its
 # loops at night (scripts/soak.sh) and one pass in every scripts/check.sh.
 read -r -a servers <<< "${SMALTINO_LOOP_SERVERS:-asaroton}"
-for server in "${servers[@]}"; do
-    LAB_SERVER=$server scripts/lab.sh start > /dev/null
-done
+
+# Only restarts needs the mobile and browser runners' lock. Close its
+# descriptor in the command so the server and its clients cannot keep it.
+with_lab_lock() {
+    if [ "$2" != restarts ]; then
+        "$@"
+        return
+    fi
+    (
+        mkdir -p .lab
+        exec 8> .lab/test-android-restarts.lock
+        flock 8
+        "$@" 8>&-
+    )
+}
+start_loop_lab() {
+    LAB_SERVER=$1 scripts/lab.sh start > /dev/null
+}
+for server in "${servers[@]}"; do with_lab_lock start_loop_lab "$server"; done
 # Each server woken before the strands and the browser set on it all at once: the lab
 # Synapse, idle all day, took more than thirty seconds over the first rooms of three strands
 # together, and the first pass of every strand failed on a createRoom timing out (the soaks
@@ -62,7 +78,7 @@ warm() {
             -H 'Content-Type: application/json' -d '{"name":"warm","preset":"private_chat"}' || true
     done
 }
-for server in "${servers[@]}"; do warm "$server"; done
+for server in "${servers[@]}"; do with_lab_lock warm "$server"; done
 
 stamp=$(date +%Y%m%d-%H%M%S)
 out=$root/.lab/loops/$stamp
@@ -70,6 +86,8 @@ mkdir -p "$out"
 against() {
     local server=$1 url
     shift
+    # Another test may have restarted this server since warmup.
+    if [ "$server" = restarts ]; then start_loop_lab "$server"; fi
     url=$(LAB_SERVER=$server scripts/lab.sh url) || return 1
     SMALTINO_LAB_URL=$url \
     SMALTINO_KNOWN_ISSUES=$(LAB_SERVER=$server scripts/lab.sh issues) \
@@ -144,7 +162,7 @@ if [ "$what" != browser ]; then
         (
             # Release the browser loop even when the lab URL lookup fails.
             trap ': > "$out/core-$server.done"' EXIT
-            against "$server" core_loop "$server"
+            with_lab_lock against "$server" core_loop "$server"
         ) > "$out/core-$server.txt" 2>&1 &
         running[core-$server]=$!
     done
@@ -174,16 +192,19 @@ if [ "$what" != core ]; then
         python3 -c 'import time; time.sleep(0.2)'
     done
     browser_loop() {
-        while [ "$what" = all ] && [ ! -e "$out/core-$1.done" ]; do
-            python3 -c 'import time; time.sleep(1)'
-        done
         # From web/, where the tests expect to be and the fixtures are found.
         cd "$root/web"
         SMALTINO_WEB_URL="http://localhost:$port" pnpm exec playwright test chat --config "$frozen/playwright.config.ts" \
             --repeat-each "$browser_passes" --max-failures 1 --output "$out/browser-$1"
     }
     for server in "${servers[@]}"; do
-        against "$server" browser_loop "$server" > "$out/browser-$server.txt" 2>&1 &
+        (
+            # Wait outside the lock. The core loop may still need it.
+            while [ "$what" = all ] && [ ! -e "$out/core-$server.done" ]; do
+                python3 -c 'import time; time.sleep(1)'
+            done
+            with_lab_lock against "$server" browser_loop "$server"
+        ) > "$out/browser-$server.txt" 2>&1 &
         running[browser-$server]=$!
     done
     echo "browser: $browser_passes passes per server, on port $port"

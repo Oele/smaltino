@@ -19,9 +19,6 @@ cd "$(dirname "$0")/.."
 [ -n "${SMALTINO_SOAK:-}" ] || scripts/at-work.sh 2> /dev/null || true
 logs=.lab/fuzz
 mkdir -p "$logs"
-url=$(scripts/lab.sh url) || exit $?
-scripts/lab.sh start > /dev/null || exit $?
-failed=0
 
 web() {
     local rounds=${1:-5} touches=${2:-400} n
@@ -103,17 +100,33 @@ android() {
     "$adb" shell pm clear net.oele.smaltino > /dev/null 2>&1 || true
 }
 
-case "${1:-all}" in
-    web) web "${2:-}" "${3:-}" ;;
-    android) android "${2:-}" "${3:-}" ;;
-    all)
-        web
-        if [ "$("${ANDROID_HOME:-$HOME/android-sdk}/platform-tools/adb" devices 2> /dev/null | awk 'NR > 1 && $2 == "device"' | wc -l)" -ge 1 ]; then
-            android
-        else
-            echo "fuzz android: no device, left out"
-        fi
-        ;;
-    *) sed -n '2,16p' "$0" >&2; exit 2 ;;
-esac
-exit "$failed"
+run_fuzz() {
+    local url failed
+    url=$(scripts/lab.sh url) || exit $?
+    scripts/lab.sh start > /dev/null || exit $?
+    failed=0
+
+    case "${1:-all}" in
+        web) web "${2:-}" "${3:-}" ;;
+        android) android "${2:-}" "${3:-}" ;;
+        all)
+            web
+            if [ "$("${ANDROID_HOME:-$HOME/android-sdk}/platform-tools/adb" devices 2> /dev/null | awk 'NR > 1 && $2 == "device"' | wc -l)" -ge 1 ]; then
+                android
+            else
+                echo "fuzz android: no device, left out"
+            fi
+            ;;
+        *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+    esac
+    return "$failed"
+}
+
+# Keep the server stable across all rounds, including Android cleanup.
+if [ "${LAB_SERVER:-}" = restarts ]; then
+    exec 8> .lab/test-android-restarts.lock || exit $?
+    flock 8 || exit $?
+    run_fuzz "$@" 8>&-
+else
+    run_fuzz "$@"
+fi

@@ -21,14 +21,29 @@ cd "$(dirname "$0")/.."
 server=${1:-asaroton}
 filter=${2:-}
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
-LAB_SERVER=$server scripts/lab.sh start > /dev/null
-url=$(LAB_SERVER=$server scripts/lab.sh url)
-issues=$(LAB_SERVER=$server scripts/lab.sh issues)
-mkdir -p .lab/expeer
-scripts/ex-peer.py setup
-scripts/ex-peer.py install
-cargo test -q -p smaltino-core --test expeer --no-run
-cd crates/smaltino-core
-exec flock -o ../../.lab/test-android-emulator-5556.lock \
+
+run_expeer() {
+    local url issues
+    LAB_SERVER=$server scripts/lab.sh start > /dev/null
+    url=$(LAB_SERVER=$server scripts/lab.sh url)
+    issues=$(LAB_SERVER=$server scripts/lab.sh issues)
+    scripts/ex-peer.py setup
+    scripts/ex-peer.py install
+    cargo test -q -p smaltino-core --test expeer --no-run
+    cd crates/smaltino-core
     env SMALTINO_EXPEER=1 SMALTINO_LAB_URL="$url" SMALTINO_KNOWN_ISSUES="$issues" \
-    cargo test -q -p smaltino-core --test expeer -- --test-threads=1 --nocapture ${filter:+"$filter"}
+        cargo test -q -p smaltino-core --test expeer -- --test-threads=1 --nocapture ${filter:+"$filter"}
+}
+
+# Setup and install already touch ex2. Take its lock first, as in
+# test-android.sh, and keep both descriptors out of all children.
+mkdir -p .lab/expeer
+exec 9> .lab/test-android-emulator-5556.lock
+flock 9
+if [ "$server" = restarts ]; then
+    exec 8> .lab/test-android-restarts.lock
+    flock 8
+    run_expeer 9>&- 8>&-
+else
+    run_expeer 9>&-
+fi
