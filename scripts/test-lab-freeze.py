@@ -70,6 +70,19 @@ def request(folder, seconds):
     )
 
 
+def lose_watcher(target):
+    # The helper has exited. The detached watcher is now our direct child.
+    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    pid, = set(map(int, children.read_text().split())) - {target.pid}
+    fd = os.pidfd_open(pid)
+    try:
+        assert os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None
+        signal.pidfd_send_signal(fd, signal.SIGKILL)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == -signal.SIGKILL
+    finally:
+        os.close(fd)
+
+
 with tempfile.TemporaryDirectory() as root:
     folder = Path(root).resolve() / ".lab"
     folder.mkdir()
@@ -85,6 +98,19 @@ with tempfile.TemporaryDirectory() as root:
         assert result.returncode != 0 and b"does not match" in result.stderr
         assert os.waitid(os.P_PIDFD, fd, os.WSTOPPED | os.WNOHANG) is None
     with child(folder) as (proc, fd):
+        assert request(folder, "0").returncode == 0
+        state(fd, os.WSTOPPED, signal.SIGSTOP)
+        lose_watcher(proc)
+        state(fd, os.WCONTINUED, signal.SIGCONT)
+        reap()  # the backup
+
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        state(fd, os.WSTOPPED, signal.SIGSTOP)
+        result = request(folder, "0")
+        assert result.returncode != 0 and b"already stopped" in result.stderr
+        assert os.waitid(os.P_PIDFD, fd, os.WCONTINUED | os.WNOHANG) is None
+        signal.pidfd_send_signal(fd, signal.SIGCONT)
+        state(fd, os.WCONTINUED, signal.SIGCONT)
         assert request(folder, "-1").returncode != 0
         assert os.waitid(os.P_PIDFD, fd, os.WSTOPPED | os.WNOHANG) is None
         assert request(folder, "0.5").returncode == 0
@@ -94,6 +120,9 @@ with tempfile.TemporaryDirectory() as root:
     with child(folder) as (proc, fd):
         assert request(folder, "0").returncode == 0
         state(fd, os.WSTOPPED, signal.SIGSTOP)
+        # An earlier watcher must never wake a second freeze.
+        result = request(folder, "0")
+        assert result.returncode != 0 and b"already in progress" in result.stderr
         signal.pidfd_send_signal(fd, signal.SIGKILL)
         assert proc.wait(timeout=3) == -signal.SIGKILL
         with child(folder) as (replacement, other):

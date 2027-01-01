@@ -208,7 +208,7 @@ asaroton_restart_server() {
             # Keep one handle from STOP to CONT. A crash and replacement
             # during the pause can give the same number to a different process.
             python3 -IB - "$p" "$down" "$LAB/$SERVER.pid" <<'PY'
-import math, os, select, signal, sys
+import fcntl, math, os, select, signal, sys
 from pathlib import Path
 
 pid, seconds, record = int(sys.argv[1]), float(sys.argv[2]), Path(sys.argv[3])
@@ -223,6 +223,16 @@ if (record.read_text() != f"{pid}\n" or proc.stat().st_uid != os.getuid() or
         proc.joinpath("cmdline").read_bytes().split(b"\0")[-3:] !=
         [b"--config", os.fsencode(record.with_suffix(".toml")), b""]):
     sys.exit("the process does not match the lab server")
+# STOPs do not stack. Keep other freeze requests out until the last
+# possible CONT, even if the caller or one of the watchers disappears.
+pause = os.open(proc, os.O_RDONLY | os.O_DIRECTORY)
+try:
+    fcntl.flock(pause, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("a freeze is already in progress")
+if proc.joinpath("stat").read_bytes().rsplit(b") ", 1)[1][:1] in (b"T", b"t"):
+    sys.exit("the lab server is already stopped")
+
 exited = select.poll()
 exited.register(target, select.POLLIN)
 ready, notify = os.pipe()
@@ -241,10 +251,29 @@ with open(os.devnull, "r+b") as quiet:
 def cancel(*_):
     sys.exit(1)
 
+def resume():
+    try:
+        signal.pidfd_send_signal(target, signal.SIGCONT)
+    except ProcessLookupError:
+        pass  # The test already took down this server.
+
 interrupts = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
 for sig in interrupts:
     signal.signal(sig, cancel)
+# A finally block cannot run after SIGKILL. A second process holding
+# the same pidfd and lock takes over on EOF between arming and resume.
+monitor, report = os.pipe()
+backup = os.fork()
+if not backup:
+    os.close(report)
+    os.close(notify)
+    if os.read(monitor, 1) and not os.read(monitor, 1):
+        resume()
+    os._exit(0)
+
+os.close(monitor)
+os.write(report, b"1")
 signal.pidfd_send_signal(target, signal.SIGSTOP)
 try:
     signal.pthread_sigmask(signal.SIG_UNBLOCK, interrupts)
@@ -253,10 +282,13 @@ try:
     exited.poll(math.ceil(seconds * 1000))
 finally:
     signal.pthread_sigmask(signal.SIG_BLOCK, interrupts)
+    resume()
     try:
-        signal.pidfd_send_signal(target, signal.SIGCONT)
-    except ProcessLookupError:
-        pass  # The test already took down this server.
+        os.write(report, b"1")
+    except BrokenPipeError:
+        pass  # The backup itself was lost.
+    os.close(report)
+    os.waitpid(backup, 0)
 PY
             return ;;
         *) echo "restart-server [stop|kill|freeze] [SECONDS]" >&2; exit 2 ;;
