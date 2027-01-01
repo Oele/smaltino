@@ -10,7 +10,7 @@ cd "$tmp"
 for tool in dirname rm mkdir flock tee sed timeout paste grep sort tail cat wc sleep seq cut; do
     ln -s "$(type -P "$tool")" "bin/$tool"
 done
-for cmd in bin/{git,curl} scripts/{lab,lab-mas,lab-oauth,build-web,build-bindings}.sh \
+for cmd in bin/{git,curl} scripts/{lab-mas,lab-oauth,build-web,build-bindings}.sh \
     scripts/{check-i18n,test-changes,test-publish-android,check-design,check-compose,check-theme,check-test-names,check-bindings}.py; do
     ln -s "$(type -P true)" "$cmd"
 done
@@ -34,6 +34,15 @@ cat > stub <<'STUB'
 #!/bin/bash
 set -eu
 case ${0##*/} in
+    lab.sh)
+        case $1 in
+            start) ;;
+            url) echo "http://$LAB_SERVER.invalid" ;;
+            --expect-url)
+                [[ $2 == "http://$LAB_SERVER.invalid" && ( $3 == issues || $3 == mail ) ]] || exit 92
+                if [[ $LAB_SERVER == trial && $fault == "$3" ]]; then exit 23; fi ;;
+            *) exit 93 ;;
+        esac ;;
     cargo)
         if [[ $fault == build && $* == 'clippy -p smaltino-web '* ]]; then exit 47; fi
         if [[ $* == *smaltino-notify* ]]; then
@@ -65,6 +74,7 @@ case ${0##*/} in
 esac
 STUB
 chmod +x stub
+ln -s ../stub scripts/lab.sh
 for cmd in cargo smaltino_notify python3 node pnpm; do ln -s ../stub "bin/$cmd"; done
 
 check_jobs() {
@@ -99,6 +109,14 @@ grep -Eq '^browser-restarts-regular +FAILED' out
 grep -Eq '^browser-restarts +1 passed' out
 grep -Fq 'test-results/restarts-regular' calls
 grep -Fq 'test-results/restarts --grep @lab-restart' calls
+# A lab can refuse the URL between reading it and looking up the rest.
+for fault in issues mail; do
+    check_jobs trial "$fault" 1
+    grep -Eq '^core-trial +FAILED' out
+    grep -Eq '^browser-trial +FAILED' out
+    if grep -Fq 'reached the core' out || grep -q '^trial ' calls; then exit 1; fi
+    grep -q '^restarts ' calls
+done
 check_jobs 'synapse synapse' none 2
 check_jobs '   ' none 2
 check_jobs '' build 47

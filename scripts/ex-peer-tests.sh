@@ -26,7 +26,7 @@ run_expeer() {
     local url issues
     LAB_SERVER=$server scripts/lab.sh start > /dev/null
     url=$(LAB_SERVER=$server scripts/lab.sh url)
-    issues=$(LAB_SERVER=$server scripts/lab.sh issues)
+    issues=$(LAB_SERVER=$server scripts/lab.sh --expect-url "$url" issues)
     scripts/ex-peer.py setup
     scripts/ex-peer.py install
     cargo test -q -p smaltino-core --test expeer --no-run

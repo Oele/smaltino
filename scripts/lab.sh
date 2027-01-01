@@ -14,6 +14,8 @@
 #                                            asaroton only: the homeserver, and the SFU inside
 #                                            it, go down in the middle of what uses them and
 #                                            come up again, or stop answering (see below)
+#   scripts/lab.sh --expect-url URL issues | mail
+#                                            require the test runner's URL to match this lab
 #   scripts/lab.sh --proxy-url URL mail | restart-server ...
 #                                            require the proxy's upstream to match this lab
 #   scripts/lab.sh egress-check              shows that the running server pushes to nothing
@@ -82,16 +84,16 @@ URL="http://localhost:$PORT"
 MAIL="$LAB/mail"
 [ "$SERVER" != restarts ] || MAIL="$LAB/mail-restarts"
 
-# A device's proxy may still be forwarding to a previous port. Compare
-# here, in the invocation that handles its request. An older lab.sh
-# rejects the leading option before it can dispatch the command.
-if [[ ${1:-} == --proxy-url ]]; then
-    case "${3:-}" in
-        mail | restart-server) ;;
-        *) echo "--proxy-url requires a URL and mail or restart-server" >&2; exit 2 ;;
+# A runner or a device's proxy may still be using an earlier port.
+# Compare in the invocation that handles the request. Older helpers
+# reject the leading option before dispatching the command.
+if [[ ${1:-} == --proxy-url || ${1:-} == --expect-url ]]; then
+    case "$1:${3:-}" in
+        --proxy-url:mail | --proxy-url:restart-server | --expect-url:issues | --expect-url:mail) ;;
+        *) echo "Expected a URL and a supported lab command after $1" >&2; exit 2 ;;
     esac
     if [[ $2 != "$URL" ]]; then
-        echo "The proxy URL does not match the $SERVER lab on port $PORT." >&2
+        echo "The requested URL does not match the $SERVER lab on port $PORT." >&2
         exit 1
     fi
     shift 2

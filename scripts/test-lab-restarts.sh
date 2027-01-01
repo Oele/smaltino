@@ -32,6 +32,12 @@ fi
 if [[ $RUNNER == ex-peer-tests ]]; then check_lock test-android-emulator-5556.lock 42; fi
 case ${0##*/} in
     lab.sh)
+        case $1 in
+            --expect-url)
+                [[ $2 == "http://$LAB_SERVER.invalid" && ( $3 == issues || $3 == mail ) ]] || exit 92
+                shift 2 ;;
+            issues | mail) exit 93 ;;
+        esac
         echo "$LAB_SERVER $1" >> "$ROOT/calls"
         if [[ ${FAULT:-} == "$1" ]]; then exit 23; fi
         if [[ $1 == url ]]; then echo "http://$LAB_SERVER.invalid"; fi ;;

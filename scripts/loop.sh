@@ -101,8 +101,8 @@ against() {
     # A failing substitution in the environment of a command would still
     # run that command. An empty value is valid when the lookup succeeds.
     url=$(LAB_SERVER=$server scripts/lab.sh url) || return $?
-    issues=$(LAB_SERVER=$server scripts/lab.sh issues) || return $?
-    mail=$(LAB_SERVER=$server scripts/lab.sh mail) || return $?
+    issues=$(LAB_SERVER=$server scripts/lab.sh --expect-url "$url" issues) || return $?
+    mail=$(LAB_SERVER=$server scripts/lab.sh --expect-url "$url" mail) || return $?
     SMALTINO_LAB_URL=$url SMALTINO_KNOWN_ISSUES=$issues SMALTINO_LAB_MAIL=$mail "$@"
 }
 declare -A running

@@ -96,8 +96,10 @@ nightly
 for file in web/src/wasm/smaltino_web_bg.wasm web/public/core/core.js; do
     [ -s "$core/$file" ] || { echo "no $core/$file: build the core (scripts/build-web.sh), or name a checkout that has, in SMALTINO_WEB_CORE" >&2; exit 2; }
 done
+declare -A lab_urls=()
 for server in "${servers[@]}"; do
     url=$(LAB_SERVER=$server scripts/lab.sh url)
+    lab_urls[$server]=$url
     curl -fsS -o /dev/null "$url/_matrix/client/versions" \
         || { echo "the lab $server is not up at $url: LAB_SERVER=$server scripts/lab.sh start" >&2; exit 1; }
 done
@@ -240,6 +242,10 @@ tunnel() {
 }
 for server in "${servers[@]}"; do
     url=$(LAB_SERVER=$server scripts/lab.sh url)
+    if [[ $url != "${lab_urls[$server]}" ]]; then
+        echo "The $server lab URL changed while waiting for the Mac" >&2
+        exit 1
+    fi
     tunnel "${url##*:}"
     if [ "$server" = asaroton ]; then
         tunnel $((${url##*:} + 880))
@@ -293,8 +299,11 @@ lane=$mac_home/$copy/lane
 status=0
 summary=()
 for server in "${servers[@]}"; do
-    url=$(LAB_SERVER=$server scripts/lab.sh url)
-    mail=$(LAB_SERVER=$server scripts/lab.sh mail)
+    # Check before copying mail or starting the client. A failed
+    # substitution inside the SSH command would still run the tests.
+    url=${lab_urls[$server]}
+    issues=$(LAB_SERVER=$server scripts/lab.sh --expect-url "$url" issues)
+    mail=$(LAB_SERVER=$server scripts/lab.sh --expect-url "$url" mail)
     mail_there=
     if [ -n "$mail" ]; then
         mail_there=$lane/mail-$server
@@ -315,7 +324,7 @@ for server in "${servers[@]}"; do
     ssh -o BatchMode=yes "$mac" "cd $copy/web && export PATH=$node_path:$mac_home/.local/bin:\$PATH \
         LAB_SERVER=$(printf %q "$server") \
         SMALTINO_LAB_URL=$(printf %q "$url") \
-        SMALTINO_KNOWN_ISSUES=$(printf %q "$(LAB_SERVER=$server scripts/lab.sh issues)") \
+        SMALTINO_KNOWN_ISSUES=$(printf %q "$issues") \
         SMALTINO_LAB_MAIL=$(printf %q "$mail_there") \
         SMALTINO_WEB_URL=http://localhost:$port SMALTINO_E2E_BROWSER=$browser A11Y=$(printf %q "${A11Y:-}") \
         PLAYWRIGHT_JSON_OUTPUT_NAME=$out.json && \

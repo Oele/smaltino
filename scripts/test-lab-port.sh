@@ -30,6 +30,7 @@ STUB
 check() {
     local rc=0 prefix=()
     if [[ $# == 4 ]]; then prefix=(--proxy-url "$4"); fi
+    if [[ $# == 5 ]]; then prefix=("$5" "$4"); fi
     env -i PATH="$PWD/bin" BASH_ENV="$PWD/stub" LAB_SERVER="$server" LAB_PORT="$override" \
         ASAROTON_BIN="$PWD/unused" /bin/bash scripts/lab.sh "${prefix[@]}" "$1" >out 2>err || rc=$?
     if [[ $rc != "$2" ]]; then
@@ -105,6 +106,11 @@ EOF
         mail="$PWD/.lab/mail"
         if [[ $server == restarts ]]; then mail+=-restarts; fi
         check mail 0 "$mail" "$url"
+        # Direct runners keep the URL they passed to the test.
+        check issues 0 '' "$url" --expect-url
+        check mail 0 "$mail" "$url" --expect-url
+        check issues 1 '' http://localhost:19001 --expect-url
+        check mail 1 '' http://localhost:19001 --expect-url
     done
 done
 

@@ -107,8 +107,8 @@ on_lab() {
         scripts/lab.sh start > /dev/null || return $?
     fi
     SMALTINO_LAB_URL=$(scripts/lab.sh url) || return $?
-    SMALTINO_KNOWN_ISSUES=$(scripts/lab.sh issues) || return $?
-    SMALTINO_LAB_MAIL=$(scripts/lab.sh mail) || return $?
+    SMALTINO_KNOWN_ISSUES=$(scripts/lab.sh --expect-url "$SMALTINO_LAB_URL" issues) || return $?
+    SMALTINO_LAB_MAIL=$(scripts/lab.sh --expect-url "$SMALTINO_LAB_URL" mail) || return $?
     "$@"
 }
 
