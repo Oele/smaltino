@@ -94,15 +94,16 @@ out=$root/.lab/loops/$stamp
 mkdir -p "$root/.lab/loops"
 mkdir "$out"
 against() {
-    local server=$1 url
+    local server=$1 url issues mail
     shift
     # Another test may have restarted this server since warmup.
-    if [ "$server" = restarts ]; then start_loop_lab "$server"; fi
-    url=$(LAB_SERVER=$server scripts/lab.sh url) || return 1
-    SMALTINO_LAB_URL=$url \
-    SMALTINO_KNOWN_ISSUES=$(LAB_SERVER=$server scripts/lab.sh issues) \
-    SMALTINO_LAB_MAIL=$(LAB_SERVER=$server scripts/lab.sh mail) \
-        "$@"
+    if [ "$server" = restarts ]; then start_loop_lab "$server" || return $?; fi
+    # A failing substitution in the environment of a command would still
+    # run that command. An empty value is valid when the lookup succeeds.
+    url=$(LAB_SERVER=$server scripts/lab.sh url) || return $?
+    issues=$(LAB_SERVER=$server scripts/lab.sh issues) || return $?
+    mail=$(LAB_SERVER=$server scripts/lab.sh mail) || return $?
+    SMALTINO_LAB_URL=$url SMALTINO_KNOWN_ISSUES=$issues SMALTINO_LAB_MAIL=$mail "$@"
 }
 declare -A running
 # Building the browser can fail while core jobs are already using the lab.

@@ -33,6 +33,7 @@ if [[ $RUNNER == ex-peer-tests ]]; then check_lock test-android-emulator-5556.lo
 case ${0##*/} in
     lab.sh)
         echo "$LAB_SERVER $1" >> "$ROOT/calls"
+        if [[ ${FAULT:-} == "$1" ]]; then exit 23; fi
         if [[ $1 == url ]]; then echo "http://$LAB_SERVER.invalid"; fi ;;
     curl) echo '{}' ;;
     python3)
@@ -131,6 +132,17 @@ for fault in test log; do
     fi
     mv .lab/loops "logs-$fault"
 done
+# A failed lookup must stop both clients before either can use a
+# default value. The successful cases above use valid empty answers.
+for fault in issues mail; do
+    run_loop all trial "$fault" 1
+    [[ $(grep -Fxc "trial $fault" calls) == 2 ]]
+    grep -Eq '^core-trial +FAILED' out
+    grep -Eq '^browser-trial +FAILED' out
+    if grep -Eq '^(browser |http://)' calls; then exit 1; fi
+    mv .lab/loops "logs-$fault"
+done
+
 # The build failed after both core jobs started. The parent must wait for both.
 run_loop all "next trial" vite 1
 grep -Fxq 'Vite build failed' err
