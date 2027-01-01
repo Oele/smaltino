@@ -38,6 +38,13 @@ servers=(asaroton)
 [ -n "${SMALTINO_SKIP_SYNAPSE:-}" ] || servers+=(synapse)
 # Or the servers named, for one after the other on a machine that both at once make too hot.
 [ -z "${SMALTINO_CHECK_SERVERS:-}" ] || read -r -a servers <<< "$SMALTINO_CHECK_SERVERS"
+# A second job under the same name would hide the first job's exit status.
+if (( ! ${#servers[@]} )); then echo 'no check servers selected' >&2; exit 2; fi
+declare -A selected=()
+for server in "${servers[@]}"; do
+    if [[ -n ${selected[$server]:-} ]]; then echo "duplicate check server: $server" >&2; exit 2; fi
+    selected[$server]=1
+done
 start_lab() {
     if [ "$1" = restarts ]; then
         mkdir -p .lab
@@ -254,20 +261,27 @@ playwright_tests() {
     return "$status"
 }
 browser_tests() {
-    # Synapse gets one kind of test at a time: with the core's tests and the browser's
-    # at it together, its SQLite could take nine seconds to register a user.
-    while [ "$1" = synapse ] && [ ! -e "$root/$logs/core-$1.done" ]; do
-        python3 -c 'import time; time.sleep(0.5)'
-    done
     cd web
     [ "$1" = "${servers[0]}" ] || unset SMALTINO_MAS_URL SMALTINO_SSO_URL SMALTINO_OAUTH_LAB_URL
     # The screens are looked over for accessibility once, against the first server.
     [ "$1" != "${servers[0]}" ] || export A11Y=1
-    playwright_tests "$1"
+    playwright_tests "$2"
+}
+start_browser() {
+    local server=$1 group=$1
+    # Keep an explicit regular run on restarts separate from @lab-restart.
+    if [ "$server" = restarts ]; then group=restarts-regular; fi
+    (
+        if [[ $server == synapse && ! -f $logs/core-synapse.done ]]; then
+            echo 'check.sh: FAILED: core job exited without recording completion'
+            exit 1
+        fi
+        against "$server" browser_tests "$server" "$group"
+    ) > "$logs/browser-$group.log" 2>&1 &
+    running[browser-$group]=$!
 }
 for server in "${servers[@]}"; do
-    against "$server" browser_tests "$server" > "$logs/browser-$server.log" 2>&1 &
-    running[browser-$server]=$!
+    if [ "$server" != synapse ]; then start_browser "$server"; fi
 done
 # The browser tests that take a homeserver, and the SFU inside it, down and up again in the
 # middle of a call: against the lab's server for that (scripts/lab.sh, "restarts"), one
@@ -283,9 +297,31 @@ restart_tests() {
 (against restarts restart_tests) > "$logs/browser-restarts.log" 2>&1 &
 running[browser-restarts]=$!
 
+# Synapse gets one kind of test at a time. Wait for its core job only
+# after starting the other browsers. Polling a file would hang if the
+# job died before writing it.
+if [[ -n ${selected[synapse]:-} ]]; then
+    synapse_status=0
+    wait "${running[core-synapse]}" || synapse_status=$?
+    start_browser synapse
+fi
+
+job_result() {
+    if [ "$1" = core-synapse ]; then return "$synapse_status"; fi
+    wait "${running[$1]}"
+}
 failed=()
 for name in $(printf '%s\n' "${!running[@]}" | sort); do
-    if wait "${running[$name]}"; then
+    status=0
+    job_result "$name" || status=$?
+    # A failed redirection may leave no log. Still collect every other job.
+    details=
+    if [[ -f $logs/$name.log ]]; then
+        details=$(sed -n "s/^check\.sh: /$name: /p" "$logs/$name.log") || status=1
+    else
+        status=1
+    fi
+    if [ "$status" -eq 0 ]; then
         # The line that sums it up: "test result: ok. 10 passed" or "8 passed (17.3s)" (of the
         # first run: a second run's lines are headed "retry: "). None when every test of the
         # first run failed, as the restarts suite's one can: then they all passed the second time.
@@ -295,13 +331,16 @@ for name in $(printf '%s\n' "${!running[@]}" | sort); do
         printf '%-18s %s\n' "$name" FAILED
         failed+=("$name")
     fi
-    # Each test that failed twice, and each that passed only the second time: seen, not hidden.
-    sed -n "s/^check\.sh: /$name: /p" "$logs/$name.log"
+    if [[ -n $details ]]; then printf '%s\n' "$details"; fi
 done
 # What a test met that it does not judge but wants seen.
 grep -H '^NOTED:' "$logs"/core-*.log 2> /dev/null | sed "s|^$logs/||; s|\.log:| |" | cut -c1-400 || true
 for name in "${failed[@]}"; do
     echo "=== $name FAILED; its log, $logs/$name.log, without the development server's chatter:"
-    grep -v '^\[WebServer\]' "$logs/$name.log" | grep -v '^$' | tail -150
+    if [[ -f $logs/$name.log ]]; then
+        sed '/^\[WebServer\]/d; /^$/d' "$logs/$name.log" | tail -150 || true
+    else
+        echo "$name: no log available"
+    fi
 done
 [ "${#failed[@]}" -eq 0 ]
