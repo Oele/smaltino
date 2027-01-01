@@ -43,6 +43,14 @@ core_until=${SMALTINO_LOOP_CORE_MINUTES:+$(($(date +%s) + SMALTINO_LOOP_CORE_MIN
 # Synapse, which is one process and spends a loop mostly making it wait. Synapse gets its
 # loops at night (scripts/soak.sh) and one pass in every scripts/check.sh.
 read -r -a servers <<< "${SMALTINO_LOOP_SERVERS:-asaroton}"
+# Each server has one job and one log per phase. A duplicate would
+# overwrite the first job's PID and could hide its failure.
+if (( ! ${#servers[@]} )); then echo 'no loop servers selected' >&2; exit 2; fi
+declare -A selected=()
+for server in "${servers[@]}"; do
+    if [[ -n ${selected[$server]:-} ]]; then echo "duplicate loop server: $server" >&2; exit 2; fi
+    selected[$server]=1
+done
 
 # Only restarts needs the mobile and browser runners' lock. Close its
 # descriptor in the command so the server and its clients cannot keep it.
@@ -82,7 +90,9 @@ for server in "${servers[@]}"; do with_lab_lock warm "$server"; done
 
 stamp=$(date +%Y%m%d-%H%M%S)
 out=$root/.lab/loops/$stamp
-mkdir -p "$out"
+# Never accept another run's completion files.
+mkdir -p "$root/.lab/loops"
+mkdir "$out"
 against() {
     local server=$1 url
     shift
@@ -197,15 +207,31 @@ if [ "$what" != core ]; then
         SMALTINO_WEB_URL="http://localhost:$port" pnpm exec playwright test chat --config "$frozen/playwright.config.ts" \
             --repeat-each "$browser_passes" --max-failures 1 --output "$out/browser-$1"
     }
-    for server in "${servers[@]}"; do
-        (
-            # Wait outside the lock. The core loop may still need it.
-            while [ "$what" = all ] && [ ! -e "$out/core-$server.done" ]; do
-                python3 -c 'import time; time.sleep(1)'
-            done
-            with_lab_lock against "$server" browser_loop "$server"
-        ) > "$out/browser-$server.txt" 2>&1 &
-        running[browser-$server]=$!
+    # Only the parent knows which core jobs are still alive. Wait outside
+    # the restart lock and let each server proceed as soon as its own job
+    # ends. Keep the exit statuses for the report below.
+    pending=("${servers[@]}")
+    while (( ${#pending[@]} )); do
+        active=$(jobs -pr; jobs -ps)
+        later=()
+        for server in "${pending[@]}"; do
+            if [[ $what == all ]] && grep -Fxq "${running[core-$server]}" <<< "$active"; then
+                later+=("$server")
+                continue
+            fi
+            (
+                # A failed log redirection or a lost supervisor can bypass
+                # the EXIT trap. Do not start a browser in that case.
+                if [[ $what == all && ! -f $out/core-$server.done ]]; then
+                    echo "failed: core loop exited without recording completion"
+                    exit 1
+                fi
+                with_lab_lock against "$server" browser_loop "$server"
+            ) > "$out/browser-$server.txt" 2>&1 &
+            running[browser-$server]=$!
+        done
+        pending=("${later[@]}")
+        if (( ${#pending[@]} )); then sleep 1; fi
     done
     echo "browser: $browser_passes passes per server, on port $port"
 fi

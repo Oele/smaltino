@@ -7,7 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp"/{.lab,bin,scripts,web,crates/smaltino-core}
 cp "$(dirname "$0")"/{loop,fuzz,ex-peer-tests}.sh "$tmp/scripts/"
 cd "$tmp"
-for tool in bash basename cat cmp cp date dirname find flock grep head mkdir mv rm sed seq sort sync tail wc awk true env; do
+for tool in bash basename cat cmp cp date dirname find flock grep head mkdir mv rm sed seq sort sync tail wc awk true env sleep cut tr; do
     ln -s "$(type -P "$tool")" "bin/$tool"
 done
 cat > probe <<'STUB'
@@ -35,13 +35,29 @@ case ${0##*/} in
         echo "$LAB_SERVER $1" >> "$ROOT/calls"
         if [[ $1 == url ]]; then echo "http://$LAB_SERVER.invalid"; fi ;;
     curl) echo '{}' ;;
-    python3) cat >/dev/null; echo test ;;
+    python3)
+        if [[ $* == *'import socket'* ]]; then echo 31111
+        elif [[ $* == *'time.sleep'* ]]; then sleep 0.1
+        else cat >/dev/null; echo test; fi ;;
     ex-peer.py) ;;
     cargo)
-        if [[ $RUNNER == loop ]]; then echo 'Executable tests (probe)'
+        if [[ $RUNNER == loop ]]; then
+            # Make the core job fail before it can install its EXIT trap.
+            if [[ ${FAULT:-} == log ]]; then
+                dirs=("$ROOT"/.lab/loops/*)
+                mkdir "${dirs[0]}/core-trial.txt"
+            fi
+            echo 'Executable tests (probe)'
         elif [[ " $* " != *' --no-run '* ]]; then echo "$SMALTINO_LAB_URL" >> "$ROOT/calls"; fi ;;
-    pnpm) echo 'seed 1'; echo "$SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
-    probe) echo "$SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
+    pnpm)
+        case "$RUNNER $*" in
+            'loop exec vite '*) ;;
+            'loop exec playwright '*) echo "browser $SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
+            *) echo 'seed 1'; echo "$SMALTINO_LAB_URL" >> "$ROOT/calls" ;;
+        esac ;;
+    probe)
+        echo "$SMALTINO_LAB_URL" >> "$ROOT/calls"
+        if [[ ${FAULT:-} == test ]]; then exit 1; fi ;;
     *) exit 99 ;;
 esac
 STUB
@@ -65,5 +81,38 @@ for server in restarts trial; do
         flock -n .lab/test-android-restarts.lock true
         flock -n .lab/test-android-emulator-5556.lock true
     done
+done
+
+# The mock Vite exits immediately. Only reap it on teardown.
+mkdir -p web/e2e web/src/i18n
+: > web/playwright.config.ts
+run_loop() {
+    local rc=0
+    : > calls
+    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED=0 RUNNER=loop FAULT="$3" \
+        LAB_SERVER=trial SMALTINO_LOOP_SERVERS="$2" SMALTINO_LOOP_STRANDS=1 \
+        /bin/bash -c 'kill() { wait "$1"; }; source scripts/loop.sh' scripts/loop.sh "$1" 1 1 >out 2>err || rc=$?
+    if [[ $rc != "$4" ]]; then cat out err >&2; exit 1; fi
+}
+
+# An ordinary test failure still lets the browser run. If the core job
+# disappears without reporting completion, fail promptly without a browser.
+for fault in test log; do
+    run_loop all trial "$fault" 1
+    grep -Eq '^core-trial +FAILED' out
+    if [[ $fault == test ]]; then
+        grep -Eq '^browser-trial +clean' out
+        grep -Fxq 'browser http://trial.invalid' calls
+    else
+        grep -Eq '^browser-trial +FAILED: .*without recording completion' out
+        if grep -q '^browser ' calls; then exit 1; fi
+    fi
+    mv .lab/loops "logs-$fault"
+done
+run_loop browser trial none 0
+grep -Fxq 'browser http://trial.invalid' calls
+for servers in 'trial trial' '   '; do
+    run_loop all "$servers" none 2
+    [[ ! -s calls ]]
 done
 if [[ -s errors ]]; then cat errors >&2; exit 1; fi
