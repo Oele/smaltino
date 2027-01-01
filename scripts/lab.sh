@@ -339,8 +339,20 @@ external_ip = false
 TOML
     [ -x "$ASAROTON_BIN" ] || { echo "no asaroton binary at $ASAROTON_BIN; set ASAROTON_BIN" >&2; exit 1; }
     noegress_build
-    LD_PRELOAD="$NOEGRESS${LD_PRELOAD:+:$LD_PRELOAD}" \
-        nohup "$ASAROTON_BIN" --config "$LAB/$SERVER.toml" > "$LAB/$SERVER.log" 2>&1 &
+    (
+        # A caller may hold either lock on any descriptor. Only the
+        # server closes its copies. The parent keeps its own through
+        # readiness and can release them while the server is running.
+        for handle in /proc/self/fd/*; do
+            if [[ $handle -ef .lab/lab-users.lock || $handle -ef .lab/test-android-restarts.lock ||
+                  $handle -ef $LAB/lab-users.lock || $handle -ef $LAB/test-android-restarts.lock ]]; then
+                fd=${handle##*/}
+                exec {fd}>&-
+            fi
+        done
+        LD_PRELOAD="$NOEGRESS${LD_PRELOAD:+:$LD_PRELOAD}" \
+            exec nohup "$ASAROTON_BIN" --config "$LAB/$SERVER.toml"
+    ) > "$LAB/$SERVER.log" 2>&1 &
     echo $! > "$LAB/$SERVER.pid"
     wait_until_up "$(cat "$LAB/$SERVER.pid")" || { echo "asaroton did not come up; see $LAB/$SERVER.log" >&2; tail -5 "$LAB/$SERVER.log" >&2; exit 1; }
     # Something answers at its address: that has to be this one, and not another server
