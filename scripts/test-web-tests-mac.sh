@@ -46,9 +46,10 @@ case "$1" in
         echo "$url"
         exit 0 ;;
     --expect-url)
-        [[ $2 == "$url" ]] || exit 95
+        [[ $2 == "$url" && ( $3 == mail || $3 == issues ) ]] || exit 95
         if [[ $fault == late && $LAB_SERVER == synapse ]]; then exit 23; fi
         shift 2 ;;
+    *) exit 96 ;;
 esac
 if [[ $fault == "$1" ]]; then echo partial; exit 23; fi
 if [[ $1 == issues && $LAB_SERVER == synapse ]]; then echo known; fi

@@ -87,6 +87,7 @@ MAIL="$LAB/mail"
 # A runner or a device's proxy may still be using an earlier port.
 # Compare in the invocation that handles the request. Older helpers
 # reject the leading option before dispatching the command.
+checked_url=false
 if [[ ${1:-} == --proxy-url || ${1:-} == --expect-url ]]; then
     case "$1:${3:-}" in
         --proxy-url:mail | --proxy-url:restart-server | --expect-url:issues | --expect-url:mail) ;;
@@ -96,6 +97,7 @@ if [[ ${1:-} == --proxy-url || ${1:-} == --expect-url ]]; then
         echo "The requested URL does not match the $SERVER lab on port $PORT." >&2
         exit 1
     fi
+    checked_url=true
     shift 2
 fi
 
@@ -554,18 +556,18 @@ case "${1:-}" in
         [ "$SERVER" = synapse ] || exec env LAB_SERVER=synapse "$0" update-synapse
         synapse_update
         ;;
-    url | mail)
-        # A caller may ask for the URL before starting the server.
-        if [ "$KIND" = asaroton ] && p=$(asaroton_pid); then
+    url | mail | issues)
+        # Plain issues just lists known bugs. When a runner supplies
+        # its URL, check the current listener even for that last lookup.
+        if [[ $KIND == asaroton && ( $1 != issues || $checked_url == true ) ]] && p=$(asaroton_pid); then
             asaroton_check_endpoint "$p" || exit 1
         fi
-        if [ "$1" = url ]; then
-            echo "$URL"
-        elif [ "$KIND" = asaroton ]; then
-            echo "$MAIL"
-        fi
+        case "$1" in
+            url) echo "$URL" ;;
+            issues) echo "$ISSUES" ;;
+            mail) if [[ $KIND == asaroton ]]; then echo "$MAIL"; fi ;;
+        esac
         ;;
-    issues) echo "$ISSUES" ;;
     restart-server)
         [ "$KIND" = asaroton ] || { echo "only a lab asaroton has an SFU of its own" >&2; exit 2; }
         asaroton_restart_server "${2:-stop}" "${3:-0}"

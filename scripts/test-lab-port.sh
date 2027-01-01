@@ -76,6 +76,10 @@ for server in restarts next trial; do
                 printf '[listeners.client]\n%s\n[listeners.federation]\nbind = "127.0.0.1:%s"\n' "$bind" "$port" > "$config"
             fi
             for action in url mail status start restart-server egress-check; do check "$action" 1; done
+            # Plain issues is metadata. Runners also ask whether the
+            # lab can still serve the URL they previously selected.
+            check issues 0 ''
+            check issues 1 '' "$url" --expect-url
         done
         # A second client section, duplicate bind or stale advertised URL is ambiguous.
         printf '[listeners.client]\nbind = "127.0.0.1:%s"\n' "$port" > "$config"
