@@ -164,8 +164,18 @@ if [ -z "${SMALTINO_ANDROID_LOCKED:-}" ]; then
     export SMALTINO_ANDROID_LOCKED=1
     for device in "${devices[@]}"; do
         status=0
-        ANDROID_SERIAL=$device flock -n -E 75 -o "$(lock_of "$device")" scripts/test-android.sh "$@" || status=$?
-        [ "$status" -eq 75 ] || exit "$status"
+        # A worker may also exit 75. Try another device only if flock never
+        # started it. Keep flock as the separate holder and forward the
+        # worker's own output directly, apart from this private marker.
+        exec {worker_output}>&1
+        started=$(ANDROID_SERIAL=$device flock -n -E 75 -o "$(lock_of "$device")" bash -c '
+            echo started || exit 1
+            out=$1
+            shift
+            exec "$@" >&"$out" {out}>&-
+        ' bash "$worker_output" scripts/test-android.sh "$@") || status=$?
+        exec {worker_output}>&-
+        [ "$status" -eq 75 ] && [ -z "$started" ] || exit "$status"
     done
     echo "another test-android.sh is running on ${devices[0]}; waiting for it" >&2
     ANDROID_SERIAL=${devices[0]} exec flock -o "$(lock_of "${devices[0]}")" scripts/test-android.sh "$@"
