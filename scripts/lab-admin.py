@@ -11,7 +11,8 @@ The admin is an account of the lab's own, `smaltino-lab-admin`, made once and ke
 asaroton by flagging it in the server's database (the lab's configuration, which
 scripts/lab.sh writes, names no admins), on the lab Synapse with Synapse's own tool
 (register_new_matrix_user, through the registration secret in the container). Its access
-token is kept in .lab/lab-admin-SERVER.token.
+token is kept in lab-admin-SERVER.token in that server's fixture directory. Only the primary
+asaroton uses LAB_ASAROTON_DIR when set. All others use the checkout's .lab.
 
 The account is then locked or suspended the way each server has it: asaroton by the spec's
 endpoints (Matrix v1.18, `PUT /_matrix/client/v1/admin/lock|suspend/{userId}`), Synapse,
@@ -66,6 +67,14 @@ def which_server() -> tuple[str, str]:
     sys.exit(f"lab-admin: no lab server at {wanted!r}; set LAB_SERVER or SMALTINO_LAB_URL")
 
 
+def fixture_dir(server: str) -> str:
+    # Follow lab.sh after selection, even when the caller supplied only a URL.
+    directory = (os.environ.get("LAB_ASAROTON_DIR") if server == "asaroton" else None) or LAB
+    if not os.path.isabs(directory) or not os.path.isdir(directory):
+        sys.exit(f"lab-admin: expected an absolute, existing fixture directory for {server}")
+    return os.path.realpath(directory)
+
+
 def call(method: str, url: str, body=None, token=None) -> tuple[int, dict]:
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method)
@@ -82,7 +91,7 @@ def call(method: str, url: str, body=None, token=None) -> tuple[int, dict]:
             return answer.code, {}
 
 
-def make_admin(server: str, url: str) -> None:
+def make_admin(server: str, url: str, directory: str) -> None:
     if server == "synapse":
         # Makes the account an admin, or says it is there already.
         subprocess.run(
@@ -100,7 +109,7 @@ def make_admin(server: str, url: str) -> None:
         user_id = None
     else:
         sys.exit(f"lab-admin: could not register {NAME}: {status} {answer}")
-    with open(os.path.join(LAB, f"{server}.toml")) as config:
+    with open(os.path.join(directory, f"{server}.toml")) as config:
         database = re.search(r'^database_url = "([^"]+)"', config.read(), re.M).group(1)
     who = f"user_id = '{user_id}'" if user_id else f"user_id LIKE '@{NAME}:%'"
     subprocess.run(
@@ -110,13 +119,14 @@ def make_admin(server: str, url: str) -> None:
 
 
 def admin_token(server: str, url: str) -> str:
-    kept = os.path.join(LAB, f"lab-admin-{server}.token")
+    directory = fixture_dir(server)
+    kept = os.path.join(directory, f"lab-admin-{server}.token")
     if os.path.exists(kept):
         with open(kept) as file:
             token = file.read().strip()
         if call("GET", f"{url}/_matrix/client/v3/account/whoami", token=token)[0] == 200:
             return token
-    make_admin(server, url)
+    make_admin(server, url, directory)
     # A sign-in after the flag: asaroton keeps what it knew of a token from its first use.
     status, answer = call("POST", f"{url}/_matrix/client/v3/login", {
         "type": "m.login.password", "password": PASSWORD, "identifier": {"type": "m.id.user", "user": NAME},

@@ -3,13 +3,16 @@
 import os
 import runpy
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 scripts = Path(__file__).resolve().parent
-which_server = runpy.run_path(str(scripts / "lab-admin.py"))["which_server"]
+lab_admin = runpy.run_path(str(scripts / "lab-admin.py"))
+which_server = lab_admin["which_server"]
+fixture_dir = lab_admin["fixture_dir"]
 Handler = runpy.run_path(str(scripts / "lab-proxy.py"))["Handler"]
 admin = Handler.admin
 
@@ -38,6 +41,39 @@ class Selection(unittest.TestCase):
                 url = f"http://{server}.invalid:1234"
                 os.environ["SMALTINO_LAB_URL"] = url + "/"
                 self.assertEqual(which_server(), (server, url))
+
+    def test_fixture_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            local, primary = root / "local", root / "primary"
+            local.mkdir()
+            primary.mkdir()
+            alias = root / "linked lab"
+            alias.symlink_to(primary, target_is_directory=True)
+            with patch.dict(fixture_dir.__globals__, LAB=str(local)):
+                for server in ("asaroton", "synapse", "restarts", "next", "trial"):
+                    for named in ("", server):
+                        for override in ("", str(alias)):
+                            with self.subTest(server=server, named=named, override=override):
+                                os.environ.update(LAB_SERVER=named, LAB_ASAROTON_DIR=override,
+                                                  SMALTINO_LAB_URL=f"http://{server}.invalid:1234")
+                                selected, _ = which_server()
+                                expected = primary if server == "asaroton" and override else local
+                                self.assertEqual(fixture_dir(selected), str(expected))
+
+    def test_unavailable_primary_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "file").touch()
+            (root / "link").symlink_to(root / "absent")
+            with patch.dict(fixture_dir.__globals__, LAB=str(root)):
+                for override in ("relative", root / "absent", root / "link", root / "file"):
+                    with self.subTest(override=override):
+                        os.environ["LAB_ASAROTON_DIR"] = str(override)
+                        with self.assertRaises(SystemExit):
+                            fixture_dir("asaroton")
+                        self.assertEqual(fixture_dir("next"), str(root))
+                self.assertFalse((root / "absent").exists())
 
     def test_unavailable_candidate(self):
         self.rejected.add("restarts")

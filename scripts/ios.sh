@@ -278,7 +278,8 @@ run_tests() {
     # straight over the network where the Mac reaches this desktop (UDP, as seen on
     # 2026-11-22), otherwise over TCP through these tunnels (which carry no UDP). The tests
     # of calls with sound are left out where there is no SFU.
-    if [ "$server" = asaroton ] || [ "$server" = restarts ]; then
+    # All four Asaroton fixtures enable the embedded SFU in lab.sh.
+    if [[ $server == asaroton || $server == restarts || $server == next || $server == trial ]]; then
         sfu=$((port + 880))
         tunnel "$sfu"
         tunnel $((port + 881))

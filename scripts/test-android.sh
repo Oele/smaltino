@@ -570,7 +570,8 @@ run_server() {
     # device reaches the same way: its signalling through the server's own port, its media
     # over TCP. The test of a call is left out where there is none.
     sfu=()
-    if [ "$server" = asaroton ] || [ "$server" = restarts ]; then
+    # All four Asaroton fixtures enable the embedded SFU in lab.sh.
+    if [[ $server == asaroton || $server == restarts || $server == next || $server == trial ]]; then
         sfu=("$((port + 880))" "$((port + 881))")
         for p in "${sfu[@]}"; do reverse "$p"; done
         arguments+=(-e smaltinoSfu "${sfu[0]}")
