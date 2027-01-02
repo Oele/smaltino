@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check both mobile SFU argument paths without devices, listeners or a running lab."""
+"""Check both mobile lab selections without devices, listeners or a running lab."""
 import re
 import subprocess
 import unittest
@@ -15,6 +15,36 @@ def media_block(name, end):
 
 
 class MobileRoutes(unittest.TestCase):
+    def test_port_override(self):
+        # Only run argument selection, before device discovery and builds.
+        android = (scripts / "test-android.sh").read_text()
+        ios = (scripts / "ios.sh").read_text()
+        android = android[android.index('if [ $# -gt 0 ]; then'):android.index("lock_of() {")]
+        ios = ios[ios.index('if [ $# -gt 0 ]; then', ios.index("    test)\n")):ios.index("        iterations=()")]
+        cases = [
+            ([], "19444", "", 2, 2),
+            (["next", "trial"], "19444", "", 2, 2),
+            (["trial", "restarts"], "19444", "Example", 2, 2),
+            (["asaroton"], "19444", "", 2, 0),  # Android also starts restarts.
+            (["asaroton"], "19444", "Example", 0, 0),
+            (["restarts"], "19444", "", 0, 0),
+            (["next"], "19444", "", 0, 0),
+            (["trial"], "19444", "", 0, 0),
+            (["next", "trial"], "", "", 0, 0),
+            ([], "", "", 0, 0),
+        ]
+        for servers, port, cls, a, i in cases:
+            for name, selection, expected in (("android", android, a), ("ios", ios, i)):
+                with self.subTest(client=name, servers=servers, port=port, cls=cls):
+                    result = subprocess.run(
+                        ["/bin/bash", "-euc", "simulators=(a b)\n" + selection, name, *servers],
+                        env={"PATH": "/nonexistent", "LAB_PORT": port, "SMALTINO_ANDROID_CLASS": cls},
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    if expected:
+                        self.assertIn("LAB_PORT", result.stderr)
+
     def test_sfu(self):
         lab = (scripts / "lab.sh").read_text()
         fixtures = re.findall(r'^    (\w+)\) KIND=(\w+); PORT="\$\{LAB_PORT:-(\d+)\}"', lab, re.M)

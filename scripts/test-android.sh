@@ -90,6 +90,14 @@ fi
 
 # Check the whole selection before splitting it between devices. The separate
 # restart_test for an unfiltered asaroton run always uses its own server.
+if [[ -n ${LAB_PORT:-} ]]; then
+    for server in "${servers[@]}"; do
+        if [[ $server != "${servers[0]}" || ( $server == asaroton && -z ${SMALTINO_ANDROID_CLASS:-} ) ]]; then
+            echo "LAB_PORT would give different labs the same port. Unset it or select one lab without an extra restart run." >&2
+            exit 2
+        fi
+    done
+fi
 case "${SMALTINO_ANDROID_RESTARTS:-}" in
     ""|0) ;;
     1)
@@ -425,7 +433,9 @@ instrument() {
     local name=$1$suffix ok=1 before=0 rest=() others=() died= earlier=
     shift
     # (One that died since the last run, between runs, is started again first.)
-    alive || revive || true
+    # A reboot may leave a working device with only some mappings restored.
+    # Do not run any more tests on it if recovery failed.
+    alive || revive || { echo "android-$name: $ANDROID_SERIAL could not be restored" >&2; return 1; }
     "$adb" shell 'pm clear net.oele.smaltino; pm clear net.oele.smaltino.test' > /dev/null || true
     # (What a test that was cut off had set on the device, it never set back: large text, another
     # screen. The rest found the buttons of the bar under "More", 2026-12-26.)
@@ -446,7 +456,8 @@ instrument() {
     logcat=
     if [ -z "$ok" ] && [ -z "${SMALTINO_ANDROID_RERUN:-}" ]; then
         if ! alive; then
-            ! revive || died="the emulator ($ANDROID_SERIAL)"
+            revive || { echo "android-$name: $ANDROID_SERIAL could not be restored" >&2; return 1; }
+            died="the emulator ($ANDROID_SERIAL)"
         # (A run that came to its end says -1, whatever it found; one with no test begun, such
         # as of a class that is not there, has no rest.)
         elif ! grep -q '^INSTRUMENTATION_CODE: -1' "$kept/$name.txt" && grep -q '^INSTRUMENTATION_STATUS_CODE: 1' "$kept/$name.txt"; then

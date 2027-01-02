@@ -102,7 +102,7 @@ mkdir -p web/e2e web/src/i18n
 run_loop() {
     local rc=0
     : > calls
-    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED=0 RUNNER=loop FAULT="$3" \
+    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED=0 RUNNER=loop FAULT="$3" LAB_PORT="${5:-}" \
         LAB_SERVER=trial SMALTINO_LOOP_SERVERS="$2" SMALTINO_LOOP_STRANDS=1 \
         /bin/bash -c '
             kill() { wait "$1"; }
@@ -167,4 +167,7 @@ for servers in 'trial trial' '   '; do
     run_loop all "$servers" none 2
     [[ ! -s calls ]]
 done
+run_loop all "next trial" none 2 19444
+[[ ! -s calls ]]
+grep -q LAB_PORT err
 if [[ -s errors ]]; then cat errors >&2; exit 1; fi

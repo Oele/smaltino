@@ -36,7 +36,7 @@ set -eu
 case ${0##*/} in
     lab.sh)
         case $1 in
-            start) ;;
+            start) echo "$LAB_SERVER ${LAB_PORT:-}" >> "$ROOT/starts" ;;
             url) echo "http://$LAB_SERVER.invalid" ;;
             --expect-url)
                 [[ $2 == "http://$LAB_SERVER.invalid" && ( $3 == issues || $3 == mail ) ]] || exit 92
@@ -79,10 +79,11 @@ for cmd in cargo smaltino_notify python3 node pnpm; do ln -s ../stub "bin/$cmd";
 
 check_jobs() {
     local rc=0
+    : > starts
     : > calls
     : > timing
     # No preview server. Just reap the stub during teardown.
-    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" SMALTINO_CHECK_SERVERS="$1" fault="$2" \
+    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" SMALTINO_CHECK_SERVERS="$1" fault="$2" ${4+"LAB_PORT=$4"} \
         /bin/bash -c 'kill() { wait "$1"; }; source scripts/check.sh' scripts/check.sh >out 2>err || rc=$?
     if [[ $rc != "$3" || $(<timing) != "$3" ]]; then cat out err timing >&2; exit 1; fi
 }
@@ -119,6 +120,16 @@ for fault in issues mail; do
 done
 check_jobs 'synapse synapse' none 2
 check_jobs '   ' none 2
+# The separate restart job always runs, including with one regular server selected.
+for servers in '' next trial 'restarts next'; do
+    check_jobs "$servers" none 2 19444
+    [[ ! -s starts && ! -s calls ]]
+    grep -Fq 'Unset LAB_PORT' err
+done
+check_jobs restarts none 0 19444
+grep -Fxq 'restarts 19444' starts
+check_jobs next none 0 ''
+grep -q '^next ' calls
 check_jobs '' build 47
 [[ ! -s calls && ! -s err ]]
 grep -Fq 'NOTED: reached the core' target/check/core-asaroton.log

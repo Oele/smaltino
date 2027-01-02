@@ -56,6 +56,11 @@ declare -A selected=()
 for server in "${servers[@]}"; do
     if [[ -n ${selected[$server]:-} ]]; then echo "duplicate check server: $server" >&2; exit 2; fi
     selected[$server]=1
+    # Even a single selected server shares this run with the restarts fixture.
+    if [[ -n ${LAB_PORT:-} && $server != restarts ]]; then
+        echo "LAB_PORT would give $server and restarts the same port. Unset LAB_PORT or select only restarts." >&2
+        exit 2
+    fi
 done
 start_lab() {
     if [ "$1" = restarts ]; then

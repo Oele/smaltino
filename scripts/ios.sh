@@ -420,6 +420,12 @@ case "$command" in
         fi
         [ ${#servers[@]} -le ${#simulators[@]} ] \
             || { echo "${#simulators[@]} servers at most: each has a simulator to itself" >&2; exit 2; }
+        for server in "${servers[@]}"; do
+            if [[ -n ${LAB_PORT:-} && $server != "${servers[0]}" ]]; then
+                echo "LAB_PORT would give different labs the same port. Unset it or select one lab." >&2
+                exit 2
+            fi
+        done
         # (xcodebuild's -test-iterations and -retry-tests-on-failure: see the top.)
         iterations=()
         [ -z "${SMALTINO_IOS_ITERATIONS:-}" ] || iterations=(-test-iterations "$SMALTINO_IOS_ITERATIONS")

@@ -46,6 +46,10 @@ read -r -a servers <<< "${SMALTINO_LOOP_SERVERS:-asaroton}"
 # Each server has one job and one log per phase. A duplicate would
 # overwrite the first job's PID and could hide its failure.
 if (( ! ${#servers[@]} )); then echo 'no loop servers selected' >&2; exit 2; fi
+if [[ -n ${LAB_PORT:-} && ${#servers[@]} -gt 1 ]]; then
+    echo "LAB_PORT would give different labs the same port. Unset it or select one lab." >&2
+    exit 2
+fi
 declare -A selected=()
 for server in "${servers[@]}"; do
     if [[ -n ${selected[$server]:-} ]]; then echo "duplicate loop server: $server" >&2; exit 2; fi
