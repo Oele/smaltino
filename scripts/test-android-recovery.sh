@@ -59,9 +59,26 @@ case "$*" in
         else
             echo launch >> events
         fi
-        printf 'INSTRUMENTATION_STATUS: class=Example\nINSTRUMENTATION_STATUS: test=call\nINSTRUMENTATION_STATUS_CODE: 1\n'
+        if [[ $FAULT == empty ]]; then
+            [[ -f restarted ]] || : > offline
+            echo 'INSTRUMENTATION_CODE: -1'
+            exit 0
+        fi
+        if [[ $FAULT == missing ]]; then echo 'INSTRUMENTATION_CODE: -1'; exit 0; fi
+        method=call
+        [[ $FAULT != wrong ]] || method=other
+        report() {
+            printf 'INSTRUMENTATION_STATUS: class=Example\nINSTRUMENTATION_STATUS: test=%s\nINSTRUMENTATION_STATUS_CODE: %s\n' "$method" "$1"
+        }
+        report 1
         if [[ $WHEN == during && ! -e restarted ]]; then : > offline; exit 1; fi
-        printf 'INSTRUMENTATION_STATUS: class=Example\nINSTRUMENTATION_STATUS: test=call\nINSTRUMENTATION_STATUS_CODE: 0\nINSTRUMENTATION_CODE: -1\n' ;;
+        case $FAULT in
+            ignored) report -3 ;;
+            assumed) report -4 ;;
+            duplicate) report 0; report 1; report 0 ;;
+            *) report 0 ;;
+        esac
+        echo 'INSTRUMENTATION_CODE: -1' ;;
     'shell '*|'uninstall '*|'logcat '*) ;;
     *) echo "Unexpected command: $*" >&2; exit 99 ;;
 esac
@@ -109,3 +126,41 @@ for when in before during; do
         echo "$when/$fault passed"
     done
 done
+
+# A single selected test must actually pass when requested, even on a rerun.
+selected() {
+    local fault=$1 want=$2 when=${3:-never} require=${4:-1} class=${5:-Example#call} rc=0
+    local kept=android/app/build/outputs/androidTest-results
+    rm -f restarted offline ended routes/* "$kept"/restarts*.xml
+    : > events
+    timeout 15 env -i PATH="$PWD/bin" HOME="$PWD" ANDROID_HOME="$PWD" ANDROID_SERIAL=emulator-5554 \
+        SMALTINO_ANDROID_CLASS="$class" SMALTINO_ANDROID_REQUIRE_PASS="$require" \
+        WHEN="$when" FAULT="$fault" PORT=19444 scripts/test-android.sh restarts >out 2>err || rc=$?
+    if [[ $rc != "$want" ]]; then
+        echo "$when/$fault: got $rc, expected $want" >&2
+        cat events out err >&2
+        exit 1
+    fi
+    if [[ $want == 2 ]]; then
+        [[ ! -s events && ! -e ended ]]
+        return
+    fi
+    [[ $(<ended) == "$want" && -s $kept/restarts.xml ]]
+    if [[ $when == during && ( $fault == empty || $fault == wrong ) ]]; then
+        [[ $(<events) == $'launch\nrestart\nlisting' && ! -e $kept/restarts-rerun.xml ]]
+    elif [[ $when == during ]]; then
+        [[ $(<events) == $'launch\nrestart\nlisting\nlaunch' && -s $kept/restarts-rerun.xml ]]
+    fi
+    if [[ $fault == ignored ]]; then grep -q '<skipped>' "$kept/restarts.xml"; fi
+}
+selected none 0
+selected ignored 0 never 0
+for fault in ignored assumed missing wrong duplicate; do selected "$fault" 1; done
+selected none 0 during
+selected assumed 1 during
+selected empty 1 during
+selected wrong 1 during
+selected none 2 never 1 Example
+selected none 2 never 1 Example#call,Example#other
+selected none 2 never invalid
+echo "single test checks passed"

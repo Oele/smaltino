@@ -80,6 +80,7 @@ for server in restarts next trial; do
             # lab can still serve the URL they previously selected.
             check issues 0 ''
             check issues 1 '' "$url" --expect-url
+            check restart-server 1 '' "$url" --expect-url
         done
         # A second client section, duplicate bind or stale advertised URL is ambiguous.
         printf '[listeners.client]\nbind = "127.0.0.1:%s"\n' "$port" > "$config"
@@ -111,6 +112,8 @@ EOF
         if [[ $server == restarts ]]; then mail+=-restarts; fi
         check mail 0 "$mail" "$url"
         # Direct runners keep the URL they passed to the test.
+        check restart-server 1 '' http://localhost:19001 --expect-url
+        check restart-server 97 '' "$url" --expect-url
         check issues 0 '' "$url" --expect-url
         check mail 0 "$mail" "$url" --expect-url
         check issues 1 '' http://localhost:19001 --expect-url

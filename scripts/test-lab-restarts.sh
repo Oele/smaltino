@@ -3,7 +3,25 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
-trap 'rm -rf -- "$tmp"' EXIT
+# Print the case and its logs even if an assertion fails after the runner
+# exits or timeout kills it before it can print its own summary.
+case_name=
+cleanup() {
+    local file
+    if [[ $1 != 0 && -n $case_name ]]; then
+        set +e
+        echo "$case_name: runner exit $rc, expected $want"
+        echo "failed: $2"
+        for file in calls out err errors waits .lab/loops/*/*.{txt,log} .lab/fuzz/*.log; do
+            if [[ -f $file && -s $file ]]; then
+                echo "--- $file"
+                cat "$file"
+            fi
+        done
+    fi
+    rm -rf -- "$tmp"
+}
+trap 'cleanup "$?" "$BASH_COMMAND" >&2' EXIT
 mkdir -p "$tmp"/{.lab,bin,scripts,web,crates/smaltino-core}
 cp "$(dirname "$0")"/{loop,fuzz,ex-peer-tests}.sh "$tmp/scripts/"
 cd "$tmp"
@@ -76,6 +94,16 @@ esac
 STUB
 chmod +x probe
 for cmd in scripts/lab.sh scripts/ex-peer.py bin/{cargo,pnpm,curl,python3}; do ln -s ../probe "$cmd"; done
+
+run_case() {
+    case_name=$1 want=$2 rc=0
+    shift 2
+    : > calls
+    : > waits
+    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" "$@" >out 2>err || rc=$?
+    [[ $rc == "$want" && ! -s errors ]]
+}
+
 for server in restarts trial; do
     expected=0
     if [[ $server == restarts ]]; then expected=42; fi
@@ -85,10 +113,9 @@ for server in restarts trial; do
             fuzz) args=(web 1) ;;
             ex-peer-tests) args=("$server") ;;
         esac
-        : > calls
-        timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED="$expected" RUNNER="$runner" \
+        run_case "$runner $server" 0 EXPECTED="$expected" RUNNER="$runner" \
             LAB_SERVER="$server" SMALTINO_LOOP_SERVERS="$server" SMALTINO_LOOP_STRANDS=1 SMALTINO_SOAK=1 \
-            /bin/bash "scripts/$runner.sh" "${args[@]}" >out 2>err || { cat out err >&2; exit 1; }
+            /bin/bash "scripts/$runner.sh" "${args[@]}"
         grep -Fxq "$server start" calls
         grep -Fxq "http://$server.invalid" calls
         flock -n .lab/test-android-restarts.lock true
@@ -100,9 +127,8 @@ done
 mkdir -p web/e2e web/src/i18n
 : > web/playwright.config.ts
 run_loop() {
-    local rc=0
-    : > calls
-    timeout 10 env -i PATH="$PWD/bin" ROOT="$PWD" EXPECTED=0 RUNNER=loop FAULT="$3" LAB_PORT="${5:-}" \
+    run_case "loop $1 servers=[$2] fault=$3 port=${5:-}" "$4" \
+        EXPECTED=0 RUNNER=loop FAULT="$3" LAB_PORT="${5:-}" \
         LAB_SERVER=trial SMALTINO_LOOP_SERVERS="$2" SMALTINO_LOOP_STRANDS=1 \
         /bin/bash -c '
             kill() { wait "$1"; }
@@ -120,8 +146,7 @@ run_loop() {
                 }
             fi
             source scripts/loop.sh
-        ' scripts/loop.sh "$1" 1 1 >out 2>err || rc=$?
-    if [[ $rc != "$4" ]]; then cat out err >&2; exit 1; fi
+        ' scripts/loop.sh "$1" 1 1
 }
 
 # An ordinary test failure still lets the browser run. If the core job
@@ -170,4 +195,3 @@ done
 run_loop all "next trial" none 2 19444
 [[ ! -s calls ]]
 grep -q LAB_PORT err
-if [[ -s errors ]]; then cat errors >&2; exit 1; fi

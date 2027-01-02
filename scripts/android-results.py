@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a run of the Android tests found, as the XML that Gradle used to write.
 
-    adb -s SERIAL shell am instrument -w -r … 2>&1 | scripts/android-results.py NAME SERIAL OUT.xml
+    adb -s SERIAL shell am instrument -w -r … 2>&1 | scripts/android-results.py NAME SERIAL OUT.xml [CLASS#METHOD]
 
 Reads what `am instrument -r` says as it goes (a block of `INSTRUMENTATION_STATUS: key=value`
 lines for each test's start and for its end, closed by `INSTRUMENTATION_STATUS_CODE`), says
@@ -41,6 +41,8 @@ def clean(text):
 
 def main():
     name, serial, out = sys.argv[1:4]
+    expected = sys.argv[4] if len(sys.argv) > 4 else ""
+    observed = []
     # (A stack trace may quote bytes that are no text at all.)
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     tests = []  # each: class, test, time, outcome (passed, failed, skipped), text
@@ -63,6 +65,8 @@ def main():
         nonlocal current, numtests
         cls, test = block.get("class", "?"), block.get("test", "?")
         numtests = block.get("numtests", numtests)
+        if expected:
+            observed.append((f"{cls}#{test}", status))
         if status == STARTED:
             current = (cls, test, time.time())
             return
@@ -151,6 +155,10 @@ def main():
         f.write("\n".join(lines) + "\n")
 
     say(f"{name}: {len(tests)} tests, {failed} failed, {skipped} skipped, in {time.time() - began:.0f} s on {serial}\n")
+    # Preserve the actual outcome (including a skip) in the XML above.
+    if expected and observed != [(expected, STARTED), (expected, PASSED)]:
+        say(f"{name}: FAILED expected one start and pass for {expected}\n")
+        sys.exit(1)
     sys.exit(1 if failed else 0)
 
 

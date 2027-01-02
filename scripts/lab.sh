@@ -14,7 +14,7 @@
 #                                            asaroton only: the homeserver, and the SFU inside
 #                                            it, go down in the middle of what uses them and
 #                                            come up again, or stop answering (see below)
-#   scripts/lab.sh --expect-url URL issues | mail
+#   scripts/lab.sh --expect-url URL issues | mail | restart-server ...
 #                                            require the test runner's URL to match this lab
 #   scripts/lab.sh --proxy-url URL mail | restart-server ...
 #                                            require the proxy's upstream to match this lab
@@ -90,7 +90,8 @@ MAIL="$LAB/mail"
 checked_url=false
 if [[ ${1:-} == --proxy-url || ${1:-} == --expect-url ]]; then
     case "$1:${3:-}" in
-        --proxy-url:mail | --proxy-url:restart-server | --expect-url:issues | --expect-url:mail) ;;
+        --proxy-url:mail | --proxy-url:restart-server) ;;
+        --expect-url:issues | --expect-url:mail | --expect-url:restart-server) ;;
         *) echo "Expected a URL and a supported lab command after $1" >&2; exit 2 ;;
     esac
     if [[ $2 != "$URL" ]]; then

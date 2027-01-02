@@ -12,6 +12,9 @@
 #   SMALTINO_ANDROID_RESTARTS=1 SMALTINO_ANDROID_CLASS=net.oele.smaltino.CallsTest#aCallComesBackAfterTheServerOrTheSfuRestarts \
 #       scripts/test-android.sh restarts
 #
+# SMALTINO_ANDROID_REQUIRE_PASS=1 with SMALTINO_ANDROID_CLASS=CLASS#METHOD requires
+# that one method to pass on each selected server. A skip does not suffice.
+#
 # Build first: scripts/build-android.sh (for an emulator, `--dev --only x86_64` is enough
 # and quick).
 #
@@ -98,6 +101,17 @@ if [[ -n ${LAB_PORT:-} ]]; then
         fi
     done
 fi
+expected_test=
+case "${SMALTINO_ANDROID_REQUIRE_PASS:-}" in
+    ""|0) ;;
+    1)
+        expected_test=${SMALTINO_ANDROID_CLASS:-}
+        if [[ ! $expected_test =~ ^[^,#[:space:]]+#[^,#[:space:]]+$ ]]; then
+            echo "SMALTINO_ANDROID_REQUIRE_PASS=1 requires SMALTINO_ANDROID_CLASS=CLASS#METHOD" >&2
+            exit 2
+        fi ;;
+    *) echo "SMALTINO_ANDROID_REQUIRE_PASS must be 0 or 1" >&2; exit 2 ;;
+esac
 case "${SMALTINO_ANDROID_RESTARTS:-}" in
     ""|0) ;;
     1)
@@ -447,7 +461,7 @@ instrument() {
     unstick "$name" &
     watching=$!
     "$adb" shell -n "$(quoted "$@")" 2>&1 | tee "$kept/$name.txt" \
-        | python3 scripts/android-results.py "android-$name" "$ANDROID_SERIAL" "$kept/$name.xml" || ok=
+        | python3 scripts/android-results.py "android-$name" "$ANDROID_SERIAL" "$kept/$name.xml" "$expected_test" || ok=
     kill "$watching" 2> /dev/null || true
     wait "$watching" 2> /dev/null || true
     watching=
@@ -479,6 +493,15 @@ instrument() {
         python3 scripts/android-rest.py "$kept/$name.txt" "$kept/$name.listing.txt" "$kept/$name.xml" \
             > "$kept/$name.rest" || { before=1; earlier=1; }
         mapfile -t rest < "$kept/$name.rest"
+        # An empty listing after a disconnect can otherwise turn a failed
+        # run into a success. Never retry a different test in its place.
+        if [[ -n $expected_test && ${rest[0]:-} != "$expected_test" ]]; then
+            echo "android-$name: $died died and could not confirm $expected_test for rerun" \
+                | tee "$kept/$name.died" >&2
+            status=1
+            last_ok=
+            return 0
+        fi
         {
             echo "$died died in the middle of this run, cut off in ${rest[1]:-?} (${rest[2]:-?} tests had begun)"
             if [ -n "${rest[0]:-}" ]; then

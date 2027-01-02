@@ -26892,7 +26892,8 @@ test("a camera that comes before the core tells of its member is theirs once it 
  * restart-server), on the server named in SMALTINO_LAB_RESTARTS.
  */
 async function restartLab(...what: string[]) {
-  await promisify(execFile)(resolve("../scripts/lab.sh"), what, {
+  // The selected lab may have changed ports since this call began.
+  await promisify(execFile)(resolve("../scripts/lab.sh"), ["--expect-url", LAB, ...what], {
     cwd: resolve(".."),
     env: { ...process.env, LAB_SERVER: process.env.SMALTINO_LAB_RESTARTS },
   });
