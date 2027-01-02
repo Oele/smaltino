@@ -926,6 +926,51 @@ final class SettingsLookTests: RoomTest {
     // Signing in, the lock, the settings and their pages in the theme's roles (design
     // step 9d), pictured in light, dark and black as `step9d-<what>-<look>`, before and after.
 
+    /// Accessibility can already see the answers while the sheet still looks empty.
+    /// Wait for both ends of the filled button to stand out against the margin. Leave
+    /// its words out of that decision and measure them once, in the picture kept.
+    private func verificationPicture(_ look: String) async throws {
+        let name = "step9d-verification-emoji-\(look)"
+        guard auditing else {
+            shot(name)
+            return
+        }
+        let id = "verification-match"
+        let button = app.buttons[id]
+        let until = Date().addingTimeInterval(10)
+        var reason = ""
+        repeat {
+            reason = "no active button"
+            if button.exists, button.isEnabled, button.isHittable {
+                let frame = button.frame
+                var captured: AuditScene?
+                let saved = shot(name) { picture in
+                    let scene = AuditScene(app, picture)
+                    let image = picture.image
+                    reason = "not in view or moving at \(frame)"
+                    guard !frame.isEmpty, frame.maxX + 6 < image.size.width, scene.inSight(frame),
+                          button.exists, button.isEnabled, button.isHittable, button.frame == frame else { return false }
+                    let left = colour(at: CGPoint(x: frame.minX + 6, y: frame.midY), in: image)
+                    let right = colour(at: CGPoint(x: frame.maxX - 6, y: frame.midY), in: image)
+                    let margin = colour(at: CGPoint(x: frame.maxX + 6, y: frame.midY), in: image)
+                    reason = "ends \(left), \(right) against \(margin) at \(frame)"
+                    guard left.red >= 0, right.red >= 0, margin.red >= 0,
+                          left != margin, right != margin else { return false }
+                    captured = scene
+                    return true
+                }
+                if saved, let captured {
+                    note("\(look) \(id): \(reason)")
+                    checkPrimaryLabel(id, frame: frame, in: captured)
+                    return
+                }
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        } while Date() < until
+        shot(name)
+        XCTFail("\(look): \(id) did not appear in the picture: \(reason)")
+    }
+
     /// The sign-in page, the lock, the settings' list and its pages, and
     /// parental control in each look, each started anew in it: words in the quiet role in
     /// the theme's on-surface-variant, not iOS's paler grey (one's Matrix ID, the step of a QR
@@ -1011,8 +1056,7 @@ final class SettingsLookTests: RoomTest {
             try await first.client.acceptVerification()
             XCTAssertTrue(element("verification-compare").waitForExistence(timeout: 30), "\(look): the emoji")
             settle()
-            shot("step9d-verification-emoji-\(look)")
-            checkPrimaryLabel("verification-match")
+            try await verificationPicture(look)
             element("verification-no-match").tap()
             try await eventually("\(look): the verification called off at the first device") {
                 if case .cancelled = first.verification { return true }

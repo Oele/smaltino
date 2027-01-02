@@ -225,8 +225,8 @@ extension AppTest {
         // one slowed by load (a second suite on the Mac). (The time-outs of 2026-12-10 this was
         // first for were not: an element just past the screen's top, which it meets again; see
         // the top of this file.) Any other error, or that one twice, is a finding.
+        // Keep findings already reported before a timeout, even if the retry succeeds.
         for attempt in 1...2 {
-            found = []
             do {
                 try runAudit(screen, scene, for: kinds, &found, &passed)
                 break
@@ -235,6 +235,7 @@ extension AppTest {
                     + "\tiOS gave up for time; nothing said of the screen")
             } catch {
                 found.append([screen, "audit", "-", "did not run: \(error.localizedDescription)"].joined(separator: "\t"))
+                break
             }
         }
         // (The same element can be found twice over by one kind of audit.)
